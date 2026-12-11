@@ -4,7 +4,9 @@ Notifier         queues events and sends them in the background (never inside th
                  Telegram (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID) and/or a Discord webhook
                  (DISCORD_WEBHOOK_URL). Duplicates are suppressed for a minute; CRITICAL alerts
                  (rug alerts, pauses, kill switch) are never suppressed.        (DSA / freqtrade / jesse)
-                 Vault and hack-guard notes always come through: they ask the owner to act.
+                 Vault and hack-guard notes always come through: they ask the owner to act. They
+                 and the daily shadow digest go to the owner's own Telegram chat only - or, with
+                 no Telegram set up, to the Discord webhook, the only channel there is (send_owner).
 TelegramControl  commands from YOUR chat only:
                  /status /profit /pause /resume /sellall /sell SYMBOL /unblock HANDLE /help
                                                                                 (freqtrade RPC)
@@ -19,7 +21,9 @@ import httpx
 
 ICON = {"BUY": "🟢", "SELL": "🟣", "HALT": "⛔", "TWEET": "🐦", "KOL": "🧠", "RADAR": "📡", "SKIP": "⚪",
         "VAULT": "🔒", "HACK": "🛡"}
-ALWAYS_SENT = ("VAULT", "HACK")      # whatever notify.kinds says: money to move, accounts blocked
+ALWAYS_SENT = ("VAULT", "HACK")      # whatever notify.kinds says: money to move, accounts blocked;
+                                     # to the owner's Telegram chat only (they can tell a reader the balance),
+                                     # or to Discord when that is the only channel
 
 
 def severity(ev) -> str:
@@ -63,17 +67,24 @@ class Notifier:
             return
         self._recent[key] = now
         try:
-            self.q.put_nowait(format_event(ev))
+            self.q.put_nowait((format_event(ev), ev.kind in ALWAYS_SENT))
         except asyncio.QueueFull:
             pass
 
-    async def send(self, text: str) -> None:
-        if self.tg_token and self.tg_chat:
+    async def send(self, text: str, owner_only: bool = False) -> None:
+        """To Telegram, and to Discord unless `owner_only` (then only when Telegram is not set up)."""
+        telegram = bool(self.tg_token and self.tg_chat)
+        if telegram:
             for chunk in [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]:
                 await self._post(f"https://api.telegram.org/bot{self.tg_token}/sendMessage",
                                  {"chat_id": self.tg_chat, "text": chunk, "disable_web_page_preview": True})
-        if self.discord:
+        if self.discord and (not owner_only or not telegram):
             await self._post(self.discord, {"content": text[:1900]})
+
+    async def send_owner(self, text: str) -> None:
+        """The owner's own Telegram chat only (Discord when no Telegram is set up): the daily
+        digest, vault and hack-guard notes."""
+        await self.send(text, owner_only=True)
 
     async def _post(self, url: str, payload: dict) -> None:
         for attempt in range(3):                      # retry server errors / timeouts, never 4xx
@@ -81,15 +92,17 @@ class Notifier:
                 r = await self.http.post(url, json=payload)
                 if r.status_code < 500 and r.status_code != 429:
                     return
+            except httpx.InvalidURL:
+                return                                # a malformed address never gets better on a retry
             except httpx.HTTPError:
                 pass
             await asyncio.sleep(0.5 * 2 ** attempt)
 
     async def run(self) -> None:
         while True:
-            text = await self.q.get()
+            text, owner_only = await self.q.get()
             try:
-                await self.send(text)
+                await self.send(text, owner_only)
             except Exception:
                 pass                                  # alerts must never take the bot down
 
@@ -114,7 +127,11 @@ class TelegramControl:
         cmd = cmd.split("@")[0].lower()
         if cmd == "/status":
             lines = [f"equity ${t.equity():,.2f} · cash ${t.broker.cash:,.2f} · "
-                     f"{'PAUSED' if self.protect and self.protect.halted() else 'active'}"]
+                     f"{'PAUSED' if self.protect and self.protect.halted() else 'active'}"
+                     + (" · daily loss limit hit: no new buys until the next UTC day"
+                        if getattr(t, "halted", False) else "")
+                     + (" · no new buys until a restart (vault moved while running)"
+                        if getattr(t, "moved_while_running", False) else "")]
             for p in t.positions.values():
                 px = t.last_px.get(p.token, p.entry_price)
                 lines.append(f"{p.symbol}: {p.multiple(px):.2f}x · bag ${p.value(px):,.2f} · banked ${p.realized_usd:,.2f}")
@@ -130,7 +147,12 @@ class TelegramControl:
             return "⛔ paused: no new buys. Exits keep running. /resume to trade again."
         if cmd == "/resume" and self.protect:
             self.protect.resume()
-            return "🟢 resumed: buys allowed again."
+            still = [why for why, on in (
+                ("the daily loss limit (until the next UTC day)", getattr(t, "halted", False)),
+                ("a `vault moved` made while running (until a restart)", getattr(t, "moved_while_running", False)),
+            ) if on]
+            return "🟢 resumed." + (f" Buys stay stopped by {' and '.join(still)}." if still
+                                   else " Buys allowed again.")
         if cmd == "/sellall":
             n = len(t.positions)
             for p in list(t.positions.values()):

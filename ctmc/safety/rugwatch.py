@@ -50,6 +50,25 @@ class _MintState:
     alerted: bool = False
 
 
+def holder_amount(h: dict, decimals=None) -> float | None:
+    """A top holder's balance in whole tokens, read the way the RPC reports it later:
+    amount / 10**decimals. rugcheck's `uiAmount` can disagree with its own `amount` (two rows
+    of the real WIF report do), and a start too high reads as a sale that never happened, so
+    `uiAmountString` and then `uiAmount` are only fallbacks. None when nothing is usable."""
+    def num(x) -> float | None:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) and v > 0 else None
+
+    dec = h.get("decimals") if h.get("decimals") is not None else decimals
+    raw = num(h.get("amount"))
+    if raw is not None and isinstance(dec, int) and not isinstance(dec, bool) and 0 <= dec <= 30:
+        return raw / 10 ** dec
+    return num(h.get("uiAmountString")) or num(h.get("uiAmount"))
+
+
 def liquidity_removed(then: tuple[float, float], now: tuple[float, float]) -> float:
     """Fraction of liquidity removed beyond what the price change explains."""
     (l0, p0), (l1, p1) = then, now
@@ -90,7 +109,7 @@ class RugWatch:
                     self._add(Watched(mint, acct, creator, "dev", pct, amount, amount))
         for h in people_holders(report)[: self.r.get("watch_top_holders", 10)]:
             if h.get("address") and h.get("owner") != creator:
-                amt = float(h.get("uiAmount") or 0) or None
+                amt = holder_amount(h, token.get("decimals"))
                 self._add(Watched(mint, h["address"], h.get("owner", ""), "whale", float(h.get("pct") or 0), amt, amt))
 
     def stop(self, mint: str) -> None:

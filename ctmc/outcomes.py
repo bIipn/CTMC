@@ -28,8 +28,9 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
+from pathlib import Path
 
-from ctmc.candidates import WOULD_BUY, rules_version
+from ctmc.candidates import WOULD_BUY, prune_file, rules_version
 from ctmc.config import DEFAULTS
 from ctmc.simulate import replay
 
@@ -191,12 +192,20 @@ class OutcomeTracker:
         return {"sim_base": replay(path, self.cfg.get("exits") or {}, float(trip) / 100 / 2),
                 "sim_rules": rules_version(self.cfg, row["lane"])}
 
+    async def _housekeeping(self, now: float) -> int:
+        """The journal's daily prune, off the event loop: in a thread, on a connection of its
+        own, so a post that arrives meanwhile is not kept waiting. An in-memory journal has no
+        second connection and is pruned in place."""
+        if isinstance(getattr(self.cj, "file", None), Path):
+            return await asyncio.to_thread(prune_file, self.cj.file, self.cj.cfg, now)
+        return self.cj.prune(now)
+
     async def run(self) -> None:
         """Follow candidates for good: a pass every few seconds, housekeeping once a day."""
         while True:
             await self.step()
             day = int(self.clock() // 86400)
             if day != self._pruned_day:
-                self.cj.prune(self.clock())
+                await self._housekeeping(self.clock())
                 self._pruned_day = day
             await asyncio.sleep(STEP_S)

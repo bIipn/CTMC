@@ -7,10 +7,13 @@ Two sources, both push-based (no polling):
                    includes filtered stream (Pro tier) -> X_BEARER_TOKEN.
   WebhookSource    tiny local HTTP server. Point any tweet-alert service at it
                    (twitterapi.io, TweetShift, a Telegram relay, ...) and it forwards
-                   tweets as JSON: {"author_id", "text", "id", "created_at"}.
+                   tweets as JSON: {"author_id", "text", "id", "created_at"} (plus X's
+                   "entities" and "referenced_tweets" when the service passes them on).
 
 Every tweet is checked against the configured celebrity *user IDs*, so a renamed
-or impersonating account can't trigger a buy.
+or impersonating account can't trigger a buy. A retweet (X marks it, or its text starts
+"RT @") is someone else's post and is ignored, from either source. X shows each link as a
+t.co short link; the expanded links (X's "entities") are read for coin addresses.
 """
 from __future__ import annotations
 
@@ -34,6 +37,12 @@ _URL_MINT_RE = re.compile(
     rf"(?:pump\.fun/(?:coin/)?|dexscreener\.com/solana/|birdeye\.so/token/|solscan\.io/token/"
     rf"|jup\.ag/swap/[A-Za-z0-9]+-|gmgn\.ai/sol/token/|photon-sol\.tinyastro\.io/en/lp/)({_B58})"
 )
+# In a post's expanded links only coin pages count: a DexScreener or Photon chart link names a pool
+# (or a lowercased address), never a coin the market can quote.
+_LINK_MINT_RE = re.compile(
+    rf"(?:pump\.fun/(?:coin/)?|birdeye\.so/token/|solscan\.io/token/|jup\.ag/swap/[A-Za-z0-9]+-"
+    rf"|gmgn\.ai/sol/token/)({_B58})"
+)
 _CASHTAG_RE = re.compile(r"\$([A-Za-z][A-Za-z0-9]{1,14})\b")
 
 # Never treat these as a trade target.
@@ -50,6 +59,8 @@ class Tweet:
     is_reply: bool = False
     received_at: float = field(default_factory=time.time)
     handle: str = ""
+    is_retweet: bool = False
+    links: list[str] = field(default_factory=list)   # expanded targets of the post's links (the text has t.co)
 
 
 @dataclass
@@ -61,13 +72,20 @@ class CoinMention:
         return bool(self.mints or self.tickers)
 
 
-def extract_coins(text: str) -> CoinMention:
-    """Pull contract addresses (first priority) and $TICKERS out of tweet text."""
+def extract_coins(text: str, links=()) -> CoinMention:
+    """Pull contract addresses (first priority) and $TICKERS out of tweet text.
+
+    `links` are the post's expanded links: X shows every link in the text as a t.co short link,
+    so a pump.fun / Birdeye / ... link only shows its address here. Addresses from links come
+    after those written in the text, and only from coin pages (_LINK_MINT_RE)."""
     mints: dict[str, None] = {}
     for m in _URL_MINT_RE.findall(text):
         mints.setdefault(m, None)
     for m in _MINT_RE.findall(text):
         if any(c.isdigit() for c in m) and any(c.isalpha() for c in m):  # real addresses mix both
+            mints.setdefault(m, None)
+    for link in links or ():
+        for m in _LINK_MINT_RE.findall(str(link)):
             mints.setdefault(m, None)
     tickers = [t.upper() for t in _CASHTAG_RE.findall(text) if t.upper() not in _IGNORE_TICKERS]
     return CoinMention([m for m in mints if m not in _NOT_TARGETS], list(dict.fromkeys(tickers)))
@@ -105,6 +123,8 @@ class CelebrityFilter:
         if t.author_id not in self.ids:
             return False, f"author {t.author_id} is not a watched celebrity ID"
         t.handle = self.ids[t.author_id]
+        if t.is_retweet:                                  # someone else's words (the X stream never sends these)
+            return False, "retweet, not the account's own post"
         if self.ignore_replies and t.is_reply:
             return False, "reply, not an original post"
         age = time.time() - t.created_at
@@ -130,15 +150,37 @@ def tweet_time_from_id(tweet_id: str) -> float | None:
         return None
 
 
+_RETWEET_TEXT = re.compile(r"\s*RT @\w")
+
+
+def _links(d: dict) -> list[str]:
+    """The expanded targets of a post's links (entities.urls; a long post's note_tweet has its own)."""
+    out: list[str] = []
+    note = d.get("note_tweet")
+    for ents in (d.get("entities"), note.get("entities") if isinstance(note, dict) else None):
+        urls = ents.get("urls") if isinstance(ents, dict) else None
+        for u in urls if isinstance(urls, list) else []:
+            for key in ("expanded_url", "unwound_url"):
+                link = u.get(key) if isinstance(u, dict) else None
+                if isinstance(link, str) and link and link not in out:
+                    out.append(link)
+    return out
+
+
 def tweet_from_v2(payload: dict) -> Tweet | None:
     d = payload.get("data") or {}
     if not d.get("id"):
         return None
     refs = d.get("referenced_tweets") or []
+    text = d.get("note_tweet", {}).get("text") or d.get("text", "")
     return Tweet(
-        id=d["id"], author_id=str(d.get("author_id", "")), text=d.get("note_tweet", {}).get("text") or d.get("text", ""),
+        id=d["id"], author_id=str(d.get("author_id", "")), text=text,
         created_at=tweet_time_from_id(d["id"]) or _parse_time(d.get("created_at")),   # ID time is exact to the ms
         is_reply=any(r.get("type") == "replied_to" for r in refs),
+        # a relay may send a retweet without referenced_tweets: its text still starts "RT @"
+        is_retweet=any(r.get("type") == "retweeted" for r in refs)
+        or (isinstance(text, str) and bool(_RETWEET_TEXT.match(text))),
+        links=_links(d),
     )
 
 
@@ -164,6 +206,8 @@ class XFilteredStream:
     """Official X API v2 filtered stream."""
 
     BASE = "https://api.x.com/2/tweets/search/stream"
+    # entities: the expanded targets of the post's links (the text only carries t.co short links)
+    PARAMS = {"tweet.fields": "author_id,created_at,referenced_tweets,note_tweet,entities", "expansions": "author_id"}
 
     def __init__(self, celebrities: list[dict]):
         self.token = os.getenv("X_BEARER_TOKEN", "")
@@ -189,7 +233,7 @@ class XFilteredStream:
         if not self.token:
             raise RuntimeError("X_BEARER_TOKEN not set — the X stream needs an API plan with filtered stream")
         backoff = 1
-        params = {"tweet.fields": "author_id,created_at,referenced_tweets,note_tweet", "expansions": "author_id"}
+        params = dict(self.PARAMS)
         async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=None)) as http:
             await self.sync_rules(http)
             while True:

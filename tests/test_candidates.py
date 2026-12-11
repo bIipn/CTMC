@@ -764,9 +764,12 @@ def test_run_steps_every_five_seconds_and_prunes_once_a_day(tmp_path, monkeypatc
             raise Stop
         clock.t += DAY if len(naps) == 2 else seconds             # the second nap crosses into the next day
 
+    async def to_thread(fn, *args):                               # the prune runs off the loop, on its own connection
+        return fn(*args)
+
     monkeypatch.setattr(tracker, "step", step)
-    monkeypatch.setattr(cj, "prune", lambda now: log.append("prune") or 0)
-    monkeypatch.setattr(outcomes, "asyncio", types.SimpleNamespace(sleep=nap))
+    monkeypatch.setattr(outcomes, "prune_file", lambda file, cfg, now: log.append("prune") or 0)
+    monkeypatch.setattr(outcomes, "asyncio", types.SimpleNamespace(sleep=nap, to_thread=to_thread))
     with pytest.raises(Stop):
         run(tracker.run())
     assert naps == [5.0] * 4

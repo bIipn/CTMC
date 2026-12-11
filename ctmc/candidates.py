@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS jkv (key TEXT PRIMARY KEY, value TEXT);
 WOULD_BUY = ("buy", "shadow")     # decisions that passed every check: bought, or would have been
 RULE_SECTIONS = ("universe", "safety", "checks", "exits", "profiles")    # what a rules version is made of
 REPEAT_KEEP_DAYS = 90             # repeat rows and overflow counters older than this are pruned
+PRUNE_BATCH = 500                 # repeat rows per DELETE of the prune: the write lock is held only this long
+PRUNE_PATH_BATCH = 20             # candidates whose stored paths go per DELETE (each at most path_max_points)
+PRUNE_PAUSE_S = 0.02              # pause between those DELETEs in the tracker's thread, so a waiting write gets in
 # columns filled from the values the gates measured (GateVector.values) and from the safety facts
 MARKET_COLUMNS = ("mcap", "liquidity", "volume_h1", "age_min", "ratio")
 FACT_COLUMNS = ("lp_locked_pct", "top10_pct", "single_pct", "dev_pct", "insider_pct", "holders")
@@ -111,6 +114,7 @@ GATES: dict[str, str] = {
     "safety.danger": "danger-level risk",
     "safety.lp_locked": "liquidity not locked",
     "safety.no_market": "no pool with real liquidity",
+    "safety.holders_unknown": "holder data missing",
     "safety.holders": "too few holders",
     "safety.single_holder": "one wallet holds too much",
     "safety.top10": "top 10 wallets hold too much",
@@ -130,6 +134,7 @@ GATES: dict[str, str] = {
     "hack.report": "post is a hack report, not a call",
     "size.vault_unreadable": "vault record unreadable",
     "size.vault_short": "cash below the locked vault amount",
+    "size.vault_moved": "vault moved while the bot runs",
     "size.slots": "all position slots full",
     "size.no_cash": "no free cash outside the reserve",
     "size.cost": "fees would eat the position",
@@ -377,20 +382,40 @@ class CandidateJournal:
                                     [*fields.values(), cand_id])
             self.db.executemany("INSERT OR REPLACE INTO cand_path (cand_id, t_s, mult) VALUES (?,?,?)", points)
 
-    def prune(self, now: float) -> int:
+    def prune(self, now: float, pause: float = 0.0) -> int:
         """Daily housekeeping; returns how many rows went. Deleted: stored price paths of
         finished candidates older than `path_keep_days` (their replay result stays on the
         outcome row), repeat rows (not a first sighting, not a buy) older than 90 days and
         overflow counters older than 90 days. First sightings, buys and their outcomes are the
-        lanes' record and are kept."""
+        lanes' record and are kept.
+
+        The rows to go are found by reading first (in WAL mode a reader never holds up a
+        writer), then deleted by id in small batches, each statement re-checking the
+        conditions and followed by `pause` seconds: a write from the trading side waits for
+        one short batch at most, and a day with nothing to delete takes no write lock at all.
+        The tracker runs it in a thread, on a connection of its own (prune_file)."""
         path_cut = now - float(self.j["path_keep_days"]) * 86400
         old = now - REPEAT_KEEP_DAYS * 86400
-        with self._txn():
-            n = self.db.execute(
-                "DELETE FROM cand_path WHERE cand_id IN (SELECT o.cand_id FROM outcomes o JOIN candidates c "
-                "ON c.id = o.cand_id WHERE o.status != 'open' AND c.ts < ?)", (path_cut,)).rowcount
-            n += self.db.execute("DELETE FROM candidates WHERE is_first = 0 AND decision != 'buy' AND ts < ?",
-                                 (old,)).rowcount
+        finished = ("SELECT o.cand_id FROM outcomes o JOIN candidates c ON c.id = o.cand_id "
+                    "WHERE o.status != 'open' AND c.ts < ?")
+        paths = [r[0] for r in self.db.execute(
+            finished + " AND EXISTS (SELECT 1 FROM cand_path p WHERE p.cand_id = o.cand_id)", (path_cut,))]
+        repeats = [r[0] for r in self.db.execute(
+            "SELECT id FROM candidates WHERE is_first = 0 AND decision != 'buy' AND ts < ?", (old,))]
+        counters = [r[0] for r in self.db.execute(
+            "SELECT key FROM jkv WHERE key LIKE 'overflow:%' AND key < ?", (f"overflow:{day_of(old)}",))]
+        n = 0
+        for i in range(0, len(paths), PRUNE_PATH_BATCH):
+            ids = paths[i:i + PRUNE_PATH_BATCH]
+            n += self.db.execute(f"DELETE FROM cand_path WHERE cand_id IN ({finished} AND o.cand_id IN "
+                                 f"({','.join('?' * len(ids))}))", (path_cut, *ids)).rowcount
+            time.sleep(pause)
+        for i in range(0, len(repeats), PRUNE_BATCH):
+            ids = repeats[i:i + PRUNE_BATCH]
+            n += self.db.execute(f"DELETE FROM candidates WHERE id IN ({','.join('?' * len(ids))}) "
+                                 "AND is_first = 0 AND decision != 'buy' AND ts < ?", (*ids, old)).rowcount
+            time.sleep(pause)
+        if counters:
             n += self.db.execute("DELETE FROM jkv WHERE key LIKE 'overflow:%' AND key < ?",
                                  (f"overflow:{day_of(old)}",)).rowcount
         return n
@@ -448,3 +473,13 @@ class CandidateJournal:
     def put(self, key, value) -> None:
         self.db.execute("INSERT INTO jkv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (key, json.dumps(value)))
+
+
+def prune_file(file, cfg: dict | None, now: float) -> int:
+    """CandidateJournal.prune on a connection of its own, for a thread: the outcome tracker runs
+    the daily prune this way, so the event loop never waits for it (the digest reads the same way)."""
+    cj = CandidateJournal(file, cfg)
+    try:
+        return cj.prune(now, PRUNE_PAUSE_S)
+    finally:
+        cj.close()

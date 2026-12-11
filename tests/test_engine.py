@@ -266,8 +266,8 @@ def test_rugcheck_rules():
     text = " ".join(sc.evaluate_solana(bad).reasons)
     for needle in ("mint authority", "LP locked", "single wallet", "bundled"):
         assert needle in text
-    good = {"mintAuthority": None, "freezeAuthority": None, "score_normalised": 5,
-            "markets": [{"pubkey": "POOL", "lp": {"lpLockedPct": 100}}],
+    good = {"mintAuthority": None, "freezeAuthority": None, "score_normalised": 5, "totalHolders": 5000,
+            "markets": [{"pubkey": "POOL", "lp": {"lpLockedPct": 100}}],     # (no holder count = fail closed)
             "topHolders": [{"owner": "POOL", "pct": 40}] + [{"owner": f"w{i}", "pct": 2} for i in range(10)]}
     assert sc.evaluate_solana(good).ok
 

@@ -33,6 +33,7 @@ def render(t, mode: str, feeds: str = "") -> Group:
         (f"${t.broker.cash:,.2f}", "white"), "   leaders ",
         (f"{lead} {chg:+.2f}%", "red" if chg < -1 else "green"),
         ("   ■ HALTED" if t.halted else "", "bold red"),
+        ("   ■ RESTART NEEDED (vault moved)" if getattr(t, "moved_while_running", False) else "", "bold red"),
         ("   ■ PAUSED" if t.protect and t.protect.halted() else "", "bold red"),
     )
     radar = len(t.narrative.radar) if t.narrative else 0

@@ -276,7 +276,7 @@ def test_codes_and_facts_filled():
                        "safety.lp_locked", "safety.holders", "safety.single_holder", "safety.top10",
                        "safety.dev", "safety.creator_tokens", "safety.insiders"]
     assert len(v.codes) == len(set(v.codes)) and len(v.reasons) == len(v.codes) + 2   # 2 extensions, 2 danger risks
-    assert set(v.codes) | {"safety.no_market", "safety.dev_unknown"} == set(SAFETY_CODES)
+    assert set(v.codes) | {"safety.no_market", "safety.dev_unknown", "safety.holders_unknown"} == set(SAFETY_CODES)
     assert v.facts["lp_locked_pct"] == 40 and v.facts["single_pct"] == 9 and v.facts["top10_pct"] == 36
     assert v.facts["insider_pct"] == 36 and v.facts["holders"] == 40 and v.facts["score"] == 5000
 

@@ -14,12 +14,12 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 |---|---|---|---|---|
 | Verified author | Numeric X user ID (handles can be renamed or impersonated) | Only real accounts trigger | ✅ | CTMC |
 | Exact post time | Snowflake ID: `(id >> 22) + 1288834974657` ms | Latency; reject stale or replayed tweets | ✅ | last30days |
-| Contract address in the post | Text, plus pump.fun / DexScreener / Birdeye / Solscan / Jupiter / GMGN / Photon links | The coin to buy | ✅ | CTMC |
+| Contract address in the post | Text, plus pump.fun / Birdeye / Solscan / Jupiter / GMGN links (X's t.co links are read where they lead). DexScreener / Photon chart links only when written out: they usually name a pool. Retweets ignored | The coin to buy | ✅ | CTMC |
 | Ticker resolution | `$TICKER` must belong to one coin with ≥10x the liquidity of any copycat | Avoid copycats | ✅ | CTMC |
 | Account tiers | celebrity (strong trigger) · caller (needs on-chain backing, half size) · watchdog (exits and bans) | Who counts how much | ✅ | CTMC |
 | Hack guard | Scam-wording score, a celebrity's first-ever coin post (then a day of caution; a second, different coin within 6 h = hacked), a burst of different coins in an hour (the 2nd for a person or platform account, the 5th for a trader), fresh launch, compromised flag | ok / quarter size (never above 3.5% of the tradable bankroll) / block | ✅ | CTMC |
 | Hack report by another account | "@x was hacked" from a celebrity or an alert source → no buys from @x for 2 h; from any other watched account → @x at caution size for 2 h. Never sells, never marks the speaker; `/unblock` undoes it | Block / caution | ✅ | CTMC |
-| Hack admission | First-person "I was hacked / not me / don't buy" after a coin post | Sell all it triggered | ✅ | CTMC |
+| Hack admission | First-person "I was hacked / I've been hacked / not me / don't buy" (curly apostrophes too) after a coin post | Sell all it triggered | ✅ | CTMC |
 | Trigger post deleted | Re-checked every 45 s for 20 min after buying; a locked, suspended or withheld post counts as deleted (how X words those answers is assumed, not yet seen live) | Sell now | ✅ | CTMC |
 | Caller backing | Caller's own wallet holds it (skin in the game) / already sold it (dumping) / proven wallets in | Buy half size or skip | ✅ | CTMC |
 | Watchdog flag | A scam hunter posts a coin's address or a held ticker; or reports a watched account hacked | Sell + 7-day ban / account treated as hacked for 24 h, everything it triggered sold | ✅ | CTMC |
@@ -81,8 +81,8 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 | Token-2022 traps (permanent delegate, transfer hook, non-transferable, frozen by default) | rugcheck extensions | ✅ | CTMC |
 | Transfer fee (tax) | rugcheck `transferFee.pct` | ✅ | — |
 | LP locked or burned % (bonding curves exempt) | rugcheck markets | ✅ | — |
-| Single wallet / top-10 share (pools, lockers and exchanges excluded by label) | rugcheck holders + knownAccounts | ✅ | — |
-| Total holders | rugcheck | ✅ | — |
+| Single wallet / top-10 share (pools, lockers and exchanges excluded by label); no holder list = no buy | rugcheck holders + knownAccounts | ✅ | — |
+| Total holders; no count = no buy | rugcheck | ✅ | — |
 | Dev holding %, serial launcher (tokens created) | rugcheck creator | ✅ | claude-trading-skills |
 | Insider / bundle networks | rugcheck | ✅ | — |
 | Mutable metadata | rugcheck (warning only) | ✅ | — |
@@ -105,7 +105,7 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 |---|---|---|---|
 | Liquidity pulled | `removed = 1 − (L_now/L_then)/√(P_now/P_then)` (price-adjusted) | ✅ | CTMC |
 | Dev sells | Creator token account over websocket (`accountSubscribe`) | ✅ | claude-trading-skills |
-| Whales dump | Top holders' combined share of supply sold | ✅ | claude-trading-skills |
+| Whales dump | Top holders' combined share of supply sold (starting balance `amount / 10^decimals`, as the RPC reads it) | ✅ | claude-trading-skills |
 | Smart money leaving | Sell decoding (section 2) | ✅ | CTMC |
 | Transfers to exchanges, dormant wallets waking | Labelled counterparties | ✗ needs a wallet-label database | claude-trading-skills / Vibe-Trading |
 
@@ -190,16 +190,16 @@ not fills, so every lane figure flatters a real order.
 
 | Metric | How | Where to see it | | Source |
 |---|---|---|---|---|
-| Candidate base rates | Each coin a lane sees is recorded once per lane in 30 days (its first sighting; repeats within 60 min are one entry) and its price is followed for 30 days. Per lane: coins seen; then, of the complete records, how many were fully checked, would have been bought, died within 24 h, reached 2x and reached 10x. The share with an incomplete record is shown and never averaged | `ctmc journal` | ✅ measured forward only | CTMC |
-| Gate only-this counts | Per gate, over fully checked coins: how many it refused, how many it alone refused, and of those how many later reached 3x and how many died within 24 h. Incomplete records count on neither side | `ctmc journal`, `ctmc journal missed` | ✅ measured forward only | CTMC |
-| Shadow banked multiple | The configured exits replayed over each finished would-buy coin's stored price path, from a price that already pays half the quoted round trip (each sale pays the other half). Mean per lane, and the mean without the single best coin. Labelled `sample fills: optimistic` | `ctmc journal` | ✅ measured forward only | CTMC |
-| The vault | Money locked, the profit high-water mark, banked profit, how often profit was locked, releases waiting, and a ledger of every lock, release, cancel and move | `ctmc vault`, Telegram `/status` | ✅ measured forward only | CTMC |
+| Candidate base rates | Nearly every coin a lane sees (the README lists the exceptions) is recorded once per lane in 30 days (its first sighting; repeats within 60 min are one entry) and its price is followed for 30 days. Per lane: coins seen; then, of the complete records, how many were fully checked, would have been bought, died within 24 h, reached 2x and reached 10x. The share with an incomplete record is shown and never averaged | `python -m ctmc journal` | ✅ measured forward only | CTMC |
+| Gate only-this counts | Per gate, over fully checked coins: how many it refused, how many it alone refused, and of those how many later reached 3x and how many died within 24 h. Incomplete records count on neither side | `python -m ctmc journal`, `python -m ctmc journal missed` | ✅ measured forward only | CTMC |
+| Shadow banked multiple | The configured exits replayed over each finished would-buy coin's stored price path, from a price that already pays half the quoted round trip (each sale pays the other half). Mean per lane, and the mean without the single best coin. Labelled `sample fills: optimistic` | `python -m ctmc journal` | ✅ measured forward only | CTMC |
+| The vault | Money locked, the profit high-water mark, banked profit, how often profit was locked, releases waiting, and a ledger of every lock, release, cancel and move | `python -m ctmc vault`, Telegram `/status` | ✅ measured forward only | CTMC |
 | Quoted round trip | The buy-then-sell cost quoted at the lane's base order size (never under $50), stored with each position, and with each candidate together with the size it was quoted at | Trade store, candidate journal | ✅ measured forward only | CTMC |
 
 **Rules version.** Every journal row carries an eight-character fingerprint of the `universe`, `safety`,
 `checks`, `exits` and `profiles` settings plus the lane's own section. Editing any of them gives a new rules
-version. `ctmc lanes` shows a shadow lane's progress as "N of 100 would-buy entries, D of 45 days": N counts
-first-sighting would-buy entries of the current rules version, D the days on which they fell. That line is
+version. `python -m ctmc lanes` shows a shadow lane's progress as "N of 100 would-buy entries, D of 45 days": N
+counts first-sighting would-buy entries of the current rules version, D the days on which they fell. That line is
 progress only. It does not apply the criteria below.
 
 ### Pre-registered promotion criteria (frozen)
@@ -235,8 +235,9 @@ halves" are the older and the newer half of the entries.
 - Dead coins finish first, so a young record's banked multiple reads low.
 - The replayed exits can differ from a real position near the 24-hour "no 2x" exit, because the stored path
   keeps a point per 5% move, not every price.
-- The would-buy column of `ctmc journal` counts complete records only; the N in `ctmc lanes` counts every
-  would-buy entry. A buy that was not a coin's first sighting shows only in `ctmc journal --mint`.
+- The would-buy column of `python -m ctmc journal` counts complete records only; the N in `python -m ctmc lanes`
+  counts every would-buy entry. A buy that was not a coin's first sighting shows only in
+  `python -m ctmc journal --mint`.
 - The trending list a lane reads is a filter, not a finding: a coin on it is not evidence that the lane works.
 
 ---

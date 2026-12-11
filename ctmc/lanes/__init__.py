@@ -3,7 +3,8 @@
   banner     one line per lane - its mode and why it is primary, unproven, inert or how much
              record it has - then the vault, the shadow checks and the leader coins.
   digest     yesterday's shadow lanes in one message: what they saw, what they would have bought
-             and which single gate kept the rest out. Public coin data only, never a balance.
+             and which single gate kept the rest out. Public coin data only, never a balance; it
+             goes to the owner's own Telegram chat only.
   start      the lane tasks the runner keeps alive: the trend list (with a Jupiter key only) and
              the daily digest.
   cmd_lanes  the banner on the command line. No network, no task, no vault row.
@@ -27,7 +28,7 @@ from ctmc.lanes.trend import Trend
 
 PRIMARY = "primary path"
 UNPROVEN = "UNPROVEN - kept as before (no finding); `mode: shadow` records without trading"
-INERT_CLUSTER = "INERT: {path} is empty - run `ctmc kols discover` (needs HELIUS_API_KEY)"
+INERT_CLUSTER = "INERT: {path} is empty - run `python -m ctmc kols discover` (needs HELIUS_API_KEY)"
 INERT_TREND = "INERT: set JUPITER_API_KEY (free) - without it discovery makes no Jupiter call"
 LIVE_GUARD = "configured live, running SHADOW - discovery lanes cannot trade real money in this version"
 FORCE_LIVE = "UNPROVEN - paper-trading without a record"
@@ -172,7 +173,10 @@ async def send_digest(trader, cjournal, cfg: dict, send, now: float) -> str:
         cap = max(trader.bank._cap(lane, te) for lane in {r["lane"] for r in rows})
         text = digest(rows, cap)
     if text:
-        await send(text)
+        try:
+            await send(text)
+        except Exception as exc:                          # the day still counts as sent: never resent in a loop
+            trader.log("KOL", "-", f"daily digest could not be sent ({exc.__class__.__name__}: {exc})")
     cjournal.put(DIGEST_KEY, day)
     return text
 

@@ -125,8 +125,9 @@ class JupiterBroker:
         self._decimals: dict[str, int] = {USDC: 6}
 
     async def start(self) -> None:
-        self.cash = await self._usdc_balance()
         self.sol = await self.sol_balance()
+        self.cash = await self.usdc_balance()             # last, at 'confirmed': the runner notes the vault's
+                                                          # moved-out total right after this read
 
     # ── RPC ─────────────────────────────────────────────────
     async def _rpc(self, method: str, params: list, url: str | None = None):
@@ -140,11 +141,17 @@ class JupiterBroker:
     async def _usdc_balance(self) -> float:
         return await self.token_balance(USDC)
 
+    async def usdc_balance(self) -> float:
+        """The wallet's USDC at 'confirmed' commitment, so a withdrawal that has landed is already
+        missing (the default, 'finalized' on many RPCs, can lag it by tens of seconds)."""
+        return await self.token_balance(USDC, commitment="confirmed")
+
     async def sol_balance(self) -> float:
         return float((await self._rpc("getBalance", [self.wallet]))["value"]) / 1e9
 
-    async def token_balance(self, mint: str) -> float:
-        res = await self._rpc("getTokenAccountsByOwner", [self.wallet, {"mint": mint}, {"encoding": "jsonParsed"}])
+    async def token_balance(self, mint: str, commitment: str | None = None) -> float:
+        opts = {"encoding": "jsonParsed", **({"commitment": commitment} if commitment else {})}
+        res = await self._rpc("getTokenAccountsByOwner", [self.wallet, {"mint": mint}, opts])
         return sum(float(a["account"]["data"]["parsed"]["info"]["tokenAmount"]["uiAmount"] or 0) for a in res["value"])
 
     async def decimals(self, mint: str) -> int:

@@ -42,8 +42,8 @@ LEDGER_WORDS = {"sweep": "profit locked", "moved": "moved out", "release_request
 # Why an order was refused: stable code -> plain English for the log.
 REASONS = {
     "size.vault_unreadable": "vault record unreadable — not buying until it is fixed (python -m ctmc vault status)",
-    "size.vault_short": "cash is below the locked vault amount — if you moved locked money out, run: "
-                        "python -m ctmc vault moved USD (add --live for the real-money account)",
+    "size.vault_short": "cash is below the locked vault amount — if you moved locked money out, stop the bot, "
+                        "run: python -m ctmc vault moved USD (add --live for the real-money account), then start it",
     "size.slots": "all position slots full",
     "size.no_cash": "no free cash outside the reserve",
     "budget.discovery": "the discovery lanes already hold their share of positions",
@@ -61,6 +61,23 @@ def _num(x, default: float = 0.0) -> float:
     return v if math.isfinite(v) else default
 
 
+def _settings(section: str, given) -> tuple[dict, list[str]]:
+    """DEFAULTS[section] with `given` laid over it. A value that is not a finite number where the
+    default is one falls back to the default (never to 0) and is named in a warning; None means
+    "not set" and takes the default quietly."""
+    out, warnings = dict(DEFAULTS[section]), []
+    for key, value in (given if isinstance(given, dict) else {}).items():
+        default = DEFAULTS[section].get(key)
+        if value is None and key in DEFAULTS[section]:
+            continue
+        number = isinstance(default, (int, float)) and not isinstance(default, bool)
+        if number and (isinstance(value, bool) or math.isnan(_num(value, math.nan))):
+            warnings.append(f"{section}.{key} in config.yaml is not a number ({value!r}) - using {default:g}")
+            continue
+        out[key] = value if not number or isinstance(value, (int, float)) else _num(value)   # "50" -> 50.0
+    return out, warnings
+
+
 def _amount(usd) -> float:
     v = _num(usd)
     if v <= 0:
@@ -70,6 +87,32 @@ def _amount(usd) -> float:
 
 def _when(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+HEARTBEAT_KEY = "live_heartbeat"     # a running live bot checks in here every equity tick
+
+
+def beat(store, cfg=None, stop: bool = False) -> None:
+    """A running live bot says so (start-up, then every equity tick); stop=True says it has ended.
+    `vault moved --live` refuses while this is fresh. Never raises."""
+    every = _num(((cfg or {}).get("monitor") or {}).get("equity_snapshot_seconds"), 60.0) or 60.0
+    with contextlib.suppress(Exception):
+        store.put(HEARTBEAT_KEY, {"ts": 0.0 if stop else time.time(), "every": every})
+
+
+def live_bot_seen(store, now: float | None = None) -> tuple[float, float] | None:
+    """(seconds since a live bot last checked in, seconds until that goes stale), or None when no
+    live bot has checked in within three of its ticks (at least 3 minutes)."""
+    try:
+        row = store.get(HEARTBEAT_KEY, None)
+        ts, every = _num(row.get("ts")), _num(row.get("every"), 60.0)
+    except (AttributeError, TypeError, ValueError, sqlite3.Error):
+        return None                                        # unreadable: a running bot rewrites it every tick
+    stale = max(180.0, 3 * every)
+    age = (time.time() if now is None else now) - ts
+    if ts <= 0 or not 0 <= age < stale:
+        return None
+    return age, stale - age
 
 
 def lane_of(signal: str, tier: str = "celebrity") -> str:
@@ -112,7 +155,7 @@ class Vault:
 
     def __init__(self, store, cfg: dict, clock=time.time) -> None:      # store None -> in-memory, tests only
         own = cfg.get("vault") if isinstance(cfg.get("vault"), dict) else cfg
-        self.cfg = {**DEFAULTS["vault"], **{k: own[k] for k in DEFAULTS["vault"] if own.get(k) is not None}}
+        self.cfg, self.warnings = _settings("vault", {k: own.get(k) for k in DEFAULTS["vault"]})
         self.store, self.clock = store, clock
         self.persistent = store is not None
         self._mem: dict | None = None                   # the row and ...
@@ -141,6 +184,13 @@ class Vault:
         """Create the row now if there is none (at start-up, with the profit banked so far)."""
         self.state(pnl)
 
+    def moved_total(self) -> float:
+        """Every dollar reported moved out of the trading wallet so far (`vault moved`). A live bot
+        notes it right after its start-up wallet read and stops buying if it rises while it runs.
+        Reads only (never creates the row); raises VaultError when the record is unreadable."""
+        row = self._read()
+        return 0.0 if row is None else row.get("moved", 0.0)
+
     def ledger(self, limit: int = 10) -> list[dict]:
         """The latest ledger lines, oldest first: {ts, kind, usd, locked_after, hwm_after, note}."""
         cols = ("ts", "kind", "usd", "locked_after", "hwm_after", "note")
@@ -160,7 +210,10 @@ class Vault:
         not fail because of the vault, and an unreadable vault already stops every buy.
         """
         pnl, free_cash = _num(pnl, math.nan), _num(free_cash, math.nan)
-        if not self.enabled or math.isnan(pnl) or math.isnan(free_cash):
+        if not self.enabled:
+            self._follow(pnl)                      # a record kept with the vault off tracks the high
+            return 0.0
+        if math.isnan(pnl) or math.isnan(free_cash):
             return 0.0
         free_cash = max(0.0, free_cash)
         share_pct = min(100.0, max(0.0, _num(self.cfg["sweep_pct"])))
@@ -181,19 +234,35 @@ class Vault:
         except VaultError:
             return 0.0
 
-    def moved(self, usd: float) -> float:
-        """The owner took locked money out of the trading wallet. Returns how much of `usd` was
-        locked (and is now off the books); cash fell by the same amount, so the tradable bankroll
-        is unchanged."""
+    def _follow(self, pnl: float) -> None:
+        """Vault off but a record exists (made by `vault moved`): raise its high-water mark with the
+        profit and lock nothing, so switching the vault on later never locks profit made while it
+        was off. Never raises."""
+        if not math.isfinite(pnl):
+            return
+
+        def change(row: dict, line) -> None:
+            row["hwm"] = max(row["hwm"], pnl)
+
+        with contextlib.suppress(VaultError):
+            self._step(change)
+
+    def moved(self, usd: float, pnl: float | None = None) -> float:
+        """The owner took money out of the trading wallet. Returns how much of `usd` was locked
+        (and is now off the books); cash fell by the same amount, so the tradable bankroll is
+        unchanged. All of `usd` counts in the moved-out total, locked or not. With `pnl` (the
+        profit banked so far) the row is created if there is none yet - even with the vault
+        switched off, since a live bot reads the moved-out total from it."""
         usd = _amount(usd)
 
         def change(row: dict, line) -> float:
             took = min(usd, row["locked"])
             row["locked"] -= took
+            row["moved"] = row.get("moved", 0.0) + usd     # all of it left the wallet, locked or not
             line("moved", took, "" if took >= usd else f"${usd:,.2f} was reported")
             return took
 
-        return self._step(change)[1] or 0.0
+        return self._step(change, pnl=None if pnl is None else _num(pnl))[1] or 0.0
 
     def release(self, usd: float) -> float:
         """Ask to unlock `usd` (at most what is locked and not already waiting). It only takes
@@ -240,11 +309,13 @@ class Vault:
             out = {"locked": float(row["locked"]), "hwm": float(row["hwm"]),
                    "pending": [{"usd": float(p["usd"]), "at": float(p["at"])} for p in row.get("pending") or []],
                    "sweeps": int(row.get("sweeps") or 0)}
+            if row.get("moved") is not None:                 # only once something was moved out
+                out["moved"] = float(row["moved"])
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise VaultError("the vault record is damaged (a value is missing or not a number)") from exc
-        numbers = [out["locked"], out["hwm"], *(v for p in out["pending"] for v in p.values())]
+        numbers = [out["locked"], out["hwm"], out.get("moved", 0.0), *(v for p in out["pending"] for v in p.values())]
         if not all(math.isfinite(n) for n in numbers) or out["locked"] < 0 or out["hwm"] < 0 \
-                or any(p["usd"] <= 0 for p in out["pending"]):
+                or out.get("moved", 0.0) < 0 or any(p["usd"] <= 0 for p in out["pending"]):
             raise VaultError("the vault record is damaged (a value is out of range)")
         return out
 
@@ -309,7 +380,17 @@ class Bankroll:
 
     # ── config ───────────────────────────────────────────────
     def _b(self) -> dict:
-        return {**DEFAULTS["bankroll"], **(self.cfg.get("bankroll") or {})}
+        return self._settings()[0]
+
+    def _settings(self) -> tuple[dict, list[str]]:
+        """The bankroll section with the defaults under it, and what had to be replaced. A reserve
+        that is not a number keeps the whole bankroll back (no buys) rather than none of it."""
+        b, warnings = _settings("bankroll", self.cfg.get("bankroll") or {})
+        if "reserve_pct" in b and (isinstance(b["reserve_pct"], bool) or math.isnan(_num(b["reserve_pct"], math.nan))):
+            warnings.append(f"bankroll.reserve_pct in config.yaml is not a number ({b['reserve_pct']!r}) - "
+                            "the whole bankroll is kept in reserve, so nothing is bought until it is fixed")
+            b["reserve_pct"] = 100.0
+        return b, warnings
 
     def _lanes(self) -> dict:
         return {**DEFAULTS["lanes"], **(self.cfg.get("lanes") or {})}
@@ -439,8 +520,10 @@ class Bankroll:
 
     # ── words for the owner ──────────────────────────────────
     def viability(self) -> list[str]:
-        """Start-up warnings. A first coin post from an account is bought at the small caution
-        size; when fees make an order that small pointless, such posts can never be bought."""
+        """Start-up warnings. A money setting that is not a number (the default is used instead).
+        A first coin post from an account is bought at the small caution size; when fees make an
+        order that small pointless, such posts can never be bought."""
+        bad = self._settings()[1] + self.vault.warnings
         c, ex, b = self.cfg.get("checks") or {}, self.cfg.get("execution") or {}, self._b()
         fixed = _num(ex.get("network_fee_usd"), 0.20) * _num(c.get("expected_transactions"), 4)
         limit_pct = _num(c.get("max_total_cost_pct"), 8)
@@ -450,8 +533,8 @@ class Bankroll:
         pct = self._caution_pct()
         ceiling = min(self._cap("celebrity", start), start * pct / 100)
         if need <= ceiling:
-            return []
-        return [f"First coin posts cannot be bought at this bankroll: such an order may be at most ${ceiling:,.2f} "
+            return bad
+        return bad + [f"First coin posts cannot be bought at this bankroll: such an order may be at most ${ceiling:,.2f} "
                 f"({pct:g}% of ${start:,.0f}, the hack-caution limit), but fees need at least ${need:,.2f} "
                 f"to stay under the {limit_pct:g}% cost limit."]
 
@@ -466,7 +549,7 @@ class Bankroll:
         lines = [f"Vault: locked ${st['locked']:,.2f} · tradable ${te:,.2f} · cap per coin ${self._cap('celebrity', te):,.2f}"]
         if _num(cash) < st["locked"] - VAULT_SLACK_USD:
             lines.append(f"Vault: cash is below the locked amount · buys are stopped. If you moved locked money out, "
-                         f"run: python -m ctmc vault moved USD{flag}")
+                         f"stop the bot, run: python -m ctmc vault moved USD{flag}, then start it")
         lines += [f"Vault: ${p['usd']:,.2f} unlocks {_when(p['at'])}" for p in st["pending"]]
         if not self.vault.enabled:
             lines.append("Vault: switched off in config.yaml · no new profit is locked")
@@ -487,27 +570,52 @@ def cmd_vault(cfg, args, con) -> None:
             raise ValueError(f"give the amount in dollars: python -m ctmc vault {action} USD{flag}")
         if action == "release":
             at = vault.release(usd)
-            queued = vault.state()["pending"][-1]["usd"]
-            con.print(f"[bold green]✔ release of ${queued:,.2f} noted.[/] It unlocks on [bold]{_when(at)}[/]")
-            con.print(f"  ({vault.cfg['release_delay_hours']:g} h from now) and stays locked until then.")
+            left = vault.state()["locked"]                 # a release due already (delay 0) is applied here
+            queued = next((e["usd"] for e in reversed(vault.ledger(5)) if e["kind"] == "release_request"), _amount(usd))
+            if at <= vault.clock():
+                con.print(f"[bold green]✔ released ${queued:,.2f} now[/] (the release delay is 0 h). "
+                          f"Locked now: ${left:,.2f}.")
+            else:
+                con.print(f"[bold green]✔ release of ${queued:,.2f} noted.[/] It unlocks on [bold]{_when(at)}[/]")
+                con.print(f"  ({vault.cfg['release_delay_hours']:g} h from now) and stays locked until then.")
             if queued < _amount(usd):
                 con.print(f"  Only ${queued:,.2f} is locked and not already waiting, so that is the amount.")
-            con.print(f"  Changed your mind: python -m ctmc vault cancel{flag}")
+            if at > vault.clock():
+                con.print(f"  Changed your mind: python -m ctmc vault cancel{flag}")
         elif action == "cancel":
             n = vault.cancel()
             con.print(f"[bold green]✔ cancelled {n} waiting release(s).[/] That money stays locked." if n
                       else "No release was waiting. Nothing changed.")
         elif action == "moved":
-            took = vault.moved(usd)
+            seen = live_bot_seen(store) if live else None
+            if seen is not None:
+                raise ValueError(
+                    f"a live bot is running (it checked in {seen[0]:.0f} s ago). It reads the wallet only at "
+                    "start-up, so it would go on counting money that has left. Stop the bot, run this again, then "
+                    f"start it. If the bot is not running (it stopped without saying so), this clears in "
+                    f"{seen[1]:.0f} s.")
+            row = vault._read()                            # reading only: no record is created here
+            if not live and (row is None or row["locked"] <= 0):
+                con.print("Nothing was locked, so nothing changed.")
+                return
+            try:
+                pnl = store.closed_pnl()                   # to create the record if there is none yet
+            except sqlite3.Error as exc:
+                raise VaultError(f"the trade record cannot be read ({exc})") from exc
+            took = vault.moved(usd, pnl=pnl)
             left = vault.state()["locked"]
             if took <= 0:
-                con.print("Nothing was locked, so nothing changed.")
+                con.print(f"[bold green]✔ noted: ${_amount(usd):,.2f} left the trading wallet.[/] Nothing was "
+                          "locked, so it came out of the money the bot trades with.")
+                con.print("  Start the bot now: it reads the wallet at start-up, so it counts only what is left.")
             else:
                 con.print(f"[bold green]✔ noted: ${took:,.2f} of locked money has left the trading wallet.[/]")
                 con.print(f"  Locked now: ${left:,.2f}.")
                 if took < _amount(usd):
                     con.print(f"  Only ${took:,.2f} was locked. The other ${_amount(usd) - took:,.2f} came out of")
                     con.print("  the money the bot trades with.")
+                if live:
+                    con.print("  Start the bot now: it reads the wallet at start-up, so it counts only what is left.")
         else:
             _print_status(con, vault, store, live)
     except ValueError as exc:
@@ -520,6 +628,8 @@ def cmd_vault(cfg, args, con) -> None:
 
 
 def _print_status(con, vault: Vault, store, live: bool) -> None:
+    from rich.markup import escape
+
     banked = store.closed_pnl()
     st = vault.state(banked)
     flag, v = " --live" if live else "", vault.cfg
@@ -532,6 +642,8 @@ def _print_status(con, vault: Vault, store, live: bool) -> None:
         or [("waiting to unlock", "nothing", "")]
     for name, value, note in rows:
         con.print(f"  {name:<26}{value:>12}" + (f"   [grey62]{note}[/]" if note else ""))
+    for warning in vault.warnings:
+        con.print(f"  warning: {escape(warning)}", style="yellow")
     if vault.enabled:
         con.print(f"  rule: {v['sweep_pct']:g}% of each new profit high is locked; steps under "
                   f"${_num(v['min_sweep_usd']):,.0f} wait.", style="grey62")
@@ -539,8 +651,9 @@ def _print_status(con, vault: Vault, store, live: bool) -> None:
         con.print("  The vault is switched off in config.yaml: no new profit is locked.", style="yellow")
     con.print(f"  A release takes effect {v['release_delay_hours']:g} h after you ask for it.", style="grey62")
     if live:
-        con.print("  The bot never moves money. After a lock, move that amount out of the", style="grey62")
-        con.print(f"  trading wallet yourself, then run: python -m ctmc vault moved USD{flag}", style="grey62")
+        con.print("  The bot never moves money. To take locked money out: stop the bot, move it out of", style="grey62")
+        con.print(f"  the trading wallet, run: python -m ctmc vault moved USD{flag}, then start the bot.",
+                  style="grey62")
     recent = vault.ledger(5)
     if recent:
         con.print("  latest entries", style="grey62")

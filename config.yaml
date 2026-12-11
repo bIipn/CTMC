@@ -229,7 +229,7 @@ rugwatch:                    # after buying: watch for the rug in real time
 notify:                      # phone alerts: TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID and/or DISCORD_WEBHOOK_URL
   kinds: [BUY, SELL, HALT, KOL]   # rug alerts / pauses always come through
   dedup_seconds: 60
-  shadow_digest: true        # one message a day: what the shadow lanes would have bought (never an order)
+  shadow_digest: true        # one message a day: what the shadow lanes would have bought (never an order); Telegram only
 
 hackguard:                   # hacked accounts: the classic X rug
   caution_score: 2           # out-of-character / mild scam wording -> quarter size, watched closely

@@ -168,7 +168,7 @@ class Trend:
         `Trader.consider`. Returns how many were offered. A failed call or an unexpected answer
         offers nothing, backs off and records the gap."""
         key, t = os.environ.get("JUPITER_API_KEY", ""), self.trader
-        if not key or self.cjournal is None or t.gate is None or t.halted or t.bank.mode(LANE) == "off":
+        if not key or self.cjournal is None or t.gate is None or t.halted_now() or t.bank.mode(LANE) == "off":
             return 0
         if not self.budget.can({"jupiter": 1}):
             return 0

@@ -22,6 +22,7 @@ FIXTURES = "tests/fixtures/"
 ALLOWED = ROOT / FIXTURES / "public_addresses.txt"
 OWN = ROOT / "data" / "private" / "own_addresses.txt"
 LESSONS = ROOT / "docs" / "LESSONS.md"
+PUBLIC_DOCS = ("docs/LESSONS.md", "README.md", "docs/METRICS.md")   # ranges and ratios only (spec section 8)
 
 BASE58 = set(string.digits + string.ascii_letters) - set("0OIl")   # the alphabet of Solana addresses and signatures
 ADDRESS_MIN, SIGNATURE_MIN = 32, 80                 # a Solana address is 32-44 characters, a signature 87-88
@@ -152,7 +153,12 @@ DENY = [re.compile(p, re.I) for p in (
     r"(idle|inactive|no trades?) for \d+",
     r"\d+ (days|weeks|months) (idle|inactive|of activity|active)",
     r"peak(ed)? (at|of|near) \$",
-    r"(one|a single) (trade|buy|coin) (lost|made|cost)")]
+    r"(one|a single) (trade|buy|coin) (lost|made|cost)",
+    # generic shapes of an activity span, an idle span and a trade count (none of them taken from the record)
+    r"\b(years?|months?) of ([\w-]+ ){0,3}(trading|activity)\b",
+    r"\b(empty|idle|inactive|dormant|silent|unfunded|untouched) for (\d+ |a few |several |many )?"
+    r"(hours|days|weeks|months|years)\b",
+    r"\b(a few|several|some|many|\d+) (hundred|thousand) (buys|trades|sells|swaps)\b")]
 
 
 def statements(text: str) -> list[str]:
@@ -189,13 +195,20 @@ def test_lessons_doc_has_no_dated_amounts():
                  "| a cap | $2000 at most |\n| a year | 2025 |", "from $1,999 to $2,024.50", "$12 today\n\nlater, in June"):
         assert not dated_amounts(fine), fine
     for bad in ("his Largest single buy", "idle for 12 days", "no trade for 3 weeks", "40 days of\nactivity",
-                "it peaked at $9", "a peak of $9", "One trade lost most of it", "a single coin made the year"):
+                "it peaked at $9", "a peak of $9", "One trade lost most of it", "a single coin made the year",
+                "notes from five years of simulated trading", "nine months of bot trading on a test chain",
+                "a test pool left **empty for months**", "dormant for a few months", "a few thousand sells",
+                "several thousand trades"):
         assert denied(bad), bad
     assert not denied("the largest pool; a peak of interest; one trade in three; 12 days later")
+    assert not denied("Paper-trade for weeks; thousands of trades a week; hundreds of wallets; tradable for weeks; "
+                      "what trading by hand taught; a year of price data; the test pool sat empty")
 
+    for rel in PUBLIC_DOCS:                                          # the rule covers all three public docs
+        text = read(rel)
+        assert not dated_amounts(text), (rel, dated_amounts(text))
+        assert not denied(text), (rel, denied(text))
     text = LESSONS.read_text(encoding="utf-8")
-    assert not dated_amounts(text), dated_amounts(text)
-    assert not denied(text), denied(text)
     # ... and the lessons themselves are still in it
     for lesson in ("position cap", "profit lock", "real order size", "measure first", "rejected"):
         assert lesson in text, lesson

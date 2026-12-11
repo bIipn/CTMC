@@ -7,7 +7,8 @@ Solana -> rugcheck.xyz report:
   liquidity       share of LP locked or burned, read on the deepest pool that holds real money
                   (SOL or a stablecoin) — a 100% lock on a dust pool means nothing
   holders         single-wallet and top-10 concentration (pools, lockers, exchanges excluded
-                  using rugcheck's own account labels), total holder count
+                  using rugcheck's own account labels), total holder count; a report without
+                  its holder list or holder count fails (safety.holders_unknown)
   dev             creator's share of supply (unknown = reject), how many tokens the creator has launched
   insiders        top holders flagged as bundled / insider wallets
   + bubble-map funder clustering of top holders (clusters.py)
@@ -45,7 +46,8 @@ _MONEY = STABLES | {WSOL}
 SAFETY_CODES = (
     "safety.mint_authority", "safety.freeze_authority", "safety.rugged", "safety.token2022",
     "safety.transfer_fee", "safety.mutable_metadata", "safety.score", "safety.danger",
-    "safety.lp_locked", "safety.no_market", "safety.holders", "safety.single_holder", "safety.top10",
+    "safety.lp_locked", "safety.no_market", "safety.holders_unknown", "safety.holders", "safety.single_holder",
+    "safety.top10",
     "safety.dev_unknown", "safety.dev", "safety.creator_tokens", "safety.insiders",
 )
 REPORT_CACHE_SIZE = 20       # a report on a famous coin is about 2 MB: keep only the newest few
@@ -276,8 +278,13 @@ class SafetyChecker:
         else:
             fail("safety.no_market", "no market / LP data")
 
-        # ── holders ──
+        # ── holders (no holder list, or no count while a minimum is set: the checks cannot run - fail closed) ──
         total_holders = int(rep.get("totalHolders") or 0)
+        top = rep.get("topHolders")
+        if not (isinstance(top, list) and top):
+            fail("safety.holders_unknown", "top-holder list missing from the safety report — fail closed")
+        if not total_holders and r.get("min_holders", 0) > 0:
+            fail("safety.holders_unknown", "holder count missing from the safety report — fail closed")
         if total_holders and total_holders < r.get("min_holders", 0):
             fail("safety.holders", f"only {total_holders} holders")
         people = people_holders(rep)

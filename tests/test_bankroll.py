@@ -507,8 +507,10 @@ def test_vault_disabled(tmp_path):
     # switching it off later locks nothing new, but what is already locked stays locked until it is released
     off = bank(store, vault={"enabled": False})
     assert off.vault.sweep(5000, 9000) == 0.0
-    assert off.vault.state()["locked"] == pytest.approx(100) and off.vault.state()["hwm"] == 200
+    assert off.vault.state()["locked"] == pytest.approx(100) and off.vault.state()["hwm"] == 5000   # high followed
     assert off.te(700, 700) == pytest.approx(600)
+    on = bank(store)                                     # on again: profit made while it was off stays unlocked
+    assert on.vault.sweep(5010, 9000) == 0.0 and on.vault.state()["locked"] == pytest.approx(100)
 
 
 def test_vault_in_memory_without_store(tmp_path):

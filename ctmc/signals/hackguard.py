@@ -62,10 +62,15 @@ ADMISSIONS = re.compile(
     r"ignore (the|my) (last|previous)|unauthori[sz]ed (post|tweet|access)|lost access|"
     r"someone (got|gained) access)\b", re.I)
 # The explicit part of ADMISSIONS: the speaker says in so many words that its OWN account was taken
+# (plus "i've / we have been hacked" and "i'm / we are hacked", which ADMISSIONS lacks)
 FIRST_PERSON = re.compile(
     r"\b(i was hacked|i got hacked|we (were|got) hacked|hacked my|"
     r"(my|our) (x |twitter )?account (was|got|has been|is|had been) (hacked|compromised)|"
+    r"(i|we)('ve| have| had)? been (hacked|compromised)|(i'm|i am|we're|we are) (hacked|compromised)|"
     r"lost access|someone (got|gained) access)\b", re.I)
+# Apostrophes a phone or a Mac types instead of ' ("don’t buy"): read as ' by hack_report.
+# One character for one, so positions in the text (the report window) do not move.
+_APOSTROPHES = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "＇": "'"})
 # Explicit compromise words, whole words only ("hackathon" and "life hack" are not reports)
 COMPROMISE = re.compile(
     r"\b(hacked|compromised|hijacked|sim[- ]?swap(ped)?|taken over|unauthori[sz]ed (post|tweet|access))\b", re.I)
@@ -127,8 +132,9 @@ def hack_report(text: str, speaker: str, watched: set[str], window: int = 80) ->
 
     Step 1 comes first, so a hacked account cannot talk its way out by also naming someone
     else; step 2 never returns the speaker. Handles come back as spelled in `watched`.
+    Typographic apostrophes count as ' ("wasn’t me", "don’t buy" typed on a phone).
     """
-    text = text or ""
+    text = (text or "").translate(_APOSTROPHES)
     if FIRST_PERSON.search(text):
         return HackReport("first_person", [speaker])
     words = [m.span() for m in COMPROMISE.finditer(text)]

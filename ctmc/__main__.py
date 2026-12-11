@@ -61,6 +61,16 @@ def _badge(ok: bool) -> str:
     return "[bold green]✔ PASS[/]" if ok else "[bold red]✘ FAIL[/]"
 
 
+def _trip_ok(trip, max_trip: float) -> bool:
+    """The bot's own rule for the buy-then-sell quote: no sell route, a rate-limited quote or a
+    cost over `max_trip` percent means no buy. `None` (the quote is switched off) passes."""
+    if trip is None:
+        return True
+    if isinstance(trip, Exception):
+        return False
+    return trip * 100 <= max_trip
+
+
 async def cmd_check(cfg, mint: str) -> None:
     from ctmc.bankroll import Bankroll
     start = cfg.bankroll["starting_usd"]
@@ -99,7 +109,8 @@ async def cmd_check(cfg, mint: str) -> None:
         sv, hv, trip = await asyncio.gather(safety.check(mint, overrides),
                                             HypeChecker(cfg["hype"], http).check(snap.symbol, mint), _trip())
 
-    yes = u.ok and sv.ok
+    max_trip = cfg["checks"].get("max_round_trip_cost_pct", 15)
+    yes = u.ok and sv.ok and _trip_ok(trip, max_trip)              # the round trip counts, as it does in the bot
     con.print(f"\n[bold {'green' if yes else 'red'}]{'YES — passes the hard filters' if yes else 'NO — the bot would not buy this'}[/]")
     con.rule(f"[bold bright_cyan]{snap.symbol}[/]  ·  {mint[:6]}…{mint[-4:]}")
     con.print(f"price ${snap.price_usd:.6g}   mcap ${snap.market_cap:,.0f}   age {snap.age_hours:.1f}h   "
@@ -110,7 +121,6 @@ async def cmd_check(cfg, mint: str) -> None:
               f"5m buys/sells {snap.buys_m5}/{snap.sells_m5}")
     con.print(f"max buy within {cfg.execution['max_price_impact_pct']}% price impact: "
               f"[bold]${max_size_for_impact(snap.liquidity_usd, cfg.execution['max_price_impact_pct']):,.0f}[/]")
-    max_trip = cfg["checks"].get("max_round_trip_cost_pct", 15)
     if trip is None:
         con.print("round trip: not quoted (checks.round_trip is off)")
     elif isinstance(trip, httpx.HTTPStatusError) and trip.response.status_code == 429:
@@ -305,10 +315,20 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd in ("pause", "resume"):
         from ctmc.protections import Protections
         from ctmc.storage import Store
-        pr = Protections(cfg["protections"], Store.for_mode("live" if a.live else "paper"))
+        store = Store.for_mode("live" if a.live else "paper")
+        pr = Protections(cfg["protections"], store)
         pr.halt("manual (command line)") if a.cmd == "pause" else pr.resume()
-        con.print("[bold red]⛔ paused — no new buys (exits keep running)[/]" if a.cmd == "pause"
-                  else "[bold green]🟢 resumed — buys allowed[/]")
+        if a.cmd == "pause":
+            con.print("[bold red]⛔ paused — no new buys (exits keep running)[/]")
+        else:
+            from ctmc.strategy.engine import utc_day
+            try:
+                day = store.get("day_start", None)
+                limit = isinstance(day, dict) and day.get("day") == utc_day() and day.get("halted") not in (None, False)
+            except Exception:                                  # unreadable: the bot treats it as a stop too
+                limit = True
+            con.print("[bold green]🟢 resumed[/] — " + ("but the daily loss limit still stops new buys until the "
+                                                        "next UTC day" if limit else "buys allowed"))
     elif a.cmd == "vault":
         from ctmc.bankroll import cmd_vault
         cmd_vault(cfg, a, con)

@@ -19,6 +19,7 @@ smaller bets, early-coin thresholds) vs ESTABLISHED (the main rules).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import sqlite3
 import time
@@ -35,7 +36,7 @@ from ctmc.feeds.twitter import CelebrityFilter, Tweet, extract_coins
 from ctmc.models import PairSnapshot, Position, Verdict
 from ctmc.pacing import ShadowGate
 from ctmc.signals.flow import FlowReader
-from ctmc.signals.hackguard import COMPROMISE, hack_report
+from ctmc.signals.hackguard import COMPROMISE, HackVerdict, hack_report
 from ctmc.signals.leader import LeaderGuard
 from ctmc.strategy.ladder import ladder_sells
 
@@ -57,6 +58,13 @@ class Event:
     symbol: str
     detail: str
     pnl_usd: float = 0.0
+
+
+def _figure(value) -> float:
+    """A saved number, strictly: an int or float (never a bool or text), else NaN."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return math.nan
+    return float(value)
 
 
 @dataclass
@@ -106,6 +114,11 @@ class Trader:
         self._said: dict[str, float] = {}                 # throttled notes -> when last logged
         self._watched = {h for h in (*self.celebs.ids.values(), *self.celebs.unresolved)
                          if self.celebs.tier_of(h) != "watchdog"}   # who a hack report may name
+        self._spelled = {h.lower(): h for h in (*self.celebs.ids.values(), *self.celebs.unresolved)}
+        self._moved_seen: float | None = None             # live: the vault's moved-out total cash already reflects
+        self.moved_while_running = False                  # live: `vault moved` slipped in after the wallet read
+        self._day_moved: float | None = None              # live: the moved-out total the day-start equity left out
+        self._guard_said: dict[tuple[str, str], tuple[float, str]] = {}   # (handle, mint) -> (when, block|caution)
 
     # ── bookkeeping ──────────────────────────────────────────
     def log(self, kind: str, symbol: str, detail: str, pnl: float = 0.0) -> None:
@@ -151,43 +164,152 @@ class Trader:
         except VaultError:
             return
         te = max(0.0, self.banked() - locked)
-        hint = (f" · move ${lock:,.2f} out of the trading wallet, then run: python -m ctmc vault moved {lock:.2f} --live"
-                if self.bank.live else "")
+        hint = (f" · to take it out: stop the bot, move ${lock:,.2f} out of the trading wallet, run: "
+                f"python -m ctmc vault moved {lock:.2f} --live, then start the bot again" if self.bank.live else "")
         self.log("VAULT", "-", f"locked ${lock:,.2f} of new profit · vault ${locked:,.2f} · tradable ${te:,.2f}{hint}")
 
     def _roll_day(self) -> None:
         """The daily loss limit counts from the equity at the first check of each UTC day. The
-        figure is saved, so a restart on the same day keeps it."""
+        figure is saved, so a restart on the same day keeps it. Live, a withdrawal reported with
+        `vault moved` since then is taken off it (a withdrawal, not a loss) - but only as far as the
+        bot's cash really fell while it was stopped (its last saved cash against the new wallet
+        read), so money that had already left before the saved figure was taken is not taken off
+        twice. Whatever is not credited then is never credited later (a report made before the money
+        left counts as a loss once it leaves): an error may only make the limit stricter. A
+        daily-loss halt is saved with the figure, so a restart the same day keeps it; it ends with
+        its day. A damaged figure for today stops new buys until the next UTC day."""
         today = utc_day()
         if today == self._day:
             return
         first, self._day = not self._day, today
         if first and self.store:
+            same, damaged = False, False
             try:
                 saved = self.store.get("day_start", None)
-                equity = float(saved["equity"]) if isinstance(saved, dict) and saved.get("day") == today else 0.0
-            except (KeyError, TypeError, ValueError, sqlite3.Error):
-                equity = 0.0                              # unreadable: the day starts afresh, as before
-            if math.isfinite(equity) and equity > 0:
-                self.day_start_equity = equity
+                same = isinstance(saved, dict) and saved.get("day") == today
+                damaged = saved is not None and not isinstance(saved, dict)
+            except (TypeError, ValueError, sqlite3.Error):
+                saved, damaged = None, True               # unreadable: it may be today's - the strict side
+            equity, before = 0.0, math.nan
+            if same:
+                equity = _figure(saved.get("equity"))
+                damaged = not math.isfinite(equity) or equity < 0
+                before = _figure(saved.get("moved"))
+                if not math.isfinite(before) or before < 0:
+                    before = math.nan                     # unknown: nothing is credited
+                if saved.get("halted") not in (None, False):
+                    self.halted = True                    # stopped earlier today: stays stopped
+            try:
+                last = float(self.store.get("cash", math.nan)) if self.bank.live else math.nan
+            except (TypeError, ValueError, sqlite3.Error):
+                last = math.nan                           # the bot's cash when it last ran: unknown
+            if self.bank.live:
+                with contextlib.suppress(sqlite3.Error):
+                    self.store.put("cash", self.broker.cash)   # this run's cash, for the next restart
+            if damaged:
+                self.halted = True
+                self.log("HALT", "-", "the saved start-of-day equity cannot be read, so the daily loss limit "
+                                      "cannot be checked — no new buys until the next UTC day")
+            elif equity > 0:
+                credit = 0.0
+                if self._moved_seen is not None and math.isfinite(before):
+                    gone = max(0.0, self._moved_seen - before)
+                    fell = max(0.0, last - self.broker.cash) if math.isfinite(last) else 0.0
+                    credit = min(gone, fell)
+                self._day_moved = self._moved_seen if self._moved_seen is not None else (
+                    before if math.isfinite(before) else None)   # the rest is never credited later
+                self.day_start_equity = max(0.0, equity - credit)
+                if self._day_moved is not None and self._day_moved != before:
+                    self._save_day_start()
                 return
+        if not first and self.halted:
+            self.halted = False
+            self.log("HALT", "-", "new UTC day — the daily loss limit starts again; " + (
+                "new buys stay stopped until a restart (`vault moved` while running)" if self.moved_while_running
+                else "new buys allowed"))
+        self._day_moved = self._moved_seen                # measured now: the wallet read already lacks it
         self.day_start_equity = self.equity()
+        self._save_day_start()
+
+    def _save_day_start(self) -> None:
         if self.store:
-            self.store.put("day_start", {"day": today, "equity": self.day_start_equity})
+            row = {"day": self._day, "equity": self.day_start_equity}
+            if self._day_moved is not None:
+                row["moved"] = self._day_moved            # live: the moved-out total the saved equity left out
+            if self.halted:
+                row["halted"] = True                      # a restart the same day stays stopped
+            with contextlib.suppress(sqlite3.Error):
+                self.store.put("day_start", row)
+
+    def _sync_moved(self) -> bool:
+        """Live: the bot reads the wallet once, at start-up, and the runner notes the vault's
+        moved-out total right after that read: the read already lacks that money. `vault moved
+        --live` refuses while a live bot runs, so the total should not rise afterwards. If it does
+        anyway (a race with that check), the bot cannot know whether the money left before or after
+        its read, so it guesses nothing: no new buys until a restart reads the wallet again.
+        Returns True while that holds. Paper: nothing leaves; always False."""
+        if not self.bank.live:
+            return False
+        try:
+            total = self.bank.vault.moved_total()
+        except VaultError:
+            return self.moved_while_running               # buys are already stopped by the vault check
+        if self._moved_seen is None:
+            self._moved_seen = total
+        elif total > self._moved_seen + 1e-9 and not self.moved_while_running:
+            self.moved_while_running = True
+            self.log("VAULT", "-", f"`vault moved` recorded ${total - self._moved_seen:,.2f} while the bot runs — "
+                                   "its cash may still count that money: no new buys until you restart the bot")
+        return self.moved_while_running
 
     def _back(self, mint: str, who: str) -> None:
         """Remember a celebrity-backed coin for dip re-entry; forget those past the dip window."""
         now = time.time()
         for m in [m for m, (when, _) in self.backed.items() if now - when >= DIP_WINDOW_S]:
             del self.backed[m]
+        for k in [k for k, (when, _) in self._guard_said.items() if now - when >= DIP_WINDOW_S]:
+            del self._guard_said[k]
         self.backed[mint] = (now, who)
 
+    def _origin_verdict(self, handle: str, mint: str) -> HackVerdict:
+        """assess_origin, plus what the hack guard said when this account posted this very coin:
+        a coin it refused stays refused, one it held at caution size stays at caution size."""
+        hv = self.hackguard.assess_origin(handle)
+        said = self._guard_said.get((handle.lower().lstrip("@"), mint))
+        if said and hv.level != "block" and said[1] in ("block", "caution") and said[1] != hv.level:
+            what = "refused" if said[1] == "block" else "held at caution size"
+            note = f"the hack guard {what} this coin when @{handle.lstrip('@')} posted it"
+            hv = HackVerdict(said[1], reasons=[*hv.reasons, note])
+        return hv
+
     def _check_daily_limit(self) -> None:
+        self._sync_moved()                                # the moved-out baseline, and a `vault moved` that slipped in
         self._roll_day()
         dd = (self.equity() / self.day_start_equity - 1) * 100 if self.day_start_equity else 0
-        if not self.halted and dd <= -self.cfg["bankroll"]["daily_loss_limit_pct"]:
+        if not self.halted and dd <= -self._loss_limit_pct():
             self.halted = True
+            self._save_day_start()                        # kept across a restart the same day
             self.log("HALT", "-", f"daily loss limit hit ({dd:.1f}%) — no new buys today")
+
+    def _loss_limit_pct(self) -> float:
+        """The daily loss limit in percent. Not a positive finite number (or above 100): 15, once said."""
+        raw = (self.cfg.get("bankroll") or {}).get("daily_loss_limit_pct", 15)
+        lim = _figure(raw)
+        if math.isfinite(lim) and 0 < lim <= 100:
+            return lim
+        self._note_once("loss_limit", f"bankroll.daily_loss_limit_pct = {raw!r} is not a percentage between 0 and "
+                                      "100 — using 15")
+        return 15.0
+
+    def halted_now(self) -> bool:
+        """The daily-loss halt, ended when its UTC day is over. Checked wherever a halt stops a buy
+        or a lane, not only on the price tick of a held coin: a bot holding nothing would otherwise
+        never see the day change."""
+        if self.halted:
+            self._check_daily_limit()
+        if self._sync_moved():
+            return True
+        return self.halted
 
     # ── candidate journal ────────────────────────────────────
     def _note_once(self, key: str, text: str) -> None:
@@ -275,7 +397,7 @@ class Trader:
             if report.kind == "third_party":
                 self._third_party(t, report.handles, tier)
                 return
-        coins = extract_coins(t.text)
+        coins = extract_coins(t.text, t.links)            # the links: X puts a t.co short link in the text
         if tier == "watchdog":
             await self.on_watchdog(t, coins)
             return
@@ -298,6 +420,7 @@ class Trader:
                 targets.append(snap.token)
             else:
                 self.log("SKIP", f"${ticker}", "ticker is ambiguous or too small to trust — needs a contract address")
+        no_pool, coin_found = [], False
         for mint in targets[:2]:
             if (t.id, mint) in self.seen:
                 continue
@@ -306,17 +429,30 @@ class Trader:
                 self.store.put("seen", [list(x) for x in list(self.seen)[-1000:]])
             self._back(mint, who)
             verb = "tweeted it" if tier == "celebrity" else "called it"
-            await self.try_buy(mint, reason=f"{who} {verb}", tweet=t, signal=who, tier=tier)
+            coin = await self.try_buy(mint, reason=f"{who} {verb}", tweet=t, signal=who, tier=tier)
+            if coin is False:                             # the market knows no pool for it (yet)
+                no_pool.append(mint)
+                continue
+            coin_found = True
             if self.hackguard:
                 self.hackguard.record_coin_post(t.handle, mint)      # after the check: bursts need history
+        if self.hackguard and not coin_found:
+            # An address with no pool next to a real coin is a wallet or a pool, not a second coin.
+            # A post whose every address has no pool is most likely a coin launched seconds ago and
+            # not indexed yet - the classic hacked-account launch - so it still counts as a coin post.
+            for mint in no_pool:
+                self.hackguard.record_coin_post(t.handle, mint)
 
     async def account_compromised(self, handle: str, why: str) -> None:
         """Hacked account: block it and dump everything that came from its posts."""
+        handle = self._spelled.get(handle.lower(), handle)
         who = f"@{handle}"
         if self.hackguard:
             self.hackguard.mark_compromised(handle, why)
         self.log("HALT", who, f"looks hacked ({why}) — blocking it and selling everything it triggered")
-        for p in [p for p in self.positions.values() if p.signal == who]:
+        mine = who.lower()                                # X handles ignore letter case
+        for p in [p for p in self.positions.values()
+                  if (p.signal or "").lower() == mine or (p.signal or "").lower().endswith(":" + mine)]:
             await self.close(p, f"RUG ALERT — {who} was hacked ({why})", urgent=True)
 
     def _third_party(self, tweet: Tweet, handles: list[str], tier: str) -> None:
@@ -334,7 +470,7 @@ class Trader:
             if set_state(victim, hours, f"{speaker} reported it hacked", by=tweet.handle):
                 what = "no buys from it" if strong else "its coin posts at caution size at most"
                 self.log("HACK", f"@{victim}", f"{speaker} reports it hacked — {what} for {hours:g} h · \"{text}\"")
-        for mint in extract_coins(tweet.text).mints[:2]:
+        for mint in extract_coins(tweet.text, tweet.links).mints[:2]:
             cand = self._candidate(mint, lane_of(speaker, tier), "", speaker, None, True)
             self._skip(cand, mint[:6], "hack.report", f"{speaker}'s post reports a hacked account — not a coin call")
 
@@ -479,6 +615,8 @@ class Trader:
         conf = None if isinstance(conf, Exception) else conf
         if isinstance(snap, Exception) or snap is None:
             gates.fail("vet.no_pool")
+            if isinstance(snap, Exception):               # the lookup failed: unknown, not "no pool"
+                gates.values["lookup_failed"] = True
             return Verdict(False, ["no tradable pool found"], gates=gates), None, conf, ""
         mcap, liq = snap.market_cap or None, snap.liquidity_usd
         gates.values.update(mcap=mcap, liquidity=liq, volume_h1=snap.volume_h1,
@@ -599,8 +737,10 @@ class Trader:
         return 1.0, ""
 
     async def try_buy(self, mint: str, reason: str, tweet: Tweet | None = None, signal: str = "",
-                      tier: str = "celebrity", origin_handle: str = "", features: dict | None = None) -> None:
-        if self.halted or mint in self.positions or mint in self.leader_mints or mint in self._buying:
+                      tier: str = "celebrity", origin_handle: str = "", features: dict | None = None) -> bool | None:
+        """False when the market answered that it knows no pool for the address (not a coin, or a
+        coin not indexed yet); None in every other case."""
+        if self.halted_now() or mint in self.positions or mint in self.leader_mints or mint in self._buying:
             return
         lane = lane_of(signal, tier)
         cand = self._candidate(mint, lane, reason, signal, features, tweet is not None or bool(origin_handle))
@@ -632,6 +772,10 @@ class Trader:
             return
         self._buying.add(mint)
         try:
+            if self._sync_moved():                        # live: cash may count money already gone
+                self._skip(cand, mint[:6], "size.vault_moved",
+                           "`vault moved` was recorded while the bot runs — restart it before it buys again")
+                return
             want_usd = self.bank.quote_size(lane, self.broker.cash, self.banked())   # the quote bounds the order
             verdict, snap, conf, profile = await self.vet(mint, lane, want_usd)
             sym = snap.symbol if snap else mint[:6]
@@ -640,7 +784,8 @@ class Trader:
                 cand.latency_s = round(time.time() - tweet.created_at, 2)
             if not verdict:
                 self._skip(cand, sym, cand.gates.first or "vet.timeout", "; ".join(verdict.reasons[:3]))
-                return
+                no_pool = snap is None and cand.gates.first == "vet.no_pool" and not cand.gates.values.get("lookup_failed")
+                return False if no_pool else None
             if self.smart:
                 objection = self.smart.entry_warning(mint, snap.change_m5)
                 if objection:
@@ -653,6 +798,9 @@ class Trader:
                                            kind=self.celebs.kind_of(tweet.handle))
                 if hv.level != "ok":
                     cand.features["hack"] = hv.level
+                    key = (tweet.handle.lower(), mint)        # a later dip or wallet buy of it is held to this
+                    if self._guard_said.get(key, (0.0, ""))[1] != "block":
+                        self._guard_said[key] = (time.time(), hv.level)
                 if hv.level == "block":
                     code = "hack.compromised" if self.hackguard.compromised(tweet.handle) else "hack.block"
                     self._skip(cand, sym, code, "possible hacked account: " + "; ".join(hv.reasons))
@@ -661,7 +809,7 @@ class Trader:
                     hack_scale, hack_note = hv.scale, "hack caution, quarter size: " + "; ".join(hv.reasons)
                     caution = True
             elif self.hackguard and origin_handle:
-                hv = self.hackguard.assess_origin(origin_handle)
+                hv = self._origin_verdict(origin_handle, mint)
                 if hv.level != "ok":
                     cand.features["hack"] = hv.level
                 if hv.level == "block":
@@ -687,6 +835,13 @@ class Trader:
             mult *= late * gate_scale * hack_scale * caller_scale
             async with self.lock:
                 if mint in self.positions:
+                    return
+                if self._sync_moved():                    # live: cash may count money already gone
+                    self._skip(cand, sym, "size.vault_moved",
+                               "`vault moved` was recorded while the bot runs — restart it before it buys again")
+                    return
+                if self.halted:                           # the daily loss limit was hit during the checks
+                    self.log("SKIP", sym, "the daily loss limit was hit during the checks — not buying")
                     return
                 cash, banked = self.broker.cash, self.banked()
                 te = cand.te = self.bank.te(cash, banked)
@@ -730,7 +885,8 @@ class Trader:
         if self.smart:
             smart += f" · {self.smart.consensus(mint).describe()}"
         notes = "".join(f" · {n}" for n in (late_note, gate_note, cost_note, hack_note, caller_note) if n)
-        self.log("BUY", sym, f"{reason} — ${fill.usd:,.0f} @ {fill.price:.6g}, impact {fill.impact_pct:.2f}%"
+        unproven = "[UNPROVEN LANE] " if self.bank.lane_cfg(lane)["discovery"] else ""   # paper force_live only
+        self.log("BUY", sym, f"{unproven}{reason} — ${fill.usd:,.0f} @ {fill.price:.6g}, impact {fill.impact_pct:.2f}%"
                              f"{lag}{mcap}{smart}{notes} · size x{mult:.2g}")
         cand.decision, cand.symbol, cand.size_usd = "buy", sym, fill.usd    # written only once the fill is in
         self._record(cand)
@@ -751,7 +907,7 @@ class Trader:
         """A lane's candidate. A lane that trades buys it the usual way; a discovery lane or a lane
         in shadow mode only hands it to the shadow queue (no network, no database here)."""
         mode = self.bank.mode(lane)
-        if mode == "off":
+        if mode == "off" or self.halted_now() or mint in self.leader_mints:   # never bought: nothing to record
             return
         if mode == "shadow" or self.bank.lane_cfg(lane)["discovery"]:
             self._offer(mint, lane, reason, signal, tier, origin_handle, features)
@@ -776,6 +932,8 @@ class Trader:
         touches the buys in flight, the trade lock, the protections, the broker, cash, positions
         or fills. Records "shadow" (would have bought) or "skip" with the gate vector."""
         cand = self._candidate(mint, lane, reason, signal, features, bool(origin_handle))
+        if self.halted_now() or mint in self.leader_mints:   # as try_buy: silent, no row
+            return cand
 
         def stop(code: str, text: str) -> Candidate:
             cand.gates.fail(code)
@@ -798,7 +956,7 @@ class Trader:
                 return stop("smart.objection", objection)
         caution = False
         if self.hackguard and origin_handle:
-            hv = self.hackguard.assess_origin(origin_handle)
+            hv = self._origin_verdict(origin_handle, mint)
             if hv.level != "ok":
                 cand.features["hack"] = hv.level
             if hv.level == "block":
@@ -917,6 +1075,7 @@ class Trader:
                     self.store.fill(mint, pos.symbol, "sell", qty, -fill.usd, fill.price, fill.impact_pct,
                                     getattr(fill, "signature", ""), s.reason)
                     self.store.save_position(pos)
+                    self.store.put("cash", self.broker.cash)   # paper restarts from it: a partial sale counts too
                 if not (s.closes or pos.qty <= 0):
                     self._after_sell()                    # a closing sale sweeps in _finish
                 self.log("SELL", pos.symbol, f"{s.reason} (+${-fill.usd:,.0f})")
@@ -1005,6 +1164,7 @@ class Trader:
                 self.store.fill(pos.token, pos.symbol, "sell", qty, -fill.usd, fill.price, fill.impact_pct,
                                 getattr(fill, "signature", ""), why)
                 self.store.save_position(pos)
+                self.store.put("cash", self.broker.cash)
             self._after_sell()
             self.log("SELL", pos.symbol, f"{why} (sold {fraction:.0%}, +${-fill.usd:,.0f})")
 

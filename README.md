@@ -21,7 +21,7 @@ takes its stake back at 2x, and lets the rest ride a profit ladder until the vol
 
 | Trigger | What happens |
 |---|---|
-| **A celebrity posts a coin** | **66 accounts** in `celebrities.yaml` (add freely): celebrities, meme-coin **callers**, and scam **watchdogs**. Pushed live from X. Verified by numeric user ID, so a fake or renamed account can't trigger it. The contract address comes from the text or any pump.fun / DexScreener / Birdeye / Solscan / Jupiter / GMGN link. |
+| **A celebrity posts a coin** | **66 accounts** in `celebrities.yaml` (add freely): celebrities, meme-coin **callers**, and scam **watchdogs**. Pushed live from X. Verified by numeric user ID, so a fake or renamed account can't trigger it; a retweet never does. The contract address comes from the text or a pump.fun / Birdeye / Solscan / Jupiter / GMGN link (X shortens every link to t.co; the bot reads where it leads). DexScreener and Photon chart links usually name a pool, not the coin: they count only when a webhook relay sends them written out. |
 | **A celebrity's own wallet buys** | As strong as a tweet. Add their known wallets with `kols add --celebrity`. |
 | **Celebrity-name narrative** (the Andrew Tate effect) | Any post from a watched celebrity puts them "hot" for 12h. New pump.fun launches and DEX search results named after them or their words ("Top G", "Kekius Maximus") go on a **radar**. A radar coin is bought only once **3+ proven wallets** pile in. A name match alone is never enough. |
 
@@ -45,9 +45,10 @@ whether the coin can be bought.
 | `other` | a signal the bot cannot place | **shadow** | when in doubt, record only |
 
 - **live** trades through the broker: paper money, unless you start with `--live --i-understand-the-risk`.
-- **shadow** puts the coin through the same checks as a real buy (market, safety, cost, hack guard, size rules)
-  and writes the result to the [candidate journal](#the-candidate-journal-what-every-lane-saw). It never buys: no
-  cash, no slot, no order.
+- **shadow** puts the coin through the same market, safety, crowd, cost and size checks as a real buy, and the
+  hack guard's **source check** (below); it skips the per-post hack checks (scam wording, out of character, first
+  day, burst), the leader guard and the protections. It writes the result to the
+  [candidate journal](#the-candidate-journal-what-every-lane-saw). It never buys: no cash, no slot, no order.
 - **off** ignores the lane: nothing is bought, nothing is recorded.
 
 "Unproven" means no finding supports or rejects the lane. Those four still trade, as before. To make any of
@@ -70,8 +71,9 @@ wait. When many arrive at once (the trending list's first poll after start-up of
 trend lane makes no call at all. The `trend` lane polls once every 5 minutes, offers each coin at most once a
 day, and skips stablecoins, wrapped SOL, the leader coins, its own `blocklist` and anything above
 `max_mcap_usd` (keeps majors and tokenised stocks out). Its labels `new` / `trend` / `revival` are notes only,
-never a filter. While the daily loss limit has stopped the bot (that lasts until the next restart), the trend
-lane records nothing.
+never a filter. While the daily loss limit has stopped the bot (until the next UTC day, whether or not anything
+is still held; a restart the same day stays stopped), the trend lane polls and queues nothing (a coin queued
+earlier can still be recorded as `budget.stale`).
 
 `python -m ctmc lanes` shows every lane, its mode and its status. The same table prints when the bot starts.
 On a fresh checkout without keys it reads:
@@ -84,7 +86,7 @@ narrative  live     UNPROVEN - kept as before (no finding); `mode: shadow` recor
 wallet     live     UNPROVEN - kept as before (no finding); `mode: shadow` records without trading
 dip        live     UNPROVEN - kept as before (no finding); `mode: shadow` records without trading
 other      shadow   0 of 100 would-buy entries, 0 of 45 days (real money: not in this version)
-cluster    shadow   INERT: data/kols.json is empty - run `ctmc kols discover` (needs HELIUS_API_KEY)
+cluster    shadow   INERT: data/kols.json is empty - run `python -m ctmc kols discover` (needs HELIUS_API_KEY)
 trend      shadow   INERT: set JUPITER_API_KEY (free) - without it discovery makes no Jupiter call
 vault: persistent (data/paper.sqlite) · shadow vets: OFF - no JUPITER_API_KEY
 leader mints (never bought): WIF, FARTCOIN
@@ -113,8 +115,8 @@ Hacked famous accounts posting scam coins are one of the most common X rugs, so 
 | **Scam wording** | presale · airdrop · "claim your tokens" · "connect wallet" · Telegram invites · giveaways. Strong → no buy |
 | **Out of character** | A celebrity's **first ever** coin post → quarter size, and never more than **3.5% of the tradable bankroll** |
 | **First day** | For 24 h after that first coin post: the same coin again → still caution size · a **different** coin within 6 h → account treated as hacked · a different coin later that day → caution size. Accounts that post coins for a living (callers, founders) never get this |
-| **Burst** | **2 different coins within an hour** → account treated as hacked for 24h. Callers, who post coins all day (`kind: trader`, their default): the 5th different coin within the hour. `kind: platform` (e.g. `pumpdotfun`): the 2nd |
-| **Admission** | The account itself says "I was hacked" / "not me" / "don't buy" → everything it triggered is sold, now |
+| **Burst** | **2 different coins within an hour** → account treated as hacked for 24h. Callers, who post coins all day (`kind: trader`, their default): the 5th different coin within the hour. `kind: platform` (e.g. `pumpdotfun`): the 2nd. An address with no pool next to a coin that has one (a team wallet, a pool address) is not a second coin; a post whose only address has no pool yet (a coin launched seconds ago) still counts |
+| **Admission** | The account itself says "I was hacked" / "I've been hacked" / "not me" / "don't buy" (also typed with a phone's curly apostrophe) → everything it triggered is sold, now |
 | **Someone else reports it** | A watched account writes "@x was hacked" (a hack word within 80 characters of the @mention). From a celebrity or an alert source (`SolanaFloor`, `lookonchain`): no buys from @x for 2 h. From anyone else: @x's coins are bought at caution size at most, for 2 h. Such a report **never sells** and never marks the speaker. The same speaker cannot renew it within 24 h. Coins in the report are not bought |
 | **Source check** | Narrative, wallet and dip buys now also check the account behind them, when it is known: blocked or hacked → no buy, on caution → caution size |
 | **Deleted post** | The trigger post disappears in the first 20 min (hacked posts usually do) → sell, now. A post whose account went locked or suspended, or that is withheld, now counts as gone too (how X words those answers is assumed, not yet seen live). Rate limits and sign-in errors never do |
@@ -154,7 +156,7 @@ everyone else `person`). It only sets the burst limit above.
 |---|---|
 | **Market (every DEX pool summed)** | Thin liquidity, low volume, market cap far above liquidity |
 | **Round-trip quote** | Coins you can't sell (honeypots), hidden taxes, losing more than 8% buying and selling straight back. Quoted at the order's real size (below) |
-| **Rug screen** (rugcheck) | Mint or freeze authority live, Token-2022 traps, LP not locked, whale or top-10 concentration, big dev bag, serial launchers, bundles. The LP lock is read from the deepest pool paired with SOL, USDC or USDT that holds at least `safety.lp_min_pool_usd` of liquidity (5,000 by default); no such pool = no buy (bonding curves of early coins are exempt). A report that cannot be read = no buy |
+| **Rug screen** (rugcheck) | Mint or freeze authority live, Token-2022 traps, LP not locked, whale or top-10 concentration, big dev bag, serial launchers, bundles. The LP lock is read from the deepest pool paired with SOL, USDC or USDT that holds at least `safety.lp_min_pool_usd` of liquidity (5,000 by default); no such pool = no buy (bonding curves of early coins are exempt). A report that cannot be read, or that lacks its holder list or holder count, = no buy |
 | **Bubble map** | Top holders funded by the same wallet (>12%), wallets linked to the dev (>5%) |
 | **The crowd** (insurance) | A **copy-trade wave**: fast-flip KOLs just bought and it's already +25% in 5 min, so we'd be their exit liquidity. Or **proven wallets selling into the hype**. |
 | **Costs** | Fees + slippage would eat >8% of the position (size is raised, within the cap and the quoted size, if that fixes it) |
@@ -197,9 +199,19 @@ bot warns at start.
 2. Locked money stays in the account; the bot just stops sizing on it. A deposit, a withdrawal, an unrealised
    gain or a climb back to an old high never locks anything.
 3. `python -m ctmc vault release USD` unlocks money, but only **72 hours later**; `vault cancel` stops it.
-4. **With real money** the bot never moves money. It sends a `VAULT` message: move that amount out of the
-   trading wallet yourself, then run `python -m ctmc vault moved USD --live`. If cash drops below the locked
-   amount without that, buys stop until you run it. Nothing checks that the money really left: `moved` is your word.
+4. **With real money** the bot never moves money. Its `VAULT` message says how much was locked. Taking it out
+   is optional: locked money can stay in the wallet, the bot does not size on it. To take it out: **stop the
+   bot**, move that amount out of the trading wallet yourself, run `python -m ctmc vault moved USD --live`, then
+   start the bot. It reads the wallet only at start-up, so `vault moved --live` refuses while a live bot is
+   running (a bot that stopped without saying so clears after 3 minutes, or 3 status ticks if those are
+   longer). Keep to that order; it works for unlocked money too. On a restart the same UTC day, the bot counts
+   the reported amount as a withdrawal, not a trading loss, as far as its cash fell while it was stopped. Money
+   that left before a restart that came ahead of `vault moved`, or that leaves after it was reported, counts as
+   a loss that day: the daily loss limit can stop new buys until the next UTC day (the safe side). If a `vault
+   moved` reaches a running bot anyway, it buys nothing more until you restart it. If you move money out without
+   running `vault moved`, the bot still counts the locked amount as locked: when cash falls below it, buys stop
+   until you run it; otherwise it trades on less, and a restart the same day counts the money as a loss. Nothing
+   checks that the money really left: `moved` is your word.
 5. **On paper** nothing can leave the account, so `vault moved` simply unlocks that amount at once.
 
 `python -m ctmc vault` (add `--live` for the real-money account) shows what is locked, the profit high, what is
@@ -246,13 +258,20 @@ never holds up an order.
   rules are replayed over it**.
 - A record with gaps, from a doubtful pool, or not looked at yet is **incomplete**: shown in every table, never
   averaged in.
-- At most 1,500 new coins a day are recorded; beyond that they are only counted, and `ctmc journal` says how many.
+- At most 1,500 new coins a day are recorded; beyond that they are only counted, and `python -m ctmc journal`
+  says how many.
 - Shadow results are **optimistic**: sample prices instead of real fills, no price impact of our own, no failed
   transactions. The replayed-exits figure always carries the label `[sample fills: optimistic]`.
-- **Not recorded:** a coin from any lane except `cluster` and `trend` while it is already held or being bought,
-  when it is a leader coin, or while the daily loss limit has stopped the bot; the `trend` lane while the bot is
-  stopped; lanes set to `off`; and everything when the journal is switched off (`journal.enabled: false`) or its
-  file cannot be opened.
+- **Not recorded:** on every lane, a leader coin, and anything while buys are stopped by the daily loss limit
+  or by a `vault moved` that reached a running live bot (the `trend` lane does not even poll then); a coin
+  already held, on every lane except `trend` (which records it); a coin being bought, on every lane except
+  `cluster` and `trend` (which record it); the coins the `trend` lane leaves out (see above); lanes set to `off`;
+  new coins past the 1,500-a-day cap (only counted); and everything when the journal is switched off
+  (`journal.enabled: false`) or its file cannot be opened. Two exceptions: a post saying an account was hacked
+  records a `hack.report` row for each of the first two addresses it names, whatever the coin and even while
+  buys are stopped;
+  and a coin queued for a shadow check before buys stopped is still recorded as `budget.stale` when its wait
+  runs out.
 
 ```bash
 python -m ctmc journal [--days 30] [--lane trend] [--live]   # base rates per lane and per gate
@@ -260,7 +279,7 @@ python -m ctmc journal missed [--min-mult 3] [--days 30]     # skipped coins tha
 python -m ctmc journal --mint <mint>                         # every look the bot took at one coin
 ```
 
-`ctmc journal` looks back 30 days and prints, per lane: coins seen, fully checked, would-buy, the share
+`python -m ctmc journal` looks back 30 days and prints, per lane: coins seen, fully checked, would-buy, the share
 incomplete, the share dead within 24 h, at 2x or more, at 10x or more, and for finished would-buy coins what the
 exits banked on average (with and without the single best coin). Per gate: how many coins it refused, how many it
 refused **alone**, and of those how many later ran to 3x and how many died within 24 hours. `journal missed` lists
@@ -268,16 +287,18 @@ skipped coins that later reached `--min-mult` (3x), the gate that stopped each, 
 alone kept out that died within 24 hours. `--mint` searches the coin's whole record unless `--days` is given, and
 ignores `--lane`. Neither command uses the network or changes anything.
 
-Two numbers differ on purpose: the would-buy column of `ctmc journal` counts complete records only, while the
-"N of 100" in `ctmc lanes` counts every would-buy entry under today's rules. A coin recorded in the last 24 hours
-counts as alive in the "dead within 24 h" shares.
+Two numbers differ on purpose: the would-buy column of `python -m ctmc journal` counts complete records only,
+while the "N of 100" in `python -m ctmc lanes` counts every would-buy entry under today's rules. A coin recorded
+in the last 24 hours counts as alive in the "dead within 24 h" shares.
 
 **Daily digest.** Once a day, for the previous UTC day (at start-up and a minute after each UTC midnight), the bot
 sends one message about its shadow lanes: coins seen, which ones it would have bought (up to 10 names), how many a
 single gate blocked and which gate most often. It ends with `Unproven lanes - not orders. Cap per coin if one were
-live: $Z.` That last figure tells a reader roughly how large the bankroll is. The digest goes to Telegram, and to
-Discord too when `DISCORD_WEBHOOK_URL` is set. Turn it off with `notify.shadow_digest: false`. A day counts as
-sent even when no channel is set up.
+live: $Z.` That last figure tells a reader roughly how large the bankroll is, so the digest goes to your own
+Telegram chat only, not to Discord; `VAULT` and `HACK` messages do the same. With no Telegram set up they go to
+the Discord webhook instead (keep that channel private). Turn it off with
+`notify.shadow_digest: false`. A day counts as sent even when no channel is set up or the send fails, so a
+broken channel never repeats it at every restart.
 
 ## Smart money (KOLs): insurance, not copy-trading
 
@@ -340,7 +361,8 @@ It confirms that the bot reads today's answers from DexScreener, rugcheck and Ju
 lines: the liquidity line lists pools (DexScreener), the `measured:` line shows numbers (the rugcheck report), and
 the `round trip at $…` line shows a percentage (the Jupiter quote). `quote rate-limited` means try again in a
 minute; set `JUPITER_API_KEY` first if you have it. The YES / NO at the top does not matter here: WIF is a
-leader coin the bot never buys anyway.
+leader coin the bot never buys anyway. (On other coins the YES / NO counts the round trip as the bot does: no sell
+route, a rate-limited quote or a cost over the limit makes it NO.)
 
 Two things a WIF check cannot show are still assumptions:
 - **The name rugcheck gives a bonding curve.** Run `check` once more on a coin still on its pump.fun bonding
@@ -365,7 +387,7 @@ python -m ctmc lanes                                  # each lane: its mode, why
 python -m ctmc journal [missed]                       # every coin the lanes saw (see the candidate journal)
 python -m ctmc vault [status]                         # locked profit: what is locked and waiting
 python -m ctmc vault release <USD> | cancel           # unlock after 72 h | cancel waiting releases
-python -m ctmc vault moved <USD>                      # you moved locked money out of the wallet
+python -m ctmc vault moved <USD>                      # you moved locked money out (bot stopped)
 python -m pytest                                      # run the whole test suite (offline)
 ```
 
@@ -373,15 +395,16 @@ python -m pytest                                      # run the whole test suite
 instead of the paper ones.
 
 **Telegram:** `/status` `/profit` `/pause` `/resume` `/sellall` `/sell SYMBOL` `/unblock HANDLE`. Only your chat ID
-is accepted. `VAULT` and `HACK` messages always reach you, whatever `notify.kinds` lists.
+is accepted. `VAULT` and `HACK` messages always reach you, whatever `notify.kinds` lists: in your Telegram chat,
+or on the Discord webhook when Telegram is not set up.
 
 ## Crash-safe
 
 Everything lives in `data/paper.sqlite` or `data/live.sqlite`: positions with ladder progress, every fill, the
 event journal, protection locks, the vault and its ledger, equity snapshots and recorded price paths. A restart
-picks up exactly where it left off, including the start-of-day equity for the daily loss limit. The candidate
-journal has its own file next to it (`data/paper-candidates.sqlite` or `data/live-candidates.sqlite`). In live
-mode the wallet wins: positions are reconciled against on-chain balances before any buy. Live swaps are recorded
+picks up exactly where it left off, including the start-of-day equity for the daily loss limit and a halt it
+caused. The candidate journal has its own file next to it (`data/paper-candidates.sqlite` or
+`data/live-candidates.sqlite`). In live mode the wallet wins: positions are reconciled against on-chain balances before any buy. Live swaps are recorded
 before sending, re-broadcast until they land or provably expire, and never re-sent on a mere timeout, which is
 how bots sell the same bag twice.
 
@@ -423,5 +446,5 @@ ctmc/
   candidates.py · outcomes.py · jstats.py    the candidate journal, the 30-day follow, its tables
   constants.py · storage.py · protections.py · notify.py · report.py · simulate.py · runner.py
 docs/METRICS.md   every metric from the 16 researched repos, what is now measured, the frozen lane test
-docs/LESSONS.md   what two years of trading by hand taught, and what the bot now does about it
+docs/LESSONS.md   what trading by hand taught, and what the bot now does about it
 ```

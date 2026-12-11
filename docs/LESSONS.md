@@ -1,10 +1,9 @@
-# Lessons from two years of trading by hand
+# Lessons from trading by hand
 
-What the on-chain record of about two years of manual meme-coin trading (Solana plus a little
-Ethereum / Base / BNB) actually says — and what it does not. Everything below was rebuilt from
-raw balance changes and then re-derived by an independent checker. Results are given as ranges
-and ratios only, and nothing here identifies a wallet: no addresses, no transaction IDs, no
-trade rows, no dated balances.
+What the on-chain record of manual meme-coin trading actually says — and what it does not.
+Everything below was rebuilt from raw balance changes and then re-derived by an independent
+checker. Results are given as ranges and ratios only, and nothing here identifies a wallet: no addresses, no transaction IDs, no trade rows, no dated
+balances.
 
 > **How to read the tags**
 > **Solid** — reproduced from the raw record or read straight from the bot's code.
@@ -18,7 +17,7 @@ trade rows, no dated balances.
 
 | Activity | Result | Notes |
 |---|---|---|
-| Meme coins (main account) | **lost about 4% of everything bought** | a few hundred buys · about one trade in three a winner |
+| Meme coins | **lost about 4% of everything bought** | about one trade in three a winner |
 | Perps | a gain, about two-fifths the size of the meme-coin loss | too few round trips to call a skill *(Thin)* |
 | Airdrop | a small gain | a gift, not a trade |
 | Other chains (EVM) | **lost about four-fifths of the money put in** | fewer than one coin in four a winner · about a sixth of the money went into tokens that could never be sold |
@@ -37,8 +36,7 @@ account's balance had reached a new high.
 - The typical buy used **more than 80% of the idle cash** (about two-thirds of the whole
   account). Order sizes differed by a factor of more than a thousand, with no rule.
 - Each high was given back **within days**. Almost nothing was ever taken off the table.
-- After the last bust the account sat **empty for weeks** — exactly while the biggest launch
-  wave of the cycle happened.
+- After a bust the account sat **empty** and missed the launches that followed.
 
 A net-profitable small-ticket flipper gave everything back in a handful of oversized bets
 placed straight after a hot streak. Sizing and profit-locking are the money lesson. Nothing
@@ -101,7 +99,7 @@ trades or fewer. "It graduated" or "it is trending" is not a signal on its own.
   up against a random-placement test.
 - Every winner of the cycle now sits 81 – 99.9% below its high. Nothing is a hold.
 
-**So the rule for anything new is: measure first.** Every coin a lane sees — bought or
+**So the rule for anything new is: measure first.** Nearly every coin a lane sees — bought or
 skipped, winner or loser — gets recorded with the reason, and followed afterwards. A lane
 earns real money only after its own numbers say so.
 
@@ -112,7 +110,7 @@ earns real money only after its own numbers say so.
 | A handful of oversized buys, placed right after a high, lost more than everything else made | **Hard position cap**: one coin may hold at most 15% of the tradable bankroll, counted after every size multiplier and minus what the coin already holds. An optional dollar cap per coin sits on top (off by default). A possibly hacked account's coin is capped far lower, at 3.5%. |
 | Every high was given back within days; nothing was ever taken off the table | **Profit lock (the vault)**: half of every new high of banked profit is locked and the bot no longer sizes on it. Unlocking takes 72 hours from the request. With real money the bot tells you to move the locked amount out of the trading wallet; it never moves money itself. Deposits, withdrawals and unrealised gains never count as a new high. |
 | The cost of getting in and out was never measured before a buy | **Quote at the real order size**: the buy-then-sell cost is quoted at the order's base size, and the order can never be larger than the size that was quoted. A quote refused for too many requests is a skipped buy, named as such, not a "honeypot". |
-| The big ones came from places the bot did not watch, and nothing new should trade before it has a record | **Candidate journal and shadow lanes**: every coin every lane sees, bought or skipped, is recorded with the gate that decided it and followed for 30 days afterwards. The two new lanes (proven-wallet clusters without a celebrity, and the trending list) only record: they cannot trade real money in this version. A daily message lists what they would have bought. |
+| The big ones came from places the bot did not watch, and nothing new should trade before it has a record | **Candidate journal and shadow lanes**: nearly every coin every lane sees, bought or skipped, is recorded with the gate that decided it and followed for 30 days afterwards (the README lists what is not recorded). The two new lanes (proven-wallet clusters without a celebrity, and the trending list) only record: they cannot trade real money in this version. A daily message lists what they would have bought. |
 | The only hack signal that worked was "first coin this account ever posted" | That post stays at caution size, now with the hard 3.5% ceiling, and the account stays on caution for a day afterwards. When a watched account (other than a scam watchdog) reports that another one was hacked, that account is blocked or held at caution size for a couple of hours, and nothing is sold. |
 
 None of this loosens a gate. Every rule above can only make an order smaller, later or absent.

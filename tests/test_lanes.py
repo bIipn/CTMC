@@ -29,6 +29,7 @@ from ctmc.models import PairSnapshot, Verdict
 from ctmc.pacing import Budget, ShadowGate, limits
 from ctmc.protections import Protections
 from ctmc.storage import Store
+from ctmc.strategy import engine
 from ctmc.strategy.engine import Trader
 
 ROOT = Path(__file__).parents[1]
@@ -292,6 +293,26 @@ def test_poll_offers_every_member_once_and_never_vets(tmp_path, key):
     assert not t.positions and t.broker.cash == 1000
 
 
+def test_trend_stops_while_halted_and_resumes_the_next_utc_day(tmp_path, key, monkeypatch):
+    day = {"now": "2030-01-01"}
+    monkeypatch.setattr(engine, "utc_day", lambda: day["now"])
+    t, log, clock, budget = make(tmp_path)
+    feed = Feed()
+    lane = trend(t, budget, feed)
+    t._check_daily_limit()                                          # start-up
+    t.broker.cash = 800                                             # -20% today, and nothing is held
+    t._check_daily_limit()
+    assert t.halted and not t.positions
+
+    async def go():
+        assert await lane.poll_once() == 0 and feed.requests == []  # stopped while halted
+        day["now"] = "2030-01-02"                                   # no price tick of a held coin runs
+        assert await lane.poll_once() == 3                          # the poll itself sees the new day
+
+    asyncio.run(go())
+    assert not t.halted and len(feed.requests) == 1
+
+
 def test_keyless_trend_is_inert_and_says_so(tmp_path, monkeypatch):
     monkeypatch.delenv("JUPITER_API_KEY", raising=False)
     t, log, clock, budget = make(tmp_path, keyed=False)
@@ -316,7 +337,7 @@ def test_keyless_trend_is_inert_and_says_so(tmp_path, monkeypatch):
     cmd_lanes(PLAIN, argparse.Namespace(live=False), Console(file=out, width=200))
     printed = [norm(x) for x in out.getvalue().splitlines()]
     assert printed[0] == "lane mode status"
-    assert "cluster shadow INERT: data/kols.json is empty - run `ctmc kols discover` (needs HELIUS_API_KEY)" in printed
+    assert "cluster shadow INERT: data/kols.json is empty - run `python -m ctmc kols discover` (needs HELIUS_API_KEY)" in printed
     assert "trend shadow INERT: set JUPITER_API_KEY (free) - without it discovery makes no Jupiter call" in printed
     assert "vault: persistent (data/paper.sqlite) · shadow vets: OFF - no JUPITER_API_KEY" in printed
     assert not (tmp_path / "data" / "paper-candidates.sqlite").exists()
@@ -470,7 +491,7 @@ def test_banner_names_inert_unproven_and_live_guard(tmp_path):
     assert "celebrity live primary path" in flat
     for lane in ("caller", "narrative", "wallet", "dip"):
         assert f"{lane} live UNPROVEN - kept as before (no finding); `mode: shadow` records without trading" in flat
-    assert "cluster shadow INERT: data/kols.json is empty - run `ctmc kols discover` (needs HELIUS_API_KEY)" in flat
+    assert "cluster shadow INERT: data/kols.json is empty - run `python -m ctmc kols discover` (needs HELIUS_API_KEY)" in flat
     assert "trend shadow 2 of 100 would-buy entries, 2 of 45 days (real money: not in this version)" in flat
     assert flat[-3:] == ["vault: in-memory (tests only) · shadow vets: 1 per 30 s",
                          "leader mints (never bought): WIF, FARTCOIN",
@@ -495,6 +516,15 @@ def test_banner_names_inert_unproven_and_live_guard(tmp_path):
     assert f"vault: persistent ({store.path}) · shadow vets: OFF - the candidate journal is off" in persistent
     assert "trend shadow nothing recorded - the candidate journal is off" in persistent
     assert store.get("vault") is None                                       # the banner creates no vault row
+
+
+def test_commands_named_to_the_user_can_be_typed():
+    # nothing installs a `ctmc` command: whatever the banner or the docs tell the user to run is `python -m ctmc ...`
+    shown = banner(PLAIN, Bankroll(PLAIN, None), CandidateJournal(":memory:", PLAIN), 0, False, False)
+    assert any("`python -m ctmc kols discover`" in x for x in shown)
+    texts = {"banner": "\n".join(shown),
+             **{rel: (ROOT / rel).read_text(encoding="utf-8") for rel in ("README.md", "docs/METRICS.md")}}
+    assert [name for name, text in texts.items() if "`ctmc " in text] == []
 
 
 def _cand(mint, lane, decision, symbol="", failed=(), vetted=True, price=1.0):

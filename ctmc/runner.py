@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.live import Live
 
 from ctmc import report
-from ctmc.bankroll import Bankroll, VaultError
+from ctmc.bankroll import Bankroll, VaultError, beat
 from ctmc.candidates import CandidateJournal
 from ctmc.dashboard import render
 from ctmc.notify import Notifier, TelegramControl
@@ -48,14 +48,23 @@ def require_persistent(trader: Trader) -> None:
 
 
 async def run(cfg, live: bool, console: Console) -> None:
+    store = Store.for_mode("live" if live else "paper")            # data/paper.sqlite or data/live.sqlite
+    if not live:
+        return await _run(cfg, live, console, store)
+    try:
+        return await _run(cfg, live, console, store)
+    finally:                                                       # however it ends, start-up failures included,
+        beat(store, cfg, stop=True)                                # the live bot is gone: `vault moved` may run
+
+
+async def _run(cfg, live: bool, console: Console, store: Store) -> None:
     http = httpx.AsyncClient(timeout=10, limits=httpx.Limits(max_connections=60, max_keepalive_connections=20))
     market = Market(cfg.chain, http)
     mode = "live" if live else "paper"
-    store = Store.for_mode(mode)                                   # data/paper.sqlite or data/live.sqlite
     if live:
         from ctmc.execution.broker import JupiterBroker
-        broker = JupiterBroker(cfg["execution"], http, store=store)
-        await broker.start()
+        broker = JupiterBroker(cfg["execution"], http, store=store)   # the wallet is read just before the trader is built
+        beat(store, cfg)                                           # from now on `vault moved --live` refuses
     else:
         from ctmc.execution.broker import PaperBroker
         broker = PaperBroker(store.get("cash", cfg.bankroll["starting_usd"]), cfg["execution"])
@@ -71,7 +80,10 @@ async def run(cfg, live: bool, console: Console) -> None:
     unresolved = await resolve_ids(cfg["celebrities"], http, id_notes.append)   # fill + verify X user IDs
     hype = HypeChecker(cfg["hype"], http)
     safety = SafetyChecker(cfg["safety"], cfg["clusters"], http)
-    trader = build_trader(cfg, broker, market, safety, hype, store, live)
+    if live:
+        await broker.start()                                       # read the wallet (USDC last), then with no await
+    trader = build_trader(cfg, broker, market, safety, hype, store, live)   # in between note the vault's moved-out
+    trader._sync_moved()                                           # total: that read already lacks it
     require_persistent(trader)
     trader.ready = False                                           # no buys until saved state is reconciled
     trader.protect = Protections(cfg["protections"], store)
@@ -110,7 +122,7 @@ async def run(cfg, live: bool, console: Console) -> None:
     from ctmc.lanes import banner, registry_count, start
     for line in banner(cfg, trader.bank, cjournal, registry_count(cfg), live, keyed):
         console.print(line, markup=False, emoji=False, highlight=False, soft_wrap=True)
-    tasks_extra += start(trader, cjournal, http, budget, cfg, keyed, send=notifier.send)
+    tasks_extra += start(trader, cjournal, http, budget, cfg, keyed, send=notifier.send_owner)   # Telegram only
 
     if cfg["rugwatch"].get("enabled", True):
         trader.rugwatch = RugWatch(cfg["rugwatch"], on_alert=lambda m, why: trader.on_rug_alert(m, why), http=http)
@@ -143,6 +155,8 @@ async def run(cfg, live: bool, console: Console) -> None:
     trader.on_watch = feed.watch.add
     trader.on_unwatch = feed.watch.discard
     await restore(trader, store, broker, live)
+    if live:
+        beat(store, cfg)                                           # restoring can take a while: still here
     try:
         trader.bank.vault.ensure(store.closed_pnl())               # first run: nothing locked, high = profit so far
     except VaultError as exc:
@@ -168,6 +182,10 @@ async def run(cfg, live: bool, console: Console) -> None:
 
     async def equity_loop() -> None:
         while True:
+            trader._check_daily_limit()                            # the UTC day roll even with nothing held, and a
+                                                                   # `vault moved` that slipped in (stops buys)
+            if live:
+                beat(store, cfg)                                   # a live bot is running: `vault moved --live` waits
             store.snapshot_equity(trader.equity(), broker.cash)
             await asyncio.sleep(cfg.monitor.get("equity_snapshot_seconds", 60))
 
