@@ -1,9 +1,10 @@
 # Lessons from two years of trading by hand
 
-What the on-chain record of ~2 years of manual meme-coin trading (2024 – 2026, Solana plus a
-little Ethereum / Base / BNB) actually says — and what it does not. Every number below was
-rebuilt from raw balance changes and then re-derived by an independent checker. Figures are
-rounded and nothing here identifies a wallet: no addresses, no transaction IDs, no trade rows.
+What the on-chain record of about two years of manual meme-coin trading (Solana plus a little
+Ethereum / Base / BNB) actually says — and what it does not. Everything below was rebuilt from
+raw balance changes and then re-derived by an independent checker. Results are given as ranges
+and ratios only, and nothing here identifies a wallet: no addresses, no transaction IDs, no
+trade rows, no dated balances.
 
 > **How to read the tags**
 > **Solid** — reproduced from the raw record or read straight from the bot's code.
@@ -16,54 +17,55 @@ rounded and nothing here identifies a wallet: no addresses, no transaction IDs, 
 ## 1 · The record
 
 | Activity | Result | Notes |
-|---|---:|---|
-| Meme coins (main wallet) | **about −$6,700** | on ~$170k of buys (−3.9%) · ~250 buys · ~200 trades · 35% winners |
-| Perps | about +$2,600 | 18 round trips on 11 days — too few to call a skill *(Thin)* |
-| Airdrop | +$1,000 | a gift, not a trade |
-| EVM chains | about −$2,900 | 30 buys · 4 winners of 17 · two tokens that could never be sold |
-| Best trade ever banked | under 5x | **zero** trades banked 10x · three banked 2x or more |
+|---|---|---|
+| Meme coins (main account) | **lost about 4% of everything bought** | a few hundred buys · about one trade in three a winner |
+| Perps | a gain, about two-fifths the size of the meme-coin loss | too few round trips to call a skill *(Thin)* |
+| Airdrop | a small gain | a gift, not a trade |
+| Other chains (EVM) | **lost about four-fifths of the money put in** | fewer than one coin in four a winner · about a sixth of the money went into tokens that could never be sold |
+| Big wins banked | **none at 10x** | fewer than one trade in fifty banked 2x or more |
 
-Turnover was ~49x the loss. Pool fees and slippage of just 2% of turnover would equal the
-whole loss — and by hand they were never measured before a buy.
+Turnover was roughly fifty times the loss. Pool fees and slippage of just 2% of turnover would
+equal the whole loss — and by hand they were never measured before a buy.
 
 ## 2 · The one fact that matters *(Solid)*
 
-> **Six trades lost about $15,500. The other ~196 trades together made about +$8,800.**
+> **About 3% of the trades lost one and three-quarter times what all the others together had made.**
 
-All six were large, and all six were opened in the hours and days right after the account's two
-balance peaks (about $5k in June 2024, about $11k in late September 2024).
+Every one of them was large, and every one was opened in the hours and days right after the
+account's balance had reached a new high.
 
-- The typical buy used **~84% of the idle cash** (about two-thirds of the whole account).
-  Sizes ran from under $1 to nearly $9,000 with no rule.
-- Both peaks were given back within **1 – 9 days**. Almost nothing was ever taken off the table.
-- After the second bust the account sat **empty for 51 days** — exactly while the biggest
-  launch wave of the cycle happened.
+- The typical buy used **more than 80% of the idle cash** (about two-thirds of the whole
+  account). Order sizes differed by a factor of more than a thousand, with no rule.
+- Each high was given back **within days**. Almost nothing was ever taken off the table.
+- After the last bust the account sat **empty for weeks** — exactly while the biggest launch
+  wave of the cycle happened.
 
-A net-profitable small-ticket flipper gave everything back in six oversized bets placed
-straight after a hot streak. Sizing and profit-locking are the money lesson. Nothing else
-comes close.
+A net-profitable small-ticket flipper gave everything back in a handful of oversized bets
+placed straight after a hot streak. Sizing and profit-locking are the money lesson. Nothing
+else comes close.
 
 ## 3 · Why the big ones were missed
 
 **The trader** *(Solid)*
 
-- On launch day the account held **under $5 for 14 of 21** eventual winners.
+- On launch day the account was all but empty for **about two-thirds** of the eventual winners.
 - When it *was* funded it bought something else: only **~3%** of all buying ever went into a
-  coin that became a winner. Twice the real runner was tradable for weeks at $10–50M while
-  the money went into look-alikes of it.
-- The four winners that were touched netted about −$50 together: one bought three days after
-  its high and sold at +12%, one bought on the day of its high, one sold eight minutes after
-  buying.
-- 59% of winning trades were closed within 30 minutes at a median +14%. No runner was ever kept.
-- 65 active days in 12 bursts over 525 days. Nobody can watch a 24/7 market by hand.
+  coin that became a winner. More than once the real runner was tradable for weeks while the
+  money went into look-alikes of it.
+- The few winners that were touched netted roughly nothing together: they were bought late —
+  around or after their highs — or sold again within minutes.
+- About six in ten winning trades were closed within half an hour, at a median gain in the low
+  teens of percent. No runner was ever kept.
+- Trading came in short bursts, on roughly one day in eight, with long silences in between.
+  Nobody can watch a 24/7 market by hand.
 
 **The coins** — none of the famous misses started with a celebrity post. Early buyers found
 them through launchpad / DEX trending, clusters of proven wallets, AI-agent and caller
 accounts, virality outside crypto, and revivals of old tickers.
 
-**The odds** — roughly 0.3% of launchpad graduates were above $1M and 0.05% above $10M on a
-2025 snapshot; by late 2026 a third of graduations were bought through in three trades or
-fewer. "It graduated" or "it is trending" is not a signal on its own.
+**The odds** — on one public snapshot roughly 0.3% of launchpad graduates were above $1M and
+0.05% above $10M; later in the cycle a third of graduations were bought through in three
+trades or fewer. "It graduated" or "it is trending" is not a signal on its own.
 
 ## 4 · What the bot would have done (before this rebuild) *(Solid — read from the code)*
 

@@ -1,0 +1,20 @@
+# Address-shaped strings that may appear in this repository's code, config, docs and tests.
+# Every one is public: a token mint, an exchange wallet, a program id or a made-up test value.
+# tests/test_privacy.py fails on any other one, so a new address has to be added here on
+# purpose: one per line, followed by "# what it is".
+2ojv9BAiHUrvsm9gxDe7fJSzbNZSJcxZvf8dqmWGHG8S  # Binance exchange hot wallet 2 (ctmc/safety/clusters.py)
+5VCwKtCXgCJ6kit5FybXjvriW3xELsFDhYrPSqtJNmcD  # OKX exchange hot wallet (ctmc/safety/clusters.py)
+5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9  # Binance exchange hot wallet (ctmc/safety/clusters.py, tests/test_engine.py)
+7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr  # POPCAT token mint: the sample coin in tests/test_engine.py
+9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump  # FARTCOIN token mint: a leader coin in config.yaml
+9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin  # Serum DEX v3 program id: stands in as a second coin in tests/test_engine.py
+AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2  # Bybit exchange hot wallet (ctmc/safety/clusters.py)
+ASTyfSima4LLAdDgoFGkgqoKowG1LZFDr9fAQrg7iaJZ  # MEXC exchange hot wallet (ctmc/safety/clusters.py)
+EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm  # WIF token mint: a leader coin in config.yaml
+EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v  # USDC token mint (ctmc/constants.py)
+Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB  # USDT token mint (ctmc/constants.py)
+FWznbcNXWQuHTawe9RxvQ2LdCENssh12dsznf4RiouN5  # Kraken exchange hot wallet (ctmc/safety/clusters.py)
+GJRs4FwHtemZ5ZE9x3FNvJ8TMwitKTh21yxdRPqn7npE  # Coinbase exchange hot wallet 2 (ctmc/safety/clusters.py)
+H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS  # Coinbase exchange hot wallet (ctmc/safety/clusters.py)
+So11111111111111111111111111111111111111112   # wrapped SOL mint (ctmc/constants.py; the SOL leader in config.yaml)
+TestWa11etAddress99999999999999999999999999   # made-up wallet in the KOL page fixture (tests/fixtures/kolexplorer_kol.html)

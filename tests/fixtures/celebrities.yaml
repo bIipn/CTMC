@@ -1,0 +1,4 @@
+# Test stand-in only. config_before.yaml (a config file from before the vault and the lanes)
+# names its list of watched accounts as "celebrities.yaml", and the loader looks for that file
+# next to the config file. The account below is made up.
+- { handle: example_account, id: "1", keywords: [example] }

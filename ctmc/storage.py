@@ -8,6 +8,7 @@ live swap is sent so a restart can tell what happened to it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import time
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS positions (
   ladder_hits TEXT, source TEXT, profile TEXT, signal TEXT, low_volume_streak INTEGER,
   status TEXT DEFAULT 'open', closed_at REAL, exit_reason TEXT, exit_code TEXT,
   pnl_usd REAL, peak_multiple REAL, exit_multiple REAL, hit_2x INTEGER, entry_latency_s REAL,
-  fees_usd REAL DEFAULT 0);
+  fees_usd REAL DEFAULT 0, lane TEXT DEFAULT '', quoted_trip_pct REAL, prior_pnl_usd REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS fills (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, token TEXT, symbol TEXT, side TEXT,
   qty REAL, usd REAL, price REAL, impact_pct REAL, signature TEXT, reason TEXT, status TEXT);
@@ -33,6 +34,9 @@ CREATE TABLE IF NOT EXISTS equity (ts REAL, equity REAL, cash REAL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS ticks (token TEXT, ts REAL, price REAL);
 CREATE TABLE IF NOT EXISTS smart_holdings (wallet TEXT, mint TEXT, balance REAL, ts REAL, PRIMARY KEY (wallet, mint));
+CREATE TABLE IF NOT EXISTS vault_ledger (
+  ts REAL NOT NULL, kind TEXT NOT NULL,          -- sweep|moved|release_request|release|cancel
+  usd REAL NOT NULL, locked_after REAL, hwm_after REAL, note TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_ticks ON ticks(token, ts);
 CREATE INDEX IF NOT EXISTS ix_pos_closed ON positions(status, closed_at);
 CREATE INDEX IF NOT EXISTS ix_fills_ts ON fills(ts);
@@ -49,6 +53,10 @@ BAD_EXITS = {"rug", "leader", "hard_stop", "crash_backstop"}
 # what the stop-out guard counts: anomalies, not the ordinary -30% stops a fat-tailed strategy expects
 ANOMALY_EXITS = {"rug", "leader"}
 QUICK_STOP_SECONDS = 120          # a stop hit this soon after buying = bought the top / got sandwiched
+SCHEMA_VERSION = 2                # PRAGMA user_version
+# columns a database written by an older version lacks (added on open; existing rows get the default)
+ADDED_COLUMNS = ("fees_usd REAL DEFAULT 0", "lane TEXT DEFAULT ''", "quoted_trip_pct REAL",
+                 "prior_pnl_usd REAL DEFAULT 0")
 
 
 def exit_code(reason: str) -> str:
@@ -67,29 +75,56 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
-        try:                                              # older journals: add the fees column
-            self.db.execute("ALTER TABLE positions ADD COLUMN fees_usd REAL DEFAULT 0")
-        except sqlite3.OperationalError:
-            pass
+        for column in ADDED_COLUMNS:                      # older databases: add what they lack
+            try:
+                self.db.execute(f"ALTER TABLE positions ADD COLUMN {column}")
+            except sqlite3.OperationalError:              # already there
+                pass
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @classmethod
     def for_mode(cls, mode: str, folder: str = "data") -> "Store":
         return cls(Path(folder) / f"{mode}.sqlite")
 
+    @contextlib.contextmanager
+    def txn(self):
+        """One all-or-nothing write: BEGIN IMMEDIATE ... COMMIT, or ROLLBACK when the block raises.
+
+        The write lock is taken at once, so the command line and a running bot cannot overwrite
+        each other: read, decide and write inside the block. Yields the connection. Not nestable.
+        """
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.db
+            self.db.execute("COMMIT")
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                self.db.execute("ROLLBACK")
+            raise
+
     # ── positions ────────────────────────────────────────────
     def save_position(self, p: Position) -> None:
+        # One row per coin. A re-buy reuses the row, so it takes the new entry's time, trigger and
+        # lane, and the closed result it replaces moves into prior_pnl_usd (closed_pnl counts it).
         self.db.execute(
             """INSERT INTO positions (token, symbol, entry_price, qty, cost_usd, opened_at, peak_price, initial_taken,
-                 realized_usd, ladder_hits, source, profile, signal, low_volume_streak, status, entry_latency_s, fees_usd)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?)
+                 realized_usd, ladder_hits, source, profile, signal, low_volume_streak, status, entry_latency_s, fees_usd,
+                 lane, quoted_trip_pct)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?)
                ON CONFLICT(token) DO UPDATE SET symbol=excluded.symbol, entry_price=excluded.entry_price,
                  qty=excluded.qty, cost_usd=excluded.cost_usd, peak_price=excluded.peak_price,
                  initial_taken=excluded.initial_taken, realized_usd=excluded.realized_usd,
                  ladder_hits=excluded.ladder_hits, low_volume_streak=excluded.low_volume_streak, status='open',
-                 fees_usd=excluded.fees_usd""",
+                 fees_usd=excluded.fees_usd, opened_at=excluded.opened_at, signal=excluded.signal,
+                 profile=excluded.profile, source=excluded.source, lane=excluded.lane,
+                 quoted_trip_pct=excluded.quoted_trip_pct,
+                 prior_pnl_usd=COALESCE(positions.prior_pnl_usd, 0)
+                   + CASE WHEN positions.status='closed' THEN COALESCE(positions.pnl_usd, 0) ELSE 0 END""",
             (p.token, p.symbol, p.entry_price, p.qty, p.cost_usd, p.opened_at, p.peak_price, int(p.initial_taken),
              p.realized_usd, json.dumps(p.ladder_hits), p.source, p.profile, getattr(p, "signal", ""),
-             p.low_volume_streak, getattr(p, "entry_latency_s", None), getattr(p, "fees_usd", 0.0)))
+             p.low_volume_streak, getattr(p, "entry_latency_s", None), getattr(p, "fees_usd", 0.0),
+             getattr(p, "lane", ""), getattr(p, "quoted_trip_pct", None)))
 
     def close_position(self, p: Position, reason: str) -> None:
         peak = p.peak_price / p.entry_price if p.entry_price else 0
@@ -112,8 +147,15 @@ class Store:
                          source=r["source"] or "", low_volume_streak=r["low_volume_streak"] or 0)
             p.profile, p.signal = r["profile"] or "", r["signal"] or ""
             p.fees_usd = r["fees_usd"] or 0.0
+            p.lane, p.quoted_trip_pct = r["lane"] or "", r["quoted_trip_pct"]
             out.append(p)
         return out
+
+    def closed_pnl(self) -> float:
+        """Banked result of every closed trade, net of fees. Open positions are not counted."""
+        return float(self.db.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status='closed' THEN COALESCE(pnl_usd, 0) ELSE 0 END"
+            " + COALESCE(prior_pnl_usd, 0)), 0) FROM positions").fetchone()[0])
 
     def closed(self, since: float = 0.0) -> list[sqlite3.Row]:
         return list(self.db.execute(

@@ -11,8 +11,19 @@ bankroll:
   max_open_positions: 4
   risk_per_trade_pct: 10     # % of equity per celebrity entry
   reserve_pct: 30            # never deploy this slice of equity
-  max_position_pct: 15       # hard cap per position (also the ceiling when raising size to beat fees)
+  max_position_pct: 15       # hard cap on money at risk in one coin: applied after every size multiplier,
+                             # measured against the tradable bankroll (cash and positions minus the vault)
+  max_position_usd: 0        # absolute cap per coin in dollars; 0 = off
+  min_order_usd: 5           # orders smaller than this are not placed
   daily_loss_limit_pct: 15
+
+# ── Vault: half of every new high of banked profit is locked away from sizing ─
+# A ledger, not a transfer: locked money stays in the account but the bot no longer sizes on it.
+vault:
+  enabled: true
+  sweep_pct: 50              # share of each new profit high that is locked
+  min_sweep_usd: 10          # smaller steps wait for the next sell
+  release_delay_hours: 72    # `python -m ctmc vault release` takes effect only after this delay
 
 # ── Who can trigger a buy ─────────────────────────────────────
 # Use the numeric X user ID (never just the handle): handles can be
@@ -56,12 +67,14 @@ safety:
   require_mint_authority_revoked: true
   require_freeze_authority_revoked: true
   min_lp_locked_or_burned_pct: 90
+  lp_min_pool_usd: 5000            # the LP lock is read from the deepest pool at least this deep
   max_top10_holders_pct: 30        # pools, lockers and exchanges excluded
   max_single_holder_pct: 8
   max_insider_cluster_pct: 15
   max_rugcheck_score: 1000
   max_transfer_fee_pct: 0          # any tax on transfers = reject
-  block_token2022_extensions: [permanentDelegate, transferHook, nonTransferable, defaultAccountState]
+  block_token2022_extensions: [permanentDelegate, transferHook, nonTransferable, defaultAccountState,
+                               pausableConfig, scaledUiAmountConfig]   # the last two are always blocked
   reject_mutable_metadata: false   # mutable name/image is a warning, not a reject
   min_holders: 200
   max_dev_holding_pct: 5           # creator wallet's share of supply
@@ -146,6 +159,63 @@ narrative:
   search_on_tweet: true          # also search all DEXes for coins named after the post
   new_token_stream: true         # PumpPortal: every new pump.fun launch, free
 
+# ── Lanes: where a candidate came from, and whether that source may trade ────
+# mode  live    trades through the broker (paper money unless you start with --live)
+#       shadow  checked and recorded in the candidate journal, never bought
+#       off     ignored
+# A discovery lane is ALWAYS shadow with real money, whatever this file says.
+lanes:
+  discovery_slots: 1             # all discovery lanes together hold at most this many positions
+  reserved_for_celebrity: 1      # discovery never takes the last free slot(s)
+  shadow_vet_spacing_s: 30       # at most one shadow safety check per this many seconds, all lanes together
+  shadow_quiet_after_tweet_s: 20 # no shadow check right after a watched account posts
+  shadow_max_wait_s: 600         # a queued candidate older than this is recorded unchecked, not checked late
+  shadow_queue: 100              # candidates waiting for a shadow check; the oldest is dropped when full
+  backoff_seconds: 60            # after any "too many requests" answer all discovery work stops this long
+  budget: { jupiter_keyed: 48, jupiter_keyless: 24, dexscreener: 240, rugcheck: 10 }   # calls per minute
+  promotion: { min_entries: 100, min_days: 45 }   # shown as progress only; nothing is promoted by code yet
+  celebrity: { mode: live }      # the primary path
+  caller:    { mode: live }      # unproven: no finding for or against. `mode: shadow` records without trading
+  narrative: { mode: live }      # unproven, as above
+  wallet:    { mode: live }      # unproven, as above
+  dip:       { mode: live }      # unproven, as above
+  other:     { mode: shadow, discovery: true }   # a signal the bot cannot place: record only
+  cluster:                       # proven wallets buying without a celebrity post: never measured, so it only records
+    mode: shadow                 # live | shadow | off
+    discovery: true
+    force_live: false            # paper only: trade this lane on paper without a record. Loud. Not recommended
+    risk_per_trade_pct: 2        # placeholder sizes, used on paper with force_live only
+    max_position_pct: 4
+    max_buys_per_day: 2
+  trend:                         # Jupiter trending list, polled slowly: only ever measured on winners, so it only records
+    mode: shadow
+    discovery: true
+    force_live: false
+    risk_per_trade_pct: 2
+    max_position_pct: 4
+    max_buys_per_day: 2
+    poll_seconds: 300
+    once_per_hours: 24           # a coin already seen on the list is not offered again for this long
+    max_mcap_usd: 1000000000     # keeps majors and tokenised stocks out; NOT a quality gate
+    blocklist: []                # mints the trend lane never looks at
+    tags: { new_max_hours: 48, revival_min_days: 30 }   # labels only: "new" / "revival" / "trend"
+
+# ── Candidate journal: everything every lane saw, bought or not ──────────────
+journal:
+  enabled: true
+  population_window_days: 30     # one "first sighting" per lane and coin inside this window
+  dedupe_minutes: 60             # the same coin from the same lane inside this window is one entry
+  max_new_per_day: 1500          # beyond this, new entries are only counted (and the count is shown)
+  follow_days: 30                # how long a candidate's price is followed afterwards
+  tiers: [[30, 30], [120, 60], [1440, 300], [10080, 1800], [43200, 14400]]   # [age in minutes up to, seconds between price marks]
+  max_calls_per_min: 20          # DexScreener price marks, 30 coins per call
+  min_liquidity_usd: 1000        # a mark from a thinner pool is flagged suspect
+  dead_checks: 3                 # this many marks in a row with no pool, or ...
+  dead_drop_pct: 98              # ... this far below the first price = dead
+  path_min_move_pct: 5           # a price-path point is stored per move of at least this much
+  path_max_points: 300
+  path_keep_days: 45             # stored price paths of finished entries are deleted after this
+
 rugwatch:                    # after buying: watch for the rug in real time
   enabled: true
   lp_pull_pct: 25            # liquidity removed beyond what the price move explains
@@ -159,6 +229,7 @@ rugwatch:                    # after buying: watch for the rug in real time
 notify:                      # phone alerts: TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID and/or DISCORD_WEBHOOK_URL
   kinds: [BUY, SELL, HALT, KOL]   # rug alerts / pauses always come through
   dedup_seconds: 60
+  shadow_digest: true        # one message a day: what the shadow lanes would have bought (never an order)
 
 hackguard:                   # hacked accounts: the classic X rug
   caution_score: 2           # out-of-character / mild scam wording -> quarter size, watched closely
@@ -170,6 +241,13 @@ hackguard:                   # hacked accounts: the classic X rug
   caller_burst_coins: 4      # callers post a lot: 4+ different coins in an hour = compromised
   compromised_hours: 24      # nothing a compromised account posts is bought for this long
   watchdog_ban_days: 7       # a coin flagged by a watchdog (ZachXBT, Bubblemaps, ...) is sold and banned
+  first_post_episode_hours: 24   # after an account's first-ever coin post: caution for this long
+  episode_block_hours: 6         # a second, different coin inside this window = hacked
+  third_party_block_hours: 2     # "@x was hacked" from a celebrity or an alert source: no entries from @x
+  report_window_chars: 80        # the hack word must stand this close to the @handle
+  alert_sources: [SolanaFloor, lookonchain]   # non-celebrity accounts whose hack reports block (not just caution)
+  caution_max_pct: 3.5           # hard ceiling for a hack-caution entry, % of the tradable bankroll, fee floor included
+  burst_limits: { person: 1, platform: 1 }    # different coins per hour by kind of account; traders keep caller_burst_coins
 
 postbuy:                     # checks that run AFTER buying — can only reduce risk
   engagement_check: true     # ~1 min after the post: is it catching on vs this celebrity's usual?
