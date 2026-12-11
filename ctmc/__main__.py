@@ -22,6 +22,7 @@
                                               every coin the lanes saw: base rates per lane and per gate
   python -m ctmc journal missed [--min-mult 3] [--days N] [--mint M] [--live]
                                               what was skipped and ran, and what the same gate kept out
+  python -m ctmc lanes [--live]               each lane: its mode, why it is inert, how much record it has
 """
 from __future__ import annotations
 
@@ -274,6 +275,8 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("--min-mult", type=float, default=3.0, help="missed: how far a coin must have run (default 3)")
     j.add_argument("--mint", help="one coin: every look at it, however old")
     j.add_argument("--live", action="store_true", help="the real-money journal instead of the paper one")
+    ln = sub.add_parser("lanes", help="each lane: its mode, why it is inert, how much record it has")
+    ln.add_argument("--live", action="store_true", help="the real-money lanes instead of the paper ones")
     k = sub.add_parser("kols", help="manage the smart-money registry")
     ksub = k.add_subparsers(dest="kcmd")
     ki = ksub.add_parser("import"); ki.add_argument("--limit", type=int, default=500)
@@ -312,6 +315,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "journal":
         from ctmc.jstats import cmd_journal
         cmd_journal(cfg, a, con)
+    elif a.cmd == "lanes":
+        from ctmc.lanes import cmd_lanes
+        cmd_lanes(cfg, a, con)
     else:
         if a.live and not a.ack:
             sys.exit("Live trading spends real money. Re-run with --i-understand-the-risk.")

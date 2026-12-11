@@ -107,6 +107,10 @@ async def run(cfg, live: bool, console: Console) -> None:
         tasks_extra.append(("outcomes", OutcomeTracker(cjournal, market.marks, cfg, budget).run))
         tasks_extra.append(("shadow checks", trader.shadow_worker))
     # lanes (WP8)
+    from ctmc.lanes import banner, registry_count, start
+    for line in banner(cfg, trader.bank, cjournal, registry_count(cfg), live, keyed):
+        console.print(line, markup=False, emoji=False, highlight=False, soft_wrap=True)
+    tasks_extra += start(trader, cjournal, http, budget, cfg, keyed, send=notifier.send)
 
     if cfg["rugwatch"].get("enabled", True):
         trader.rugwatch = RugWatch(cfg["rugwatch"], on_alert=lambda m, why: trader.on_rug_alert(m, why), http=http)
