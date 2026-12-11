@@ -321,12 +321,13 @@ def main(argv: list[str] | None = None) -> None:
         if a.cmd == "pause":
             con.print("[bold red]⛔ paused — no new buys (exits keep running)[/]")
         else:
-            from ctmc.strategy.engine import utc_day
+            from ctmc.strategy.engine import UNREADABLE, day_row, utc_day
             try:
                 day = store.get("day_start", None)
-                limit = isinstance(day, dict) and day.get("day") == utc_day() and day.get("halted") not in (None, False)
             except Exception:                                  # unreadable: the bot treats it as a stop too
-                limit = True
+                day = UNREADABLE
+            _same, damaged, _eq, _moved, halted = day_row(day, utc_day())
+            limit = damaged or halted
             con.print("[bold green]🟢 resumed[/] — " + ("but the daily loss limit still stops new buys until the "
                                                         "next UTC day" if limit else "buys allowed"))
     elif a.cmd == "vault":

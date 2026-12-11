@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field, replace
@@ -28,7 +29,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from ctmc.bankroll import REASONS, Bankroll, VaultError, lane_of
+from ctmc.bankroll import REASONS, Bankroll, VaultError, lane_of, loss_limit_pct
 from ctmc.candidates import GATES, Candidate, CandidateJournal, GateVector, protect_code
 from ctmc.config import DEFAULTS
 from ctmc.execution.broker import TradeError
@@ -64,7 +65,31 @@ def _figure(value) -> float:
     """A saved number, strictly: an int or float (never a bool or text), else NaN."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return math.nan
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        return math.nan
+
+
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+UNREADABLE = object()                                     # a saved row that could not be read at all
+
+
+def day_row(saved, today: str) -> tuple[bool, bool, float, float, bool]:
+    """The saved start-of-day row read strictly: (today's, damaged, equity, moved-out total, halted).
+    No row: nothing. Not a dict, no proper day, or today's with an equity that is not a number
+    of at least 0: damaged - the bot then stops new buys until the next UTC day, and `ctmc
+    resume` says so. A moved-out figure that is not a number of at least 0 reads as NaN."""
+    if saved is None:
+        return False, False, 0.0, math.nan, False
+    if not isinstance(saved, dict) or not isinstance(saved.get("day"), str) or not _DAY.fullmatch(saved["day"]):
+        return False, True, 0.0, math.nan, False
+    if saved["day"] != today:
+        return False, False, 0.0, math.nan, False
+    equity, before = _figure(saved.get("equity")), _figure(saved.get("moved"))
+    if not math.isfinite(before) or before < 0:
+        before = math.nan                                 # unknown: nothing is credited
+    return True, not math.isfinite(equity) or equity < 0, equity, before, saved.get("halted") not in (None, False)
 
 
 @dataclass
@@ -149,9 +174,12 @@ class Trader:
     def _after_sell(self) -> None:
         """After a sell: lock part of a new profit high in the vault. Needs a price for every open
         position; without one it waits for the next sell. Never raises."""
+        vault = self.bank.vault
+        if not vault.enabled:
+            vault.sweep(self.closed_pnl, 0.0)             # switched off: it only follows the profit high
+            return
         if any(m not in self.last_px for m in self.positions):
             return
-        vault = self.bank.vault
         try:
             free = max(0.0, self.broker.cash - vault.state()["locked"])
         except VaultError:
@@ -183,26 +211,19 @@ class Trader:
             return
         first, self._day = not self._day, today
         if first and self.store:
-            same, damaged = False, False
             try:
                 saved = self.store.get("day_start", None)
-                same = isinstance(saved, dict) and saved.get("day") == today
-                damaged = saved is not None and not isinstance(saved, dict)
             except (TypeError, ValueError, sqlite3.Error):
-                saved, damaged = None, True               # unreadable: it may be today's - the strict side
-            equity, before = 0.0, math.nan
-            if same:
-                equity = _figure(saved.get("equity"))
-                damaged = not math.isfinite(equity) or equity < 0
-                before = _figure(saved.get("moved"))
-                if not math.isfinite(before) or before < 0:
-                    before = math.nan                     # unknown: nothing is credited
-                if saved.get("halted") not in (None, False):
-                    self.halted = True                    # stopped earlier today: stays stopped
+                saved = UNREADABLE                        # it may be today's: the strict side
+            _same, damaged, equity, before, was_halted = day_row(saved, today)
+            if was_halted:
+                self.halted = True                        # stopped earlier today: stays stopped
             try:
-                last = float(self.store.get("cash", math.nan)) if self.bank.live else math.nan
+                last = _figure(self.store.get("cash", None)) if self.bank.live else math.nan
             except (TypeError, ValueError, sqlite3.Error):
                 last = math.nan                           # the bot's cash when it last ran: unknown
+            if not math.isfinite(last) or last < 0:
+                last = math.nan
             if self.bank.live:
                 with contextlib.suppress(sqlite3.Error):
                     self.store.put("cash", self.broker.cash)   # this run's cash, for the next restart
@@ -292,14 +313,9 @@ class Trader:
             self.log("HALT", "-", f"daily loss limit hit ({dd:.1f}%) — no new buys today")
 
     def _loss_limit_pct(self) -> float:
-        """The daily loss limit in percent. Not a positive finite number (or above 100): 15, once said."""
-        raw = (self.cfg.get("bankroll") or {}).get("daily_loss_limit_pct", 15)
-        lim = _figure(raw)
-        if math.isfinite(lim) and 0 < lim <= 100:
-            return lim
-        self._note_once("loss_limit", f"bankroll.daily_loss_limit_pct = {raw!r} is not a percentage between 0 and "
-                                      "100 — using 15")
-        return 15.0
+        """The daily loss limit in percent (`bankroll.daily_loss_limit_pct`; the start-up warnings name
+        a bad value). Above 100: 15. Not a number above 0: 0, which stops new buys until it is fixed."""
+        return loss_limit_pct(self.cfg)[0]
 
     def halted_now(self) -> bool:
         """The daily-loss halt, ended when its UTC day is over. Checked wherever a halt stops a buy
@@ -842,6 +858,9 @@ class Trader:
                     return
                 if self.halted:                           # the daily loss limit was hit during the checks
                     self.log("SKIP", sym, "the daily loss limit was hit during the checks — not buying")
+                    return
+                if self.protect and self.protect.halted():   # paused during the checks
+                    self.log("SKIP", sym, "paused during the checks — not buying")
                     return
                 cash, banked = self.broker.cash, self.banked()
                 te = cand.te = self.bank.te(cash, banked)

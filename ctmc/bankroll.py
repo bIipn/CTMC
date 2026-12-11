@@ -61,6 +61,23 @@ def _num(x, default: float = 0.0) -> float:
     return v if math.isfinite(v) else default
 
 
+def loss_limit_pct(cfg) -> tuple[float, str | None]:
+    """`bankroll.daily_loss_limit_pct` read strictly: (percent, warning or None). A number (text such
+    as "5" too) above 0 and up to 100 is used. Above 100: 15. Anything else: 0, which stops new buys
+    until it is fixed - a bad setting may only make the limit stricter."""
+    try:
+        raw = cfg["bankroll"].get("daily_loss_limit_pct", 15)
+    except (KeyError, TypeError, AttributeError):
+        raw = 15
+    v = math.nan if isinstance(raw, bool) else _num(raw, math.nan)
+    if 0 < v <= 100:
+        return v, None
+    if v > 100:
+        return 15.0, f"bankroll.daily_loss_limit_pct = {raw!r} is above 100 — using 15"
+    return 0.0, (f"bankroll.daily_loss_limit_pct = {raw!r} is not a percentage above 0 — no new buys until "
+                 "it is fixed")
+
+
 def _settings(section: str, given) -> tuple[dict, list[str]]:
     """DEFAULTS[section] with `given` laid over it. A value that is not a finite number where the
     default is one falls back to the default (never to 0) and is named in a warning; None means
@@ -524,6 +541,9 @@ class Bankroll:
         A first coin post from an account is bought at the small caution size; when fees make an
         order that small pointless, such posts can never be bought."""
         bad = self._settings()[1] + self.vault.warnings
+        limit_warning = loss_limit_pct(self.cfg)[1]
+        if limit_warning:
+            bad = bad + [limit_warning]
         c, ex, b = self.cfg.get("checks") or {}, self.cfg.get("execution") or {}, self._b()
         fixed = _num(ex.get("network_fee_usd"), 0.20) * _num(c.get("expected_transactions"), 4)
         limit_pct = _num(c.get("max_total_cost_pct"), 8)

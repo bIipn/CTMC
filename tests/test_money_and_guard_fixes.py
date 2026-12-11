@@ -2,6 +2,7 @@
 
 Each test fails on the code before its fix and passes after it."""
 import asyncio
+import math
 import time
 import types
 from pathlib import Path
@@ -626,11 +627,17 @@ def test_any_saved_halt_flag_keeps_the_halt(tmp_path, monkeypatch, flag):
     assert live_bot(Store(path), 1000.0).halted
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "15%", 0, -3, True])
-def test_a_bad_loss_limit_setting_falls_back_to_15(bad):
+@pytest.mark.parametrize("value, pct", [(5, 5.0), ("5", 5.0), (5.5, 5.5), (150, 15.0), (float("nan"), 0.0),
+                                        (float("inf"), 0.0), ("15%", 0.0), (0, 0.0), (-3, 0.0), (True, 0.0)])
+def test_a_bad_loss_limit_setting_only_ever_tightens(value, pct):
+    from ctmc.bankroll import loss_limit_pct
     t, _, _ = S.make()
-    t.cfg = {**t.cfg, "bankroll": {**t.cfg["bankroll"], "daily_loss_limit_pct": bad}}
-    assert t._loss_limit_pct() == 15.0
+    t.cfg = {**t.cfg, "bankroll": {**t.cfg["bankroll"], "daily_loss_limit_pct": value}}
+    assert t._loss_limit_pct() == pct
+    assert (loss_limit_pct(t.cfg)[1] is None) == (pct not in (0.0, 15.0) or value == 15)
+    if pct == 0.0:
+        t._check_daily_limit()
+        assert t.halted                                         # not a usable limit: no new buys
 
 
 @pytest.mark.parametrize("moved", ["0,0", {"x": 1}, -500.0])
@@ -719,3 +726,74 @@ def test_a_daily_halt_during_the_checks_stops_that_buy(monkeypatch):
     asyncio.run(t.try_buy(S.MINT, "test", signal="@elonmusk"))
     assert S.MINT not in t.positions
     assert any("hit during the checks" in e.detail for e in t.events if e.kind == "SKIP")
+
+
+@pytest.mark.parametrize("row", [{"equity": 2000.0, "halted": True}, {"day": None, "equity": 2000.0, "halted": True},
+                                 {"day": 20300101, "equity": 2000.0, "halted": True}, {"day": "soon", "equity": 2000.0}])
+def test_a_start_of_day_row_with_a_bad_day_stops_buys(tmp_path, monkeypatch, row):
+    monkeypatch.setattr(engine, "utc_day", lambda: "2030-01-01")
+    path = tmp_path / "live.sqlite"
+    Store(path).put("day_start", row)
+    assert live_bot(Store(path), 1500.0).halted
+
+
+def test_saved_cash_that_is_not_a_number_credits_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "utc_day", lambda: "2030-01-01")
+    path = tmp_path / "live.sqlite"
+    t = live_bot(Store(path), 1500.0)
+    t.bank.vault.sweep(1000.0, 1500.0)                          # $500 locked
+    Vault(Store(path), M.PLAIN).moved(500.0)                    # reported; the money never left
+    Store(path).put("cash", "1e9")
+    t2 = live_bot(Store(path), 1500.0)
+    assert t2.day_start_equity == pytest.approx(1500)           # no credit from a damaged cash figure
+
+
+def test_a_huge_saved_figure_reads_as_damaged_not_a_crash(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "utc_day", lambda: "2030-01-01")
+    assert math.isnan(engine._figure(10 ** 400))
+    path = tmp_path / "live.sqlite"
+    Store(path).put("day_start", {"day": "2030-01-01", "equity": 10 ** 400})
+    assert live_bot(Store(path), 1500.0).halted
+
+
+@pytest.mark.parametrize("row", [[1, 2], {"day": "TODAY", "equity": "abc"}])
+def test_cli_resume_agrees_with_the_bot_on_a_damaged_row(tmp_path, monkeypatch, capsys, row):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLUMNS", "120")
+    (tmp_path / "config.yaml").write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "celebrities.yaml").write_text((ROOT / "celebrities.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "data").mkdir()
+    if isinstance(row, dict):
+        row = {**row, "day": engine.utc_day()}
+    Store.for_mode("paper").put("day_start", row)
+    main(["--config", str(tmp_path / "config.yaml"), "resume"])
+    assert "daily loss limit still stops new buys" in capsys.readouterr().out
+
+
+def test_with_the_vault_off_a_sale_follows_the_high_even_with_a_coin_unpriced(tmp_path):
+    store = Store(tmp_path / "live.sqlite")
+    off = Vault(store, vault_off())
+    off.moved(10.0, pnl=0.0)                                    # a record exists, high 0
+    t, _, _ = S.make()
+    t.bank.vault = off
+    t.positions[S.MINT2] = object()                             # held, no price yet
+    t.closed_pnl = 500.0
+    t._after_sell()
+    assert off.state()["hwm"] == pytest.approx(500) and off.state()["locked"] == 0.0
+
+
+def test_a_pause_during_the_checks_stops_that_buy(monkeypatch, tmp_path):
+    from ctmc.protections import Protections
+    t, _, _ = S.make()
+    t.protect = Protections(CFG["protections"], Store(tmp_path / "p.sqlite"))
+    real_vet = t.vet
+
+    async def vet(*a, **kw):
+        out = await real_vet(*a, **kw)
+        t.protect.halt("telegram /pause")
+        return out
+
+    monkeypatch.setattr(t, "vet", vet)
+    asyncio.run(t.try_buy(S.MINT, "test", signal="@elonmusk"))
+    assert S.MINT not in t.positions
+    assert any("paused during the checks" in e.detail for e in t.events if e.kind == "SKIP")
