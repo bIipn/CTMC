@@ -113,7 +113,7 @@ async def pool_swaps(http: httpx.AsyncClient, pool: str, pages: int) -> list[dic
     for _ in range(pages):
         params = {"api-key": key, "type": "SWAP", "limit": 100}
         if before:
-            params["before"] = before
+            params["before-signature"] = before
         r = await http.get(HELIUS.format(addr=pool), params=params)
         if r.status_code != 200:
             break

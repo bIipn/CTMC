@@ -1,0 +1,300 @@
+[
+ {
+  "chainId": "solana",
+  "dexId": "raydium",
+  "url": "https://dexscreener.com/solana/q2sphpduwfmg7m7wwrqklrn619caucfrsmhvjffodsp",
+  "pairAddress": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+  "labels": [
+   "CPMM"
+  ],
+  "baseToken": {
+   "address": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+   "name": "USELESS COIN",
+   "symbol": "USELESS"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.001341",
+  "priceUsd": "0.07802",
+  "txns": {
+   "m5": {
+    "buys": 0,
+    "sells": 0
+   },
+   "h1": {
+    "buys": 40,
+    "sells": 3
+   },
+   "h6": {
+    "buys": 91,
+    "sells": 182
+   },
+   "h24": {
+    "buys": 490,
+    "sells": 1082
+   }
+  },
+  "volume": {
+   "h24": 222910.68,
+   "h6": 38591.62,
+   "h1": 4954.93
+  },
+  "priceChange": {
+   "h1": 0.45,
+   "h6": -0.99,
+   "h24": -5.7
+  },
+  "liquidity": {
+   "base": 14177452,
+   "quote": 19013,
+   "usd": 2212406.26
+  },
+  "fdv": 78025521,
+  "marketCap": 78025521,
+  "pairCreatedAt": 1746886996000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/4f8af59f26d45252fb4379d4b1a1e61d0b419fd34dab2ec9f3ba77585d1783cb?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/4af13fd39d5f1f010e5dc4b972a21349778e4f86a275bfcc74f1d26cfc98f1a6?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk?timestamp=1796946300000",
+   "websites": [
+    {
+     "url": "https://theuselesscoin.com/",
+     "label": "Website"
+    }
+   ],
+   "socials": [
+    {
+     "url": "https://x.com/theuselesscoin",
+     "type": "twitter"
+    }
+   ]
+  }
+ },
+ {
+  "chainId": "solana",
+  "dexId": "meteora",
+  "url": "https://dexscreener.com/solana/8ztfxjfpfvutef4slsapcfj8gw2dxyua9no2blpq7h7v",
+  "pairAddress": "8ztFxjFPfVUtEf4SLSapcFj8GW2dxyUA9no2bLPq7H7V",
+  "labels": [
+   "DLMM"
+  ],
+  "baseToken": {
+   "address": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+   "name": "USELESS COIN",
+   "symbol": "USELESS"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.001344",
+  "priceUsd": "0.07798",
+  "txns": {
+   "m5": {
+    "buys": 0,
+    "sells": 0
+   },
+   "h1": {
+    "buys": 8,
+    "sells": 2
+   },
+   "h6": {
+    "buys": 39,
+    "sells": 68
+   },
+   "h24": {
+    "buys": 298,
+    "sells": 483
+   }
+  },
+  "volume": {
+   "h24": 64206.9,
+   "h6": 10595.58,
+   "h1": 1993.11
+  },
+  "priceChange": {
+   "h1": 0.34,
+   "h6": -1.57,
+   "h24": -6.11
+  },
+  "liquidity": {
+   "base": 1619286,
+   "quote": 1588.4444,
+   "usd": 218441.29
+  },
+  "fdv": 77984821,
+  "marketCap": 77984821,
+  "pairCreatedAt": 1746911036000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/4f8af59f26d45252fb4379d4b1a1e61d0b419fd34dab2ec9f3ba77585d1783cb?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/4af13fd39d5f1f010e5dc4b972a21349778e4f86a275bfcc74f1d26cfc98f1a6?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk?timestamp=1796946300000",
+   "websites": [
+    {
+     "url": "https://theuselesscoin.com/",
+     "label": "Website"
+    }
+   ],
+   "socials": [
+    {
+     "url": "https://x.com/theuselesscoin",
+     "type": "twitter"
+    }
+   ]
+  }
+ },
+ {
+  "chainId": "solana",
+  "dexId": "orca",
+  "url": "https://dexscreener.com/solana/hsqgweh3ib6w59rbh5n1jxmi8vxfbqkejxozl6pgfcgb",
+  "pairAddress": "HsQGWEh3ib6w59rBh5n1jXmi8VXFBqKEjxozL6PGfcgb",
+  "labels": [
+   "wp"
+  ],
+  "baseToken": {
+   "address": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+   "name": "USELESS COIN",
+   "symbol": "USELESS"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.001344",
+  "priceUsd": "0.07798",
+  "txns": {
+   "m5": {
+    "buys": 0,
+    "sells": 0
+   },
+   "h1": {
+    "buys": 12,
+    "sells": 0
+   },
+   "h6": {
+    "buys": 15,
+    "sells": 43
+   },
+   "h24": {
+    "buys": 164,
+    "sells": 248
+   }
+  },
+  "volume": {
+   "h24": 52266.35,
+   "h6": 6323.86,
+   "h1": 1556.39
+  },
+  "priceChange": {
+   "h1": 0.41,
+   "h6": -0.94,
+   "h24": -6.08
+  },
+  "liquidity": {
+   "base": 3966330,
+   "quote": 1200.001383,
+   "usd": 378919.8
+  },
+  "fdv": 77980324,
+  "marketCap": 77980324,
+  "pairCreatedAt": 1746984448000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/4f8af59f26d45252fb4379d4b1a1e61d0b419fd34dab2ec9f3ba77585d1783cb?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/4af13fd39d5f1f010e5dc4b972a21349778e4f86a275bfcc74f1d26cfc98f1a6?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk?timestamp=1796946300000",
+   "websites": [
+    {
+     "url": "https://theuselesscoin.com/",
+     "label": "Website"
+    }
+   ],
+   "socials": [
+    {
+     "url": "https://x.com/theuselesscoin",
+     "type": "twitter"
+    }
+   ]
+  }
+ },
+ {
+  "chainId": "solana",
+  "dexId": "orca",
+  "url": "https://dexscreener.com/solana/ccifunxnlbzv9ch94gq4qgdrmbbdg13xdfreomzqvhmc",
+  "pairAddress": "CCifuNxNLBZV9ch94GQ4QgdrmbBdG13xDfReomzqvhMC",
+  "labels": [
+   "wp"
+  ],
+  "baseToken": {
+   "address": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+   "name": "USELESS COIN",
+   "symbol": "USELESS"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.001344",
+  "priceUsd": "0.07801",
+  "txns": {
+   "m5": {
+    "buys": 4,
+    "sells": 1
+   },
+   "h1": {
+    "buys": 113,
+    "sells": 18
+   },
+   "h6": {
+    "buys": 468,
+    "sells": 347
+   },
+   "h24": {
+    "buys": 1781,
+    "sells": 1902
+   }
+  },
+  "volume": {
+   "h24": 235167.65,
+   "h6": 43614.51,
+   "h1": 6074.92,
+   "m5": 103.75
+  },
+  "priceChange": {
+   "m5": 0.02,
+   "h1": 1.08,
+   "h6": -1.81,
+   "h24": -5.93
+  },
+  "liquidity": {
+   "base": 458053,
+   "quote": 364.06749,
+   "usd": 56854.36
+  },
+  "fdv": 78014524,
+  "marketCap": 78014524,
+  "pairCreatedAt": 1751569143000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/4f8af59f26d45252fb4379d4b1a1e61d0b419fd34dab2ec9f3ba77585d1783cb?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/4af13fd39d5f1f010e5dc4b972a21349778e4f86a275bfcc74f1d26cfc98f1a6?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk?timestamp=1796946300000",
+   "websites": [
+    {
+     "url": "https://theuselesscoin.com/",
+     "label": "Website"
+    }
+   ],
+   "socials": [
+    {
+     "url": "https://x.com/theuselesscoin",
+     "type": "twitter"
+    }
+   ]
+  }
+ }
+]

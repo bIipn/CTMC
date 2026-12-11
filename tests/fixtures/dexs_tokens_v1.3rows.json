@@ -1,0 +1,229 @@
+[
+ {
+  "chainId": "solana",
+  "dexId": "raydium",
+  "url": "https://dexscreener.com/solana/dsuvc5qf5ljhhv5e2td184ixotsncnwj7i4jja4xsrmt",
+  "pairAddress": "DSUvc5qf5LJHHV5e2tD184ixotSnCnwj7i4jJa4Xsrmt",
+  "baseToken": {
+   "address": "ukHH6c7mMyiWCf1b9pnWe25TSpkDDt3H5pQZgZ74J82",
+   "name": "BOOK OF MEME",
+   "symbol": "BOME"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.000006856",
+  "priceUsd": "0.0003989",
+  "txns": {
+   "m5": {
+    "buys": 4,
+    "sells": 0
+   },
+   "h1": {
+    "buys": 12,
+    "sells": 1
+   },
+   "h6": {
+    "buys": 34,
+    "sells": 44
+   },
+   "h24": {
+    "buys": 427,
+    "sells": 356
+   }
+  },
+  "volume": {
+   "h24": 105373.32,
+   "h6": 13349.72,
+   "h1": 3850.07,
+   "m5": 1406.39
+  },
+  "priceChange": {
+   "m5": -0.42,
+   "h1": -0.15,
+   "h6": -1.18,
+   "h24": -3.5
+  },
+  "liquidity": {
+   "base": 10031874632,
+   "quote": 68615,
+   "usd": 7993828.76
+  },
+  "fdv": 27505781,
+  "marketCap": 27505781,
+  "pairCreatedAt": 1710401208000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/1fdb1c93b76e5aed7324c2c541558fd75fe7ffb3d0d0fb9ee8370cbac5890e4e?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/6659470029bbdf64c1ccd6739839673f079869028042e107e1d18cb9c563dfcf?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/ukHH6c7mMyiWCf1b9pnWe25TSpkDDt3H5pQZgZ74J82?timestamp=1796943600000",
+   "websites": [],
+   "socials": [
+    {
+     "url": "https://twitter.com/Darkfarms1",
+     "type": "twitter"
+    },
+    {
+     "url": "https://t.me/BOOK_OF_MEME",
+     "type": "telegram"
+    }
+   ]
+  }
+ },
+ {
+  "chainId": "solana",
+  "dexId": "orca",
+  "url": "https://dexscreener.com/solana/d6ndkrknqpmrzccng1gqxtf7mmohb7qr6gu5tkg59qz1",
+  "pairAddress": "D6NdKrKNQPmRZCCnG1GqXtF7MMoHB7qR6GU5TkG59Qz1",
+  "labels": [
+   "wp"
+  ],
+  "baseToken": {
+   "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+   "name": "dogwifhat",
+   "symbol": "$WIF"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.001987",
+  "priceUsd": "0.1155",
+  "txns": {
+   "m5": {
+    "buys": 17,
+    "sells": 4
+   },
+   "h1": {
+    "buys": 140,
+    "sells": 74
+   },
+   "h6": {
+    "buys": 653,
+    "sells": 661
+   },
+   "h24": {
+    "buys": 2736,
+    "sells": 4574
+   }
+  },
+  "volume": {
+   "h24": 51535.8,
+   "h6": 11083.98,
+   "h1": 3082.57,
+   "m5": 220.79
+  },
+  "priceChange": {
+   "m5": -0.15,
+   "h1": -1.34,
+   "h6": -2.23,
+   "h24": 0.78
+  },
+  "liquidity": {
+   "base": 557563,
+   "quote": 320.8924,
+   "usd": 83084.66
+  },
+  "fdv": 115412953,
+  "marketCap": 115412953,
+  "pairCreatedAt": 1716065147000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/1f234bc019b34703f77577917ab371d2c819ddffc609bd584eb02bfe119754c7?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm?timestamp=1796943600000",
+   "websites": [
+    {
+     "url": "https://dogwifcoin.org",
+     "label": "Website"
+    }
+   ],
+   "socials": [
+    {
+     "url": "https://twitter.com/dogwifcoin",
+     "type": "twitter"
+    },
+    {
+     "url": "https://t.me/dogwifcoin",
+     "type": "telegram"
+    }
+   ]
+  }
+ },
+ {
+  "chainId": "solana",
+  "dexId": "raydium",
+  "url": "https://dexscreener.com/solana/22wrmytj8x2trvqen3fxxi2r4rn6jdhwomtpssmn8rud",
+  "pairAddress": "22WrmyTj8x2TRVQen3fxxi2r4Rn6JDHWoMTpsSmn8RUd",
+  "baseToken": {
+   "address": "ED5nyyWEzpPPiWimP8vYm7sD7TD3LAt3Q3gRTWHzPJBY",
+   "name": "Moo Deng",
+   "symbol": "MOODENG"
+  },
+  "quoteToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "priceNative": "0.0004377",
+  "priceUsd": "0.02567",
+  "txns": {
+   "m5": {
+    "buys": 0,
+    "sells": 0
+   },
+   "h1": {
+    "buys": 5,
+    "sells": 0
+   },
+   "h6": {
+    "buys": 22,
+    "sells": 12
+   },
+   "h24": {
+    "buys": 136,
+    "sells": 202
+   }
+  },
+  "volume": {
+   "h24": 40303.07,
+   "h6": 565.41,
+   "h1": 367.62
+  },
+  "priceChange": {
+   "h1": 0.09,
+   "h6": -0.5,
+   "h24": -2.69
+  },
+  "liquidity": {
+   "base": 31461825,
+   "quote": 13738,
+   "usd": 1613312.81
+  },
+  "fdv": 25413110,
+  "marketCap": 25413110,
+  "pairCreatedAt": 1725994387000,
+  "info": {
+   "imageUrl": "https://cdn.dexscreener.com/cms/images/8e02e1e7dec93a4ef4b2404976232940a1d80595e774cf3c5f2d6f23026867a9?width=800&height=800&quality=95&format=auto",
+   "header": "https://cdn.dexscreener.com/cms/images/df1118a25bde647218f2735ed2bba8aa96d7d16287f7a26e1923732995c5dba3?width=1500&height=500&quality=95&format=auto",
+   "openGraph": "https://cdn.dexscreener.com/token-images/og/solana/ED5nyyWEzpPPiWimP8vYm7sD7TD3LAt3Q3gRTWHzPJBY?timestamp=1796943600000",
+   "websites": [
+    {
+     "url": "https://www.moodengsol.com/",
+     "label": "Website"
+    }
+   ],
+   "socials": [
+    {
+     "url": "https://x.com/MooDengSOL",
+     "type": "twitter"
+    },
+    {
+     "url": "https://t.me/+hCTQLf149JNlZjgx",
+     "type": "telegram"
+    }
+   ]
+  }
+ }
+]

@@ -4,17 +4,21 @@ Solana -> rugcheck.xyz report:
   authorities     mint + freeze authority revoked
   Token-2022      no permanent delegate / transfer hook / non-transferable / frozen-by-default,
                   no transfer fee ("tax token")
-  liquidity       share of LP locked or burned
+  liquidity       share of LP locked or burned, read on the deepest pool that holds real money
+                  (SOL or a stablecoin) — a 100% lock on a dust pool means nothing
   holders         single-wallet and top-10 concentration (pools, lockers, exchanges excluded
                   using rugcheck's own account labels), total holder count
-  dev             creator's share of supply, how many tokens the creator has launched
-  insiders        bundled / insider wallet networks
+  dev             creator's share of supply (unknown = reject), how many tokens the creator has launched
+  insiders        top holders flagged as bundled / insider wallets
   + bubble-map funder clustering of top holders (clusters.py)
 """
 from __future__ import annotations
 
+from typing import Callable
+
 import httpx
 
+from ctmc.constants import STABLES, WSOL
 from ctmc.models import Verdict
 from ctmc.safety.clusters import ClusterAnalyzer
 
@@ -29,7 +33,48 @@ _DANGEROUS_EXTENSIONS = {
     "transferhook": "transfer hook (custom code runs on every transfer — can block sells)",
     "nontransferable": "non-transferable token (you can't sell)",
     "defaultaccountstate": "accounts frozen by default",
+    "pausableconfig": "pausable token (an authority can pause every transfer — you can't sell)",
+    "scaleduiamountconfig": "scaled balance display (an authority can change the amount your wallet shows)",
 }
+_ALWAYS_BLOCKED = {"pausableconfig", "scaleduiamountconfig"}     # blocked even when the config list omits them
+
+# What counts as money on the other side of a pool. A junk token "worth" millions is not depth.
+_MONEY = STABLES | {WSOL}
+
+# One stable code per check of evaluate_solana, in the order the checks run (Verdict.codes).
+SAFETY_CODES = (
+    "safety.mint_authority", "safety.freeze_authority", "safety.rugged", "safety.token2022",
+    "safety.transfer_fee", "safety.mutable_metadata", "safety.score", "safety.danger",
+    "safety.lp_locked", "safety.no_market", "safety.holders", "safety.single_holder", "safety.top10",
+    "safety.dev_unknown", "safety.dev", "safety.creator_tokens", "safety.insiders",
+)
+REPORT_CACHE_SIZE = 20       # a report on a famous coin is about 2 MB: keep only the newest few
+
+
+def _num(value) -> float | None:
+    """A number, or None when the field is missing or not a number."""
+    try:
+        return None if value is None or isinstance(value, bool) else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm(name) -> str:
+    return str(name).replace("_", "").replace("-", "").lower()
+
+
+class ReportCache(dict):
+    """mint -> rugcheck report, newest REPORT_CACHE_SIZE only. Evicts on plain `cache[mint] = report`."""
+
+    def __init__(self, size: int = REPORT_CACHE_SIZE):
+        super().__init__()
+        self.size = size
+
+    def __setitem__(self, mint: str, report: dict) -> None:
+        self.pop(mint, None)                         # written again = newest again
+        super().__setitem__(mint, report)
+        while len(self) > self.size:
+            del self[next(iter(self))]               # dicts keep insertion order: the first key is the oldest
 
 
 def known_pool_owners(rep: dict) -> set[str]:
@@ -37,8 +82,11 @@ def known_pool_owners(rep: dict) -> set[str]:
     owners: set[str] = set()
     for m in rep.get("markets") or []:
         for k in ("pubkey", "liquidityA", "liquidityB", "liquidityAAccount", "liquidityBAccount"):
-            if m.get(k):
-                owners.add(m[k])
+            v = m.get(k)
+            if isinstance(v, dict):                  # live reports: the token account as a dict
+                v = v.get("owner")
+            if v and isinstance(v, str):
+                owners.add(v)
     for addr, info in (rep.get("knownAccounts") or {}).items():
         if str((info or {}).get("type", "")).upper() in _NOT_PEOPLE:
             owners.add(addr)
@@ -70,6 +118,64 @@ def _extension_names(rep: dict) -> set[str]:
     return names
 
 
+def pool_depth_usd(market: dict, mint: str) -> float | None:
+    """Real money in one pool: 2 x the USD value of the side that is NOT the coin.
+    None when the pool does not hold the coin, is not paired with SOL or a stablecoin,
+    or carries no USD figure."""
+    lp = market.get("lp") or {}
+    if lp.get("baseMint") == mint:
+        other, usd = lp.get("quoteMint"), _num(lp.get("quoteUSD"))
+    elif lp.get("quoteMint") == mint:
+        other, usd = lp.get("baseMint"), _num(lp.get("baseUSD"))
+    else:
+        return None
+    return 2 * usd if other in _MONEY and usd is not None else None
+
+
+def lp_lock(rep: dict, mint: str, exempt_types: list[str], min_pool_usd: float) -> tuple[float | None, dict]:
+    """Share of LP locked or burned on the DEEPEST real pool (a 100% lock on a dust pool means nothing).
+
+    Returns (percent or None, info). None = no pool to read the lock from.
+    info: markets (count), exempt (count of exempt-type markets), pool (pubkey read), depth_usd,
+    deepest_usd (deepest real pool seen, even when too shallow), depth_unknown (True when no market
+    carries USD depth at all — hand-written reports — and the best lock over the pools is used)."""
+    markets = rep.get("markets") or []
+    exempt = {_norm(t) for t in exempt_types or []}
+    pools = [m for m in markets if _norm(m.get("marketType", "")) not in exempt]
+    info = {"markets": len(markets), "exempt": len(markets) - len(pools), "pool": "",
+            "depth_usd": None, "deepest_usd": None, "depth_unknown": False}
+
+    def locked(m: dict) -> float:
+        return _num((m.get("lp") or {}).get("lpLockedPct")) or 0.0
+
+    if markets and not any(k in (m.get("lp") or {}) for m in markets for k in ("quoteUSD", "baseUSD")):
+        info["depth_unknown"] = True
+        return (max(map(locked, pools)) if pools else None), info
+    depths = [(d, m) for m in pools if (d := pool_depth_usd(m, mint)) is not None]
+    if depths:
+        depth, deepest = max(depths, key=lambda dm: dm[0])
+        info["deepest_usd"] = depth
+        if depth >= min_pool_usd:
+            info.update(pool=deepest.get("pubkey", ""), depth_usd=depth)
+            return locked(deepest), info
+    return None, info
+
+
+def dev_pct(rep: dict) -> float | None:
+    """The creator's share of supply in percent. 0.0 without a creator; None when it cannot be told."""
+    if not rep.get("creator"):
+        return 0.0
+    balance, supply = _num(rep.get("creatorBalance")), _num((rep.get("token") or {}).get("supply"))
+    if balance is None or not supply:
+        return None
+    return balance / supply * 100
+
+
+def insider_pct(rep: dict) -> float:
+    """Share of supply held by top holders that rugcheck flags as insiders, in percent."""
+    return sum(_num(h.get("pct")) or 0.0 for h in rep.get("topHolders") or [] if h.get("insider"))
+
+
 class SafetyChecker:
     def __init__(self, rules: dict, cluster_rules: dict | None = None,
                  http: httpx.AsyncClient | None = None, clusters: ClusterAnalyzer | None = None):
@@ -77,10 +183,17 @@ class SafetyChecker:
         self.cr = cluster_rules or {"enabled": False}
         self.http = http or httpx.AsyncClient(timeout=10)
         self.clusters = clusters or (ClusterAnalyzer(self.cr) if self.cr.get("enabled") else None)
-        self.last_report: dict[str, dict] = {}   # mint -> rugcheck report (reused by the rug watch)
+        self.last_report: dict[str, dict] = ReportCache()   # mint -> rugcheck report (reused by the rug watch)
+        # pacing hooks, set by the runner: on_call(host, n) before every request, on_limit(host) on HTTP 429
+        self.on_call: Callable[[str, int], None] | None = None
+        self.on_limit: Callable[[str], None] | None = None
 
     async def report(self, mint: str) -> dict:
+        if self.on_call:
+            self.on_call("rugcheck", 1)
         r = await self.http.get(RUGCHECK.format(mint=mint))
+        if r.status_code == 429 and self.on_limit:
+            self.on_limit("rugcheck")
         r.raise_for_status()
         return r.json()
 
@@ -95,7 +208,8 @@ class SafetyChecker:
         if not v:
             return v
         cv = await self.clusters_check(rep)
-        return Verdict(cv.ok, (v.reasons if cv.ok else []) + cv.reasons, v.score)
+        return Verdict(cv.ok, (v.reasons if cv.ok else []) + cv.reasons, v.score,
+                       codes=v.codes + cv.codes, facts=v.facts)
 
     async def clusters_check(self, rep: dict) -> Verdict:
         if not self.clusters:
@@ -103,80 +217,104 @@ class SafetyChecker:
         return await self.clusters.analyze(rep.get("topHolders") or [], rep.get("creator"), known_pool_owners(rep))
 
     def evaluate_solana(self, rep: dict, overrides: dict | None = None) -> Verdict:
-        r, why, notes = {**self.r, **(overrides or {})}, [], []
+        """Every static check on one rugcheck report. Each failing check adds its reason(s) and ONE
+        stable code (SAFETY_CODES, evaluation order); the measured values go into Verdict.facts."""
+        r, why, notes, codes = {**self.r, **(overrides or {})}, [], [], []
         token = rep.get("token") or {}
+
+        def fail(code: str, text: str) -> None:
+            why.append(text)
+            if code not in codes:
+                codes.append(code)
 
         # ── authorities ──
         if r.get("require_mint_authority_revoked") and (rep.get("mintAuthority") or token.get("mintAuthority")):
-            why.append("mint authority NOT revoked (dev can print supply)")
+            fail("safety.mint_authority", "mint authority NOT revoked (dev can print supply)")
         if r.get("require_freeze_authority_revoked") and (rep.get("freezeAuthority") or token.get("freezeAuthority")):
-            why.append("freeze authority NOT revoked (dev can freeze your tokens)")
+            fail("safety.freeze_authority", "freeze authority NOT revoked (dev can freeze your tokens)")
         if rep.get("rugged"):
-            why.append("flagged as rugged")
+            fail("safety.rugged", "flagged as rugged")
 
         # ── Token-2022 traps ──
-        blocked = {e.replace("_", "").lower() for e in r.get("block_token2022_extensions", list(_DANGEROUS_EXTENSIONS))}
-        for name in _extension_names(rep) & blocked:
-            why.append(_DANGEROUS_EXTENSIONS.get(name, f"Token-2022 extension: {name}"))
+        blocked = {_norm(e) for e in r.get("block_token2022_extensions", list(_DANGEROUS_EXTENSIONS))} | _ALWAYS_BLOCKED
+        for name in sorted(_extension_names(rep) & blocked):
+            fail("safety.token2022", _DANGEROUS_EXTENSIONS.get(name, f"Token-2022 extension: {name}"))
         fee = float((rep.get("transferFee") or {}).get("pct") or 0)
         if fee > r.get("max_transfer_fee_pct", 0):
-            why.append(f"{fee:g}% transfer fee on every buy/sell (tax token)")
+            fail("safety.transfer_fee", f"{fee:g}% transfer fee on every buy/sell (tax token)")
 
         # ── metadata ──
         meta = rep.get("tokenMeta") or {}
         if meta.get("mutable"):
-            (why if r.get("reject_mutable_metadata") else notes).append("metadata is mutable (name/image can change)")
+            if r.get("reject_mutable_metadata"):
+                fail("safety.mutable_metadata", "metadata is mutable (name/image can change)")
+            else:
+                notes.append("metadata is mutable (name/image can change)")
 
         # ── rugcheck's own risk list ──
-        score = rep.get("score_normalised", rep.get("score"))
+        # the raw score is the one on the scale of max_rugcheck_score; score_normalised runs 0-100
+        score = rep.get("score")
+        if score is None:
+            score = rep.get("score_normalised")
         if score is not None and score > r.get("max_rugcheck_score", 1000):
-            why.append(f"rugcheck risk score {score} > {r['max_rugcheck_score']}")
+            fail("safety.score", f"rugcheck risk score {score} > {r['max_rugcheck_score']}")
         for risk in rep.get("risks") or []:
             if (risk.get("level") or "").lower() == "danger":
-                why.append(f"danger: {risk.get('name')}")
+                fail("safety.danger", f"danger: {risk.get('name')}")
 
-        # ── liquidity lock ──
-        markets = rep.get("markets") or []
-        exempt = {str(t).replace("_", "").replace("-", "").lower() for t in r.get("lp_exempt_market_types", [])}
-        pools = [m for m in markets
-                 if str(m.get("marketType", "")).replace("_", "").replace("-", "").lower() not in exempt]
-        if pools:
-            lp_pct = max(float((m.get("lp") or {}).get("lpLockedPct") or 0) for m in pools)
+        # ── liquidity lock (read on the deepest real pool) ──
+        min_pool = r.get("lp_min_pool_usd", 5000)
+        lp_pct, lp = lp_lock(rep, rep.get("mint") or "", r.get("lp_exempt_market_types", []), min_pool)
+        if lp_pct is not None:
             if lp_pct < r.get("min_lp_locked_or_burned_pct", 90):
-                why.append(f"only {lp_pct:.0f}% of LP locked/burned")
-        elif markets:
+                fail("safety.lp_locked", f"only {lp_pct:.0f}% of LP locked/burned")
+        elif lp["exempt"]:
             notes.append("still on a bonding curve (no LP that can be pulled)")
+        elif lp["markets"]:
+            fail("safety.no_market", f"no pool with at least ${min_pool:,.0f} of real liquidity "
+                                     f"(deepest ${lp['deepest_usd'] or 0:,.0f})")
         else:
-            why.append("no market / LP data")
+            fail("safety.no_market", "no market / LP data")
 
         # ── holders ──
         total_holders = int(rep.get("totalHolders") or 0)
         if total_holders and total_holders < r.get("min_holders", 0):
-            why.append(f"only {total_holders} holders")
+            fail("safety.holders", f"only {total_holders} holders")
         people = people_holders(rep)
         pcts = [float(h.get("pct") or 0) for h in people]
+        top10 = sum(sorted(pcts, reverse=True)[:10]) if pcts else None
         if pcts:
             if max(pcts) > r.get("max_single_holder_pct", 8):
-                why.append(f"single wallet holds {max(pcts):.1f}%")
-            top10 = sum(sorted(pcts, reverse=True)[:10])
+                fail("safety.single_holder", f"single wallet holds {max(pcts):.1f}%")
             if top10 > r.get("max_top10_holders_pct", 30):
-                why.append(f"top-10 wallets hold {top10:.1f}%")
+                fail("safety.top10", f"top-10 wallets hold {top10:.1f}%")
 
         # ── dev ──
         creator = rep.get("creator")
-        dev_pct = float(rep.get("creatorBalancePct") or 0) or sum(
-            float(h.get("pct") or 0) for h in rep.get("topHolders") or [] if creator and h.get("owner") == creator)
-        if dev_pct > r.get("max_dev_holding_pct", 5):
-            why.append(f"dev wallet still holds {dev_pct:.1f}%")
+        dev = dev_pct(rep)                           # None = creator known, share not: fail closed
+        listed = sum(float(h.get("pct") or 0) for h in rep.get("topHolders") or [] if creator and h.get("owner") == creator)
+        if dev is None:
+            fail("safety.dev_unknown", "dev wallet balance missing from the safety report — fail closed")
+        dev_share = max(dev or 0.0, listed)          # the creator's rows in the holder list count too
+        if dev_share > r.get("max_dev_holding_pct", 5):
+            fail("safety.dev", f"dev wallet still holds {dev_share:.1f}%")
         launched = rep.get("creatorTokens") or []
         if isinstance(launched, list) and len(launched) > r.get("max_creator_tokens", 10):
-            why.append(f"creator has launched {len(launched)} tokens (serial launcher)")
+            fail("safety.creator_tokens", f"creator has launched {len(launched)} tokens (serial launcher)")
 
         # ── insiders / bundles ──
-        insider_pct = sum(float(h.get("pct") or 0) for h in people if h.get("insider"))
-        for net in rep.get("insiderNetworks") or []:
-            insider_pct = max(insider_pct, float(net.get("tokenAmountPct") or net.get("pct") or 0))
-        if insider_pct > r.get("max_insider_cluster_pct", 15):
-            why.append(f"bundled/insider wallets control {insider_pct:.1f}%")
+        insiders = insider_pct(rep)
+        if insiders > r.get("max_insider_cluster_pct", 15):
+            fail("safety.insiders", f"bundled/insider wallets control {insiders:.1f}%")
+        # insiderNetworks counts flow, not balance (it can exceed the whole supply): a fact, never a gate
+        supply = _num(token.get("supply"))
+        networks = [_num(n.get("currentHolding")) or 0.0 for n in rep.get("insiderNetworks") or [] if isinstance(n, dict)]
 
-        return Verdict(not why, why or notes, score)
+        facts = {"lp_locked_pct": lp_pct, "lp_depth_usd": lp["depth_usd"], "top10_pct": top10,
+                 "single_pct": max(pcts) if pcts else None,
+                 "dev_pct": dev_share if dev is not None or listed else None,
+                 "insider_pct": insiders, "holders": total_holders or None, "score": score,
+                 "insider_net_ratio": sum(networks) / supply if supply else None}
+        if lp["depth_unknown"]:
+            facts["lp_depth_unknown"] = True
+        return Verdict(not why, why or notes, score, codes=codes, facts=facts)

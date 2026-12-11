@@ -55,6 +55,11 @@ class Verdict:
     ok: bool
     reasons: list[str] = field(default_factory=list)
     score: float | None = None
+    codes: list[str] = field(default_factory=list)   # one stable code per failing check ("safety.score", ...)
+    facts: dict = field(default_factory=dict)        # the values the checks measured (lp_locked_pct, top10_pct, ...)
+    trip: float | None = None                        # quoted buy-then-sell cost as a fraction; None = no quote
+    trip_usd: float = 0.0                            # order size that quote was taken at
+    gates: object | None = None                      # every gate that failed (candidate journal)
 
     def __bool__(self) -> bool:
         return self.ok
@@ -78,6 +83,8 @@ class Position:
     entry_latency_s: float | None = None   # tweet -> fill
     fees_usd: float = 0.0         # network fees paid so far (pool fees + slippage are already in the fills)
     low_volume_streak: int = 0
+    lane: str = ""                # where the signal came from: "celebrity", "caller", "trend", ...
+    quoted_trip_pct: float | None = None   # round-trip cost quoted before the buy (None = no quote)
 
     def __post_init__(self) -> None:
         self.peak_price = self.peak_price or self.entry_price

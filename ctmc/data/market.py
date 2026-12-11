@@ -2,6 +2,7 @@
 
 DexScreener   all pools for a token on every DEX (Raydium, Orca, Meteora, Pump AMM, ...)
               -> liquidity, volume and buy/sell counts are SUMMED across pools.
+              `marks` reads many coins in one call (price only: one pool per coin).
 Jupiter       aggregated price across all routes (1s refresh).
 Birdeye       optional (BIRDEYE_API_KEY): holders, unique wallets, websocket prices.
 """
@@ -10,13 +11,15 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from typing import Callable
 
 import httpx
 
+from ctmc.constants import USDC
 from ctmc.models import PairSnapshot
 
 DEX = "https://api.dexscreener.com"
-USDC = "EPjFWJ5DtsqmT6PrCNTP9e3ArWn8GFbQiZgYMg9oWtpc"
+MARKS_BATCH = 30             # DexScreener tokens/v1 takes up to 30 addresses per call
 JUP_PRICE = os.getenv("JUPITER_API_URL", "https://api.jup.ag") + "/price/v3"   # needs JUPITER_API_KEY (free tier: 60/min)
 BIRDEYE = "https://public-api.birdeye.so"
 
@@ -66,9 +69,21 @@ class Market:
         self.chain = chain
         self.http = http or httpx.AsyncClient(timeout=8, http2=False)
         self.birdeye_key = os.getenv("BIRDEYE_API_KEY", "")
+        # pacing hooks, set by the runner: on_call(host, n) before every request, on_limit(host) on HTTP 429
+        self.on_call: Callable[[str, int], None] | None = None
+        self.on_limit: Callable[[str], None] | None = None
+
+    async def _get(self, host: str, url: str, **kw) -> httpx.Response:
+        """One counted GET to "dexscreener" or "jupiter". The caller still checks the status."""
+        if self.on_call:
+            self.on_call(host, 1)
+        r = await self.http.get(url, **kw)
+        if r.status_code == 429 and self.on_limit:
+            self.on_limit(host)
+        return r
 
     async def snapshot(self, mint: str) -> PairSnapshot | None:
-        r = await self.http.get(f"{DEX}/token-pairs/v1/{self.chain}/{mint}")
+        r = await self._get("dexscreener", f"{DEX}/token-pairs/v1/{self.chain}/{mint}")
         r.raise_for_status()
         data = r.json()
         snap = aggregate_pairs(data if isinstance(data, list) else data.get("pairs") or [], self.chain)
@@ -82,7 +97,7 @@ class Market:
 
     async def search_ticker(self, ticker: str, min_liquidity: float) -> PairSnapshot | None:
         """$TICKER -> the single dominant coin with that symbol, or None if ambiguous/small."""
-        r = await self.http.get(f"{DEX}/latest/dex/search", params={"q": ticker})
+        r = await self._get("dexscreener", f"{DEX}/latest/dex/search", params={"q": ticker})
         r.raise_for_status()
         by_token: dict[str, list[dict]] = {}
         for p in r.json().get("pairs") or []:
@@ -103,11 +118,11 @@ class Market:
         key = os.getenv("JUPITER_API_KEY", "")
         hdr = {"x-api-key": key} if key else {}
         base = os.getenv("JUPITER_API_URL", "https://api.jup.ag")
-        q1 = await self.http.get(f"{base}/swap/v1/quote", headers=hdr, params={
+        q1 = await self._get("jupiter", f"{base}/swap/v1/quote", headers=hdr, params={
             "inputMint": USDC, "outputMint": mint, "amount": int(usd * 1e6), "slippageBps": 300})
         q1.raise_for_status()
         out = int(q1.json()["outAmount"])
-        q2 = await self.http.get(f"{base}/swap/v1/quote", headers=hdr, params={
+        q2 = await self._get("jupiter", f"{base}/swap/v1/quote", headers=hdr, params={
             "inputMint": mint, "outputMint": USDC, "amount": out, "slippageBps": 300})
         q2.raise_for_status()
         back = int(q2.json()["outAmount"]) / 1e6
@@ -115,7 +130,7 @@ class Market:
 
     async def search_name(self, keyword: str) -> list[PairSnapshot]:
         """Every coin on our chain whose search hit fits `keyword` (one snapshot per token)."""
-        r = await self.http.get(f"{DEX}/latest/dex/search", params={"q": keyword})
+        r = await self._get("dexscreener", f"{DEX}/latest/dex/search", params={"q": keyword})
         r.raise_for_status()
         by_token: dict[str, list[dict]] = {}
         for p in r.json().get("pairs") or []:
@@ -128,9 +143,27 @@ class Market:
         if not mints:
             return {}
         key = os.getenv("JUPITER_API_KEY", "")
-        r = await self.http.get(JUP_PRICE, params={"ids": ",".join(mints[:50])}, headers={"x-api-key": key} if key else {})
+        r = await self._get("jupiter", JUP_PRICE, params={"ids": ",".join(mints[:50])},
+                            headers={"x-api-key": key} if key else {})
         r.raise_for_status()
         return {m: float(v["usdPrice"]) for m, v in (r.json() or {}).items() if v and v.get("usdPrice")}
+
+    async def marks(self, mints: list[str]) -> dict[str, tuple[float, str, float]]:
+        """Price marks for many coins: mint -> (price USD, pair address, that pool's liquidity USD).
+        One DexScreener call per 30 mints. The endpoint picks the pool and it is NOT always the
+        main one, so the pair address comes back with the price; coins without a price are left out."""
+        want = list(dict.fromkeys(mints))
+        out: dict[str, tuple[float, str, float]] = {}
+        for i in range(0, len(want), MARKS_BATCH):
+            batch = want[i:i + MARKS_BATCH]
+            r = await self._get("dexscreener", f"{DEX}/tokens/v1/{self.chain}/{','.join(batch)}")
+            r.raise_for_status()
+            data = r.json()
+            for p in data if isinstance(data, list) else []:
+                mint, price, liq = (p.get("baseToken") or {}).get("address"), _f(p, "priceUsd"), _f(p.get("liquidity"), "usd")
+                if mint in batch and price > 0 and (mint not in out or liq > out[mint][2]):
+                    out[mint] = (price, p.get("pairAddress", ""), liq)
+        return out
 
     async def _enrich_birdeye(self, s: PairSnapshot) -> None:
         try:

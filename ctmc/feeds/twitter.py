@@ -25,6 +25,8 @@ from typing import AsyncIterator, Awaitable, Callable
 
 import httpx
 
+from ctmc.constants import USDC, WSOL
+
 # Solana mints are base58, 32-44 chars. Excludes 0, O, I, l.
 _B58 = r"[1-9A-HJ-NP-Za-km-z]{32,44}"
 _MINT_RE = re.compile(rf"(?<![1-9A-HJ-NP-Za-km-z])({_B58})(?![1-9A-HJ-NP-Za-km-z])")
@@ -35,7 +37,7 @@ _URL_MINT_RE = re.compile(
 _CASHTAG_RE = re.compile(r"\$([A-Za-z][A-Za-z0-9]{1,14})\b")
 
 # Never treat these as a trade target.
-_NOT_TARGETS = {"So11111111111111111111111111111111111111112", "EPjFWJ5DtsqmT6PrCNTP9e3ArWn8GFbQiZgYMg9oWtpc"}
+_NOT_TARGETS = {WSOL, USDC}
 _IGNORE_TICKERS = {"SOL", "BTC", "ETH", "USD", "USDC", "USDT"}
 
 

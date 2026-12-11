@@ -26,7 +26,8 @@ from dataclasses import dataclass
 
 import httpx
 
-USDC = "EPjFWJ5DtsqmT6PrCNTP9e3ArWn8GFbQiZgYMg9oWtpc"
+from ctmc.constants import USDC
+
 JUP_BASE = os.getenv("JUPITER_API_URL", "https://api.jup.ag")
 JITO_URL = "https://mainnet.block-engine.jito.wtf/api/v1/transactions"
 SLIPPAGE_ERRORS = {6001, 0x1771}

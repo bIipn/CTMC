@@ -17,10 +17,10 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from ctmc.constants import STABLES, WSOL
 from ctmc.kol.registry import KolStats, stamp
 
-WSOL = "So11111111111111111111111111111111111111112"
-QUOTES = {WSOL, "EPjFWJ5DtsqmT6PrCNTP9e3ArWn8GFbQiZgYMg9oWtpc", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"}
+QUOTES = {WSOL, *STABLES}
 HELIUS = "https://api.helius.xyz/v0/addresses/{addr}/transactions"
 
 
@@ -135,7 +135,7 @@ async def fetch_swaps(wallet: str, max_pages: int = 10, http: httpx.AsyncClient 
         for _ in range(max_pages):
             params = {"api-key": key, "type": "SWAP", "limit": 100}
             if before:
-                params["before"] = before
+                params["before-signature"] = before      # Helius paging cursor (plain "before" is not a parameter)
             r = await http.get(HELIUS.format(addr=wallet), params=params)
             r.raise_for_status()
             page = r.json()

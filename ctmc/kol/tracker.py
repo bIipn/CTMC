@@ -18,10 +18,9 @@ from typing import Awaitable, Callable
 
 import httpx
 
+from ctmc.constants import STABLES, WSOL
 from ctmc.kol.registry import Kol, Registry
 
-WSOL = "So11111111111111111111111111111111111111112"
-STABLES = {"EPjFWJ5DtsqmT6PrCNTP9e3ArWn8GFbQiZgYMg9oWtpc", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"}
 HELIUS_WS = "wss://atlas-mainnet.helius-rpc.com/?api-key={key}"     # enhanced websocket (Business plans)
 
 
