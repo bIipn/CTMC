@@ -80,12 +80,23 @@ class CelebrityFilter:
         self.tiers = {c["handle"].lower(): c.get("tier", "celebrity") for c in celebrities}
         self.coin_posters = {c["handle"].lower() for c in celebrities
                              if c.get("posts_coins", c.get("tier", "celebrity") != "celebrity")}
+        self.kinds = {c["handle"].lower(): str(c["kind"]).strip().lower() for c in celebrities if c.get("kind")}
         self.max_age = rules.get("max_tweet_age_seconds", 20)
         self.ignore_replies = rules.get("ignore_replies", True)
 
     def tier_of(self, handle: str) -> str:
         """celebrity (strong trigger) | caller (needs on-chain backing) | watchdog (scam warnings)"""
         return self.tiers.get(handle.lower(), "celebrity")
+
+    def kind_of(self, handle: str) -> str:
+        """person | trader | platform - what kind of account this is, for the hack guard's burst limit.
+
+        An explicit `kind` in the list wins; otherwise a caller is a trader and everyone else a person.
+        """
+        kind = self.kinds.get(handle.lower())
+        if kind in ("person", "trader", "platform"):
+            return kind
+        return "trader" if self.tier_of(handle) == "caller" else "person"
 
     def posts_coins(self, handle: str) -> bool:
         return handle.lower() in self.coin_posters

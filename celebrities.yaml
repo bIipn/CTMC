@@ -68,7 +68,7 @@
 - { handle: frankdegods,     id: "", tier: caller }
 - { handle: Cupseyy,         id: "", tier: caller }
 - { handle: a1lon9,          id: "", tier: caller }
-- { handle: pumpdotfun,      id: "", tier: caller }
+- { handle: pumpdotfun,      id: "", tier: caller, kind: platform }
 - { handle: CryptoKaleo,     id: "", tier: caller }
 - { handle: inversebrah,     id: "", tier: caller }
 - { handle: CryptoGodJohn,   id: "", tier: caller }

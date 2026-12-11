@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import statistics
@@ -17,14 +18,37 @@ import time
 import httpx
 
 
-def tweet_gone(status: int, body: dict | None) -> bool:
-    """Did X say the post no longer exists? (Rate limits / errors are NOT deletions.)"""
+def tweet_gone(status: int, body: dict | str | None) -> bool:
+    """Did X say the post can no longer be seen? Deleted, or its account went protected (locked)
+    or was suspended, or the post is withheld. Rate limits, sign-in problems (401, 403) and server
+    errors are NOT that, and neither is an answer that cannot be read."""
     if status == 404:
         return True
-    if status != 200 or not isinstance(body, dict) or body.get("data"):
+    if status != 200:
         return False
-    return any("not found" in str(e.get("title", "")).lower() or str(e.get("type", "")).endswith("resource-not-found")
-               for e in body.get("errors") or [])
+    if isinstance(body, str):                             # the raw answer text
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return False
+    if not isinstance(body, dict):
+        return False
+    data = body.get("data")
+    if data:                                              # the post came back: gone only when marked withheld
+        return isinstance(data, dict) and bool(data.get("withheld"))
+    errors = body.get("errors")
+    return any(_says_gone(e) for e in (errors if isinstance(errors, list) else []))
+
+
+def _says_gone(error) -> bool:
+    """One entry of X's `errors` list: not found, not authorised to see it (protected), suspended, withheld."""
+    if not isinstance(error, dict):
+        return False
+    title, kind = str(error.get("title", "")).lower(), str(error.get("type", ""))
+    words = f"{title} {error.get('detail', '')}".lower()
+    return ("not found" in title or kind.endswith(("resource-not-found", "not-authorized-for-resource"))
+            or any(w in words for w in ("authorization error", "not authorized to see", "suspended", "protected",
+                                        "withheld")))
 
 
 def engagement_score(m: dict) -> float:
