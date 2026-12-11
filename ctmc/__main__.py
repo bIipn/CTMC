@@ -18,6 +18,10 @@
   python -m ctmc pause | resume               kill switch (same as Telegram /pause, /resume)
   python -m ctmc vault [status | release USD | cancel | moved USD] [--live]
                                               locked profit: what it holds and the only ways to change it
+  python -m ctmc journal [--days N] [--lane L] [--live]
+                                              every coin the lanes saw: base rates per lane and per gate
+  python -m ctmc journal missed [--min-mult 3] [--days N] [--mint M] [--live]
+                                              what was skipped and ran, and what the same gate kept out
 """
 from __future__ import annotations
 
@@ -232,6 +236,13 @@ def main(argv: list[str] | None = None) -> None:
     v = sub.add_parser("vault", help="locked profit: status | release USD | cancel | moved USD")
     v.add_argument("action", nargs="?", default="status", choices=("status", "release", "cancel", "moved"))
     v.add_argument("usd", nargs="?", type=float); v.add_argument("--live", action="store_true")
+    j = sub.add_parser("journal", help="what every lane saw: base rates per lane and per gate | missed")
+    j.add_argument("view", nargs="?", choices=("missed",), help="missed = skipped coins that ran afterwards")
+    j.add_argument("--days", type=int, help="look back this many days (default 30)")
+    j.add_argument("--lane", help="one lane only")
+    j.add_argument("--min-mult", type=float, default=3.0, help="missed: how far a coin must have run (default 3)")
+    j.add_argument("--mint", help="one coin: every look at it, however old")
+    j.add_argument("--live", action="store_true", help="the real-money journal instead of the paper one")
     k = sub.add_parser("kols", help="manage the smart-money registry")
     ksub = k.add_subparsers(dest="kcmd")
     ki = ksub.add_parser("import"); ki.add_argument("--limit", type=int, default=500)
@@ -267,6 +278,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "vault":
         from ctmc.bankroll import cmd_vault
         cmd_vault(cfg, a, con)
+    elif a.cmd == "journal":
+        from ctmc.jstats import cmd_journal
+        cmd_journal(cfg, a, con)
     else:
         if a.live and not a.ack:
             sys.exit("Live trading spends real money. Re-run with --i-understand-the-risk.")
