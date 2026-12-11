@@ -175,8 +175,9 @@ class Trader:
         """After a sell: lock part of a new profit high in the vault. Needs a price for every open
         position; without one it waits for the next sell. Never raises."""
         vault = self.bank.vault
-        if not vault.enabled:
-            vault.sweep(self.closed_pnl, 0.0)             # switched off: it only follows the profit high
+        if not vault.enabled:                             # switched off: it only follows the profit high
+            priced = all(m in self.last_px for m in self.positions)
+            vault.sweep(self.pnl() if priced else self.closed_pnl, 0.0)
             return
         if any(m not in self.last_px for m in self.positions):
             return
@@ -307,7 +308,8 @@ class Trader:
         self._sync_moved()                                # the moved-out baseline, and a `vault moved` that slipped in
         self._roll_day()
         dd = (self.equity() / self.day_start_equity - 1) * 100 if self.day_start_equity else 0
-        if not self.halted and dd <= -self._loss_limit_pct():
+        lim = self._loss_limit_pct()                      # 0: the setting is unusable - no new buys
+        if not self.halted and (lim <= 0 or dd <= -lim):
             self.halted = True
             self._save_day_start()                        # kept across a restart the same day
             self.log("HALT", "-", f"daily loss limit hit ({dd:.1f}%) — no new buys today")
@@ -857,10 +859,12 @@ class Trader:
                                "`vault moved` was recorded while the bot runs — restart it before it buys again")
                     return
                 if self.halted:                           # the daily loss limit was hit during the checks
-                    self.log("SKIP", sym, "the daily loss limit was hit during the checks — not buying")
+                    self._skip(cand, sym, "size.daily_limit",
+                               "the daily loss limit was hit during the checks — not buying")
                     return
-                if self.protect and self.protect.halted():   # paused during the checks
-                    self.log("SKIP", sym, "paused during the checks — not buying")
+                gate = self.protect.check_entry(mint, signal) if self.protect else None
+                if gate is not None and not gate.ok:      # paused (or capped) during the checks
+                    self._skip(cand, sym, protect_code(gate.reason), gate.reason)
                     return
                 cash, banked = self.broker.cash, self.banked()
                 te = cand.te = self.bank.te(cash, banked)

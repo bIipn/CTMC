@@ -267,11 +267,12 @@ never holds up an order.
   already held, on every lane except `trend` (which records it); a coin being bought, on every lane except
   `cluster` and `trend` (which record it); the coins the `trend` lane leaves out (see above); lanes set to `off`;
   new coins past the 1,500-a-day cap (only counted); and everything when the journal is switched off
-  (`journal.enabled: false`) or its file cannot be opened. Two exceptions: a post saying an account was hacked
+  (`journal.enabled: false`) or its file cannot be opened. Three exceptions: a post saying an account was hacked
   records a `hack.report` row for each of the first two addresses it names, whatever the coin and even while
   buys are stopped;
-  and a coin queued for a shadow check before buys stopped is still recorded as `budget.stale` when its wait
-  runs out.
+  a coin queued for a shadow check before buys stopped is still recorded as `budget.stale` when its wait runs
+  out; and a coin whose checks were already under way when buys stopped is recorded with the stop as its
+  reason.
 
 ```bash
 python -m ctmc journal [--days 30] [--lane trend] [--live]   # base rates per lane and per gate

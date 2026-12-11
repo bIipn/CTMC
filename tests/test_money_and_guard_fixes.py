@@ -674,7 +674,7 @@ def test_resume_says_what_still_stops_buys(tmp_path):
     from ctmc.protections import Protections
     store = Store(tmp_path / "live.sqlite")
     t = live_bot(store, 1000.0)
-    t.protect = Protections(CFG["protections"], store)
+    t.protect = Protections(dict(CFG["protections"], halt_file=str(tmp_path / "HALT")), store)
     tc = TelegramControl(t, t.protect, lambda: "summary")
     assert "Buys allowed again" in asyncio.run(tc.handle("/resume"))
     t.halted = True
@@ -726,6 +726,7 @@ def test_a_daily_halt_during_the_checks_stops_that_buy(monkeypatch):
     asyncio.run(t.try_buy(S.MINT, "test", signal="@elonmusk"))
     assert S.MINT not in t.positions
     assert any("hit during the checks" in e.detail for e in t.events if e.kind == "SKIP")
+    assert t.cjournal is None or t.cjournal.rows[-1].reason.startswith("the daily loss limit")
 
 
 @pytest.mark.parametrize("row", [{"equity": 2000.0, "halted": True}, {"day": None, "equity": 2000.0, "halted": True},
@@ -785,7 +786,7 @@ def test_with_the_vault_off_a_sale_follows_the_high_even_with_a_coin_unpriced(tm
 def test_a_pause_during_the_checks_stops_that_buy(monkeypatch, tmp_path):
     from ctmc.protections import Protections
     t, _, _ = S.make()
-    t.protect = Protections(CFG["protections"], Store(tmp_path / "p.sqlite"))
+    t.protect = Protections(dict(CFG["protections"], halt_file=str(tmp_path / "HALT")), Store(tmp_path / "p.sqlite"))
     real_vet = t.vet
 
     async def vet(*a, **kw):
@@ -796,4 +797,57 @@ def test_a_pause_during_the_checks_stops_that_buy(monkeypatch, tmp_path):
     monkeypatch.setattr(t, "vet", vet)
     asyncio.run(t.try_buy(S.MINT, "test", signal="@elonmusk"))
     assert S.MINT not in t.positions
-    assert any("paused during the checks" in e.detail for e in t.events if e.kind == "SKIP")
+    assert any("kill switch" in e.detail for e in t.events if e.kind == "SKIP")
+
+
+def test_an_unusable_loss_limit_stops_buys_even_on_an_up_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "utc_day", lambda: "2030-01-01")
+    path = tmp_path / "live.sqlite"
+    store = Store(path)
+    store.put("day_start", {"day": "2030-01-01", "equity": 1000.0})
+    t = live_bot(store, 1100.0)                                 # up 10% today
+    t.cfg = {**t.cfg, "bankroll": {**t.cfg["bankroll"], "daily_loss_limit_pct": "15%"}}
+    t.halted = False
+    t._check_daily_limit()
+    assert t.halted
+
+
+def test_cli_resume_names_an_unusable_loss_limit(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLUMNS", "160")
+    text = (ROOT / "config.yaml").read_text(encoding="utf-8").replace("daily_loss_limit_pct: 15",
+                                                                     'daily_loss_limit_pct: "15%"')
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / "celebrities.yaml").write_text((ROOT / "celebrities.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "data").mkdir()
+    main(["--config", str(tmp_path / "config.yaml"), "resume"])
+    assert "not usable" in capsys.readouterr().out
+
+
+def test_with_the_vault_off_a_partial_sale_follows_the_open_profit(tmp_path):
+    store = Store(tmp_path / "live.sqlite")
+    off = Vault(store, vault_off())
+    off.moved(10.0, pnl=0.0)
+    t, _, _ = S.make()
+    t.bank.vault = off
+    t.pnl = lambda: 100.0                                       # a trim booked profit on a coin still held
+    t._after_sell()
+    assert off.state()["hwm"] == pytest.approx(100)
+
+
+def test_a_protection_pause_during_the_checks_stops_that_buy(monkeypatch, tmp_path):
+    from ctmc.protections import Protections
+    t, _, _ = S.make()
+    store = Store(tmp_path / "p.sqlite")
+    t.protect = Protections(dict(CFG["protections"], halt_file=str(tmp_path / "HALT")), store)
+    real_vet = t.vet
+
+    async def vet(*a, **kw):
+        out = await real_vet(*a, **kw)
+        store.lock("*", time.time() + 3600, "3 bad exits in 24h")   # a crash closed positions meanwhile
+        return out
+
+    monkeypatch.setattr(t, "vet", vet)
+    asyncio.run(t.try_buy(S.MINT, "test", signal="@elonmusk"))
+    assert S.MINT not in t.positions
+    assert any("paused until" in e.detail for e in t.events if e.kind == "SKIP")

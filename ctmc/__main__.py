@@ -321,6 +321,7 @@ def main(argv: list[str] | None = None) -> None:
         if a.cmd == "pause":
             con.print("[bold red]⛔ paused — no new buys (exits keep running)[/]")
         else:
+            from ctmc.bankroll import loss_limit_pct
             from ctmc.strategy.engine import UNREADABLE, day_row, utc_day
             try:
                 day = store.get("day_start", None)
@@ -328,8 +329,11 @@ def main(argv: list[str] | None = None) -> None:
                 day = UNREADABLE
             _same, damaged, _eq, _moved, halted = day_row(day, utc_day())
             limit = damaged or halted
-            con.print("[bold green]🟢 resumed[/] — " + ("but the daily loss limit still stops new buys until the "
-                                                        "next UTC day" if limit else "buys allowed"))
+            unusable = loss_limit_pct(cfg)[0] <= 0
+            con.print("[bold green]🟢 resumed[/] — " + (
+                "but bankroll.daily_loss_limit_pct is not usable, so no new buys until it is fixed" if unusable
+                else "but the daily loss limit still stops new buys until the next UTC day" if limit
+                else "buys allowed"))
     elif a.cmd == "vault":
         from ctmc.bankroll import cmd_vault
         cmd_vault(cfg, a, con)

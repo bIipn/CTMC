@@ -86,6 +86,7 @@ OUTCOME_FIELDS = frozenset((
 GATES: dict[str, str] = {
     "pre.not_ready": "bot still starting up",
     "pre.banned": "coin is banned",
+    "size.daily_limit": "daily loss limit hit during the checks",
     "protect.halt": "kill switch is on",
     "protect.paused": "buying is paused",
     "protect.cooldown": "coin is cooling down",
