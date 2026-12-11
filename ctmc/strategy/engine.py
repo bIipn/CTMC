@@ -7,6 +7,11 @@
   on_new_token   a new pump.fun coin launches -> does its name fit a hot narrative?
   on_price       every price tick (about 1s) -> exit ladder, crash backstop, leader guard.
   on_metrics     every few seconds per held coin -> rug watch, volume death, sell pressure.
+  consider       a lane's candidate -> bought when its lane trades, else queued for a shadow check.
+  shadow_worker  one record-only check at a time, when the pacing gate allows it.
+
+Every look at a coin past the silent early returns becomes one row of the candidate journal:
+bought, would have bought (shadow) or skipped, with the gate that stopped it.
 
 Rule profiles switch on market cap: EARLY (small caps, catching it before the millions:
 smaller bets, early-coin thresholds) vs ESTABLISHED (the main rules).
@@ -23,14 +28,21 @@ from datetime import datetime, timezone
 import httpx
 
 from ctmc.bankroll import REASONS, Bankroll, VaultError, lane_of
+from ctmc.candidates import GATES, Candidate, CandidateJournal, GateVector, protect_code
+from ctmc.config import DEFAULTS
 from ctmc.execution.broker import TradeError
 from ctmc.feeds.twitter import CelebrityFilter, Tweet, extract_coins
 from ctmc.models import PairSnapshot, Position, Verdict
+from ctmc.pacing import ShadowGate
 from ctmc.signals.flow import FlowReader
+from ctmc.signals.hackguard import COMPROMISE, hack_report
 from ctmc.signals.leader import LeaderGuard
 from ctmc.strategy.ladder import ladder_sells
 
 DIP_WINDOW_S = 72 * 3600          # a celebrity-backed coin may be re-entered on a dip this long
+REPORT_CAUTION_HOURS = 2          # "@x was hacked" from any other watched account: @x at caution size this long
+FETCH_FAILS = ("vet.timeout", "vet.no_pool", "vet.rugcheck_unavailable")   # the static gates could not all run
+ITEM_KEYS = ("mint", "lane", "reason", "signal", "tier", "origin_handle", "features")   # a shadow queue item
 
 
 def utc_day() -> str:
@@ -41,7 +53,7 @@ def utc_day() -> str:
 @dataclass
 class Event:
     ts: float
-    kind: str        # BUY | SELL | SKIP | HALT | TWEET | KOL | RADAR | VAULT
+    kind: str        # BUY | SELL | SKIP | HALT | TWEET | KOL | RADAR | VAULT | HACK
     symbol: str
     detail: str
     pnl_usd: float = 0.0
@@ -68,6 +80,8 @@ class Trader:
     halted: bool = False
     bank: Bankroll | None = None  # cap, reserve, vault, lanes; None -> in-memory vault (tests only)
     closed_pnl: float = 0.0       # result of every closed position (the store's total at start-up)
+    cjournal: CandidateJournal | None = None   # every look at a coin, bought or not; None -> nothing recorded
+    gate: ShadowGate | None = None             # the one door to a shadow check; None -> shadow lanes never check
 
     def __post_init__(self) -> None:
         self.leaders = LeaderGuard(self.cfg["leader_guard"])
@@ -88,6 +102,10 @@ class Trader:
         self.blacklist: dict[str, tuple[float, str]] = {}  # mint -> (until, why): watchdog-flagged coins
         self.on_watch = lambda mint: None                 # wired to the price feed by the runner
         self.on_unwatch = lambda mint: None
+        self._shadow_task: asyncio.Task | None = None     # the shadow check in flight (a tweet cancels it)
+        self._said: dict[str, float] = {}                 # throttled notes -> when last logged
+        self._watched = {h for h in (*self.celebs.ids.values(), *self.celebs.unresolved)
+                         if self.celebs.tier_of(h) != "watchdog"}   # who a hack report may name
 
     # ── bookkeeping ──────────────────────────────────────────
     def log(self, kind: str, symbol: str, detail: str, pnl: float = 0.0) -> None:
@@ -171,6 +189,65 @@ class Trader:
             self.halted = True
             self.log("HALT", "-", f"daily loss limit hit ({dd:.1f}%) — no new buys today")
 
+    # ── candidate journal ────────────────────────────────────
+    def _note_once(self, key: str, text: str) -> None:
+        """An info line that may repeat (journal or shadow-check trouble): at most once a minute."""
+        now = time.monotonic()
+        if now - self._said.get(key, -math.inf) >= 60:
+            self._said[key] = now
+            self.log("KOL", "-", text)
+
+    def _candidate(self, mint: str, lane: str, reason: str, signal: str, features: dict | None,
+                   origin_known: bool) -> Candidate:
+        feats = dict(features or {})
+        if not origin_known:
+            feats["origin_unknown"] = True                # not a refusal: the source account is not known
+        return Candidate(mint, lane, signal=signal, mode="live" if self.bank.live else "paper",
+                         symbol=mint[:6], reason=reason, features=feats)
+
+    def _vetted(self, cand: Candidate, verdict: Verdict, snap: PairSnapshot | None, profile: str) -> None:
+        """What a vet measured, onto the candidate."""
+        cand.gates = verdict.gates if isinstance(verdict.gates, GateVector) else GateVector(list(verdict.codes))
+        cand.vetted = cand.gates.first not in FETCH_FAILS   # every static gate ran: a full gate vector
+        cand.facts, cand.profile = dict(verdict.facts or {}), profile
+        cand.trip, cand.trip_usd = verdict.trip, (verdict.trip_usd if verdict.trip is not None else None)
+        if snap is not None:
+            cand.symbol, cand.price = snap.symbol or cand.symbol, snap.price_usd
+
+    def _record(self, cand: Candidate | None) -> None:
+        """Write one candidate row. Never raises and never waits: an error is swallowed and noted
+        at most once a minute, and trading goes on."""
+        if cand is None or self.cjournal is None:
+            return
+        before = getattr(self.cjournal, "errors", 0)
+        try:
+            self.cjournal.record(cand)
+            why = getattr(self.cjournal, "last_error", "") if getattr(self.cjournal, "errors", 0) > before else ""
+        except Exception as exc:                          # record() never raises; a stand-in might
+            why = f"{exc.__class__.__name__}: {exc}"
+        if why:
+            self._note_once("journal", f"candidate journal could not write a row ({why}) — trading goes on")
+
+    def _skip(self, cand: Candidate | None, sym: str, code: str, text: str) -> None:
+        """A refusal: the SKIP line as always, plus one candidate row naming the gate."""
+        self.log("SKIP", sym, text)
+        if cand is not None:
+            cand.gates.fail(code)
+            cand.decision, cand.reason, cand.symbol = "skip", text, sym
+            self._record(cand)
+
+    def _unvetted(self, item: dict, code: str) -> None:
+        """A queued candidate that will never be checked (no key, queue full, waited too long):
+        one row with vetted = 0, carrying the item's price when it has one."""
+        feats = item.get("features") or {}
+        cand = self._candidate(item["mint"], item["lane"], GATES.get(code, code), item.get("signal", ""),
+                               feats, bool(item.get("origin_handle")))
+        price = feats.get("price")
+        if isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0:
+            cand.price = float(price)
+        cand.gates.fail(code)
+        self._record(cand)
+
     # ── profiles ─────────────────────────────────────────────
     def profile_for(self, s: PairSnapshot) -> tuple[str, dict]:
         early = (self.cfg.get("profiles") or {}).get("early")
@@ -183,11 +260,21 @@ class Trader:
         ok, why = self.celebs.accept(t)
         if not ok:
             return
+        if self.gate is not None:
+            self.gate.note_tweet()                        # shadow checks keep quiet for a while
+        if self._shadow_task is not None and not self._shadow_task.done():
+            self._shadow_task.cancel()                    # the post comes first; the check goes back in the queue
         who = f"@{t.handle}"
         tier = self.celebs.tier_of(t.handle)
-        if self.hackguard and tier != "watchdog" and self.hackguard.admission(t.handle, t.text):
-            await self.account_compromised(t.handle, "the account itself said it was hacked / the coin is fake")
-            return
+        if self.hackguard and tier != "watchdog":
+            report = hack_report(t.text, t.handle, self._watched,
+                                 (self.cfg.get("hackguard") or {}).get("report_window_chars"))
+            if report.kind == "first_person":
+                await self.account_compromised(t.handle, "the account itself said it was hacked / the coin is fake")
+                return
+            if report.kind == "third_party":
+                self._third_party(t, report.handles, tier)
+                return
         coins = extract_coins(t.text)
         if tier == "watchdog":
             await self.on_watchdog(t, coins)
@@ -232,11 +319,30 @@ class Trader:
         for p in [p for p in self.positions.values() if p.signal == who]:
             await self.close(p, f"RUG ALERT — {who} was hacked ({why})", urgent=True)
 
+    def _third_party(self, tweet: Tweet, handles: list[str], tier: str) -> None:
+        """A watched account says other watched accounts were hacked. A celebrity or an alert
+        source blocks entries from them for a while; anyone else only holds them at caution size.
+        Never sells and never marks the speaker. The post is not a coin call: its coins get a row
+        with gate hack.report and are not bought."""
+        hg = {**DEFAULTS["hackguard"], **(self.cfg.get("hackguard") or {})}
+        speaker, text = f"@{tweet.handle}", " ".join((tweet.text or "").split())[:140]
+        sources = {str(s).strip().lstrip("@").lower() for s in hg.get("alert_sources") or []}
+        strong = tier == "celebrity" or tweet.handle.lower() in sources
+        hours = hg["third_party_block_hours"] if strong else REPORT_CAUTION_HOURS
+        set_state = self.hackguard.block if strong else self.hackguard.caution
+        for victim in handles:
+            if set_state(victim, hours, f"{speaker} reported it hacked", by=tweet.handle):
+                what = "no buys from it" if strong else "its coin posts at caution size at most"
+                self.log("HACK", f"@{victim}", f"{speaker} reports it hacked — {what} for {hours:g} h · \"{text}\"")
+        for mint in extract_coins(tweet.text).mints[:2]:
+            cand = self._candidate(mint, lane_of(speaker, tier), "", speaker, None, True)
+            self._skip(cand, mint[:6], "hack.report", f"{speaker}'s post reports a hacked account — not a coin call")
+
     async def on_watchdog(self, t: Tweet, coins) -> None:
         """Scam hunters (ZachXBT, Bubblemaps, ...): a coin they flag is sold and banned."""
         import re as _re
         who, now = f"@{t.handle}", time.time()
-        if "hack" in t.text.lower():
+        if "hack" in t.text.lower() or COMPROMISE.search(t.text):
             watched = {h.lower() for h in self.celebs.tiers}
             for m in _re.findall(r"@([A-Za-z0-9_]{1,15})", t.text):
                 if m.lower() in watched and self.celebs.tier_of(m) != "watchdog":
@@ -296,7 +402,7 @@ class Trader:
             if self.smart.is_cluster(c):
                 self.narrative.radar.pop(mint, None)
                 await self.try_buy(mint, reason=f"@{coin.handle} '{coin.keyword}' narrative + {c.describe()}",
-                                   signal=f"narrative:@{coin.handle}")
+                                   signal=f"narrative:@{coin.handle}", origin_handle=coin.handle)
 
     # ── 2. smart-money wallets ───────────────────────────────
     async def on_kol_trade(self, t) -> None:
@@ -309,14 +415,15 @@ class Trader:
                 return
             if kol.role == "celebrity":
                 self._back(t.mint, kol.name)
-                await self.try_buy(t.mint, reason=f"{kol.name}'s own wallet bought it", signal=f"wallet:{kol.name}")
+                await self.try_buy(t.mint, reason=f"{kol.name}'s own wallet bought it", signal=f"wallet:{kol.name}",
+                                   origin_handle=getattr(kol, "x_handle", "") or "")
                 return
             if self.narrative and t.mint in self.narrative.radar:
                 await self.check_radar()
-            elif self.smart and self.cfg.get("kol", {}).get("allow_cluster_entries_without_celebrity"):
+            elif self.smart:                                     # the cluster lane decides: shadow unless set to trade
                 c = self.smart.cluster(t.mint)
                 if self.smart.is_cluster(c):
-                    await self.try_buy(t.mint, reason=f"smart-money cluster: {c.describe()}", signal="kol-cluster")
+                    await self.consider(t.mint, "cluster", f"smart-money cluster: {c.describe()}", signal="kol-cluster")
             return
 
         pos = self.positions.get(t.mint)
@@ -353,80 +460,114 @@ class Trader:
                   want_usd: float | None = None) -> tuple[Verdict, PairSnapshot | None, object, str]:
         """Market, safety, smart money and bubble map — in parallel, under one time budget.
         The buy-then-sell quote is taken once, at `want_usd` (the lane's base order) when given,
-        else at `checks.round_trip_usd`; its cost and size ride on the verdict (`trip`, `trip_usd`)."""
+        else at `checks.round_trip_usd`; its cost and size ride on the verdict (`trip`, `trip_usd`).
+
+        The static gates (universe, quote, safety) all run even after one fails - they need no
+        further call - and every failing code lands in `Verdict.gates`. The verdict itself is still
+        the first failure. The bubble map and the second opinion run only when those pass."""
         budget = self.cfg["checks"]["timeout_seconds"]
         quote_usd = want_usd if want_usd is not None else self.cfg["checks"].get("round_trip_usd", 50)
         started = time.monotonic()
+        gates = GateVector()
         try:
             snap, rep, conf, trip = await asyncio.wait_for(asyncio.gather(
                 self.market.snapshot(mint), self.safety.report(mint), self._confluence(mint),
                 self._round_trip(mint, quote_usd), return_exceptions=True), budget)
         except asyncio.TimeoutError:
-            return Verdict(False, [f"checks took over {budget}s — skipped"]), None, None, ""
+            gates.fail("vet.timeout")
+            return Verdict(False, [f"checks took over {budget}s — skipped"], gates=gates), None, None, ""
         conf = None if isinstance(conf, Exception) else conf
         if isinstance(snap, Exception) or snap is None:
-            return Verdict(False, ["no tradable pool found"]), None, conf, ""
-        if isinstance(rep, Exception):
-            return Verdict(False, [f"rugcheck unavailable ({rep.__class__.__name__}) — fail closed"]), snap, conf, ""
-        if hasattr(self.safety, "last_report"):
-            self.safety.last_report[mint] = rep
-
+            gates.fail("vet.no_pool")
+            return Verdict(False, ["no tradable pool found"], gates=gates), None, conf, ""
+        mcap, liq = snap.market_cap or None, snap.liquidity_usd
+        gates.values.update(mcap=mcap, liquidity=liq, volume_h1=snap.volume_h1,
+                            age_min=snap.age_minutes if snap.created_at_ms else None,
+                            ratio=mcap / liq if mcap and liq else None)
         name, prof = self.profile_for(snap)
         quoted = isinstance(trip, (int, float)) and not isinstance(trip, bool)
+        first: Verdict | None = None                      # the first failure is the answer
 
-        def out(v: Verdict) -> tuple[Verdict, PairSnapshot, object, str]:
+        def failed(v: Verdict, fallback: str) -> None:
+            nonlocal first
+            for code in v.codes or [fallback]:
+                gates.fail(code)
+            if first is None:                             # (a failed Verdict is falsy: test for None)
+                first = v
+
+        def out(v: Verdict, profile: str = name) -> tuple[Verdict, PairSnapshot, object, str]:
+            v = replace(v, gates=gates)
             if quoted:                                    # the quote travels with every answer
                 v = replace(v, trip=float(trip), trip_usd=float(quote_usd))
-            return v, snap, conf, name
+            return v, snap, conf, profile
 
+        if isinstance(rep, Exception):
+            failed(Verdict(False, [f"rugcheck unavailable ({rep.__class__.__name__}) — fail closed"]),
+                   "vet.rugcheck_unavailable")
+        elif hasattr(self.safety, "last_report"):
+            self.safety.last_report[mint] = rep
         u = self.passes_universe(snap, prof.get("universe"))
         if not u:
-            return out(u)
+            failed(u, "universe.liquidity")
         max_trip = self.cfg["checks"].get("max_round_trip_cost_pct", 15)
         if isinstance(trip, httpx.HTTPStatusError) and trip.response.status_code == 429:
-            return out(Verdict(False, ["quote rate-limited — skipped"], codes=["trip.rate_limited"]))
-        if isinstance(trip, Exception):
-            return out(Verdict(False, [f"no sell route on Jupiter — possible honeypot ({trip.__class__.__name__})"],
-                               codes=["trip.no_route"]))
-        if quoted and trip * 100 > max_trip:
-            return out(Verdict(False, [f"buy-then-sell round trip loses {trip * 100:.1f}% (tax, fees or impact) > {max_trip}%"],
-                               codes=["trip.cost"]))
+            failed(Verdict(False, ["quote rate-limited — skipped"], codes=["trip.rate_limited"]), "")
+        elif isinstance(trip, Exception):
+            failed(Verdict(False, [f"no sell route on Jupiter — possible honeypot ({trip.__class__.__name__})"],
+                           codes=["trip.no_route"]), "")
+        elif quoted and trip * 100 > max_trip:
+            failed(Verdict(False, [f"buy-then-sell round trip loses {trip * 100:.1f}% (tax, fees or impact) > {max_trip}%"],
+                           codes=["trip.cost"]), "")
+        if isinstance(rep, Exception):
+            return out(first, "")
         overrides = {**(prof.get("safety") or {}), **({"lp_exempt_market_types": prof["lp_exempt_market_types"]}
                                                         if prof.get("lp_exempt_market_types") else {})}
         parser_error = Verdict(False, ["safety parser error — fail closed"], codes=["safety.parser"])
         try:
             v = self.safety.evaluate_solana(rep, overrides)
         except Exception:
-            return out(parser_error)
+            v = parser_error
+        facts = dict(v.facts or {})
         if not v:
-            return out(v)
+            failed(v, "safety.other")
+        if first is not None:
+            return out(first if first.facts else replace(first, facts=facts))
         try:
             remaining = max(0.5, budget - (time.monotonic() - started))
             cv = await asyncio.wait_for(self.safety.clusters_check(rep), remaining)
         except asyncio.TimeoutError:
-            return out(Verdict(False, ["bubble-map check ran out of time — skipped"]))
+            gates.fail("clusters.timeout")
+            return out(Verdict(False, ["bubble-map check ran out of time — skipped"], facts=facts))
         except Exception:
-            return out(parser_error)
+            gates.fail("safety.parser")
+            return out(replace(parser_error, facts=facts))
         if not cv:
-            return out(cv)
+            gates.fail("clusters.linked")
+            return out(cv if cv.facts else replace(cv, facts=facts))
         if self.hype is not None and self.cfg["hype"].get("confirm_with_grok"):
             h = await self.hype.check(snap.symbol, mint)
             if not h:
-                return out(h)
+                gates.fail("hype.grok")
+                return out(h if h.facts else replace(h, facts=facts))
         return out(Verdict(True, v.reasons + cv.reasons, facts=dict(v.facts)))
 
     def passes_universe(self, s: PairSnapshot, overrides: dict | None = None) -> Verdict:
-        u, why = {**self.cfg["universe"], **(overrides or {})}, []
+        u, why, codes = {**self.cfg["universe"], **(overrides or {})}, [], []
+
+        def fail(code: str, text: str) -> None:
+            why.append(text)
+            codes.append(code)
+
         if s.liquidity_usd < u["min_liquidity_usd"]:
-            why.append(f"liquidity ${s.liquidity_usd:,.0f} (all pools) too thin")
+            fail("universe.liquidity", f"liquidity ${s.liquidity_usd:,.0f} (all pools) too thin")
         if s.volume_h1 < u["min_volume_1h_usd"]:
-            why.append(f"1h volume ${s.volume_h1:,.0f} too low")
+            fail("universe.volume_h1", f"1h volume ${s.volume_h1:,.0f} too low")
         if s.age_minutes < u.get("min_pair_age_minutes", 0):
-            why.append(f"pool only {s.age_minutes:.0f} min old")
+            fail("universe.pair_age", f"pool only {s.age_minutes:.0f} min old")
         ratio = s.market_cap / s.liquidity_usd if s.liquidity_usd else float("inf")
         if s.market_cap and ratio > u.get("max_mcap_to_liquidity", float("inf")):
-            why.append(f"market cap is {ratio:.0f}x its liquidity — too thin to exit")
-        return Verdict(not why, why)
+            fail("universe.mcap_liq", f"market cap is {ratio:.0f}x its liquidity — too thin to exit")
+        return Verdict(not why, why, codes=codes)
 
     def cost_viable_size(self, size: float, trip: float | None, equity: float,
                          ceiling: float | None = None) -> tuple[float, str]:
@@ -458,62 +599,87 @@ class Trader:
         return 1.0, ""
 
     async def try_buy(self, mint: str, reason: str, tweet: Tweet | None = None, signal: str = "",
-                      tier: str = "celebrity") -> None:
+                      tier: str = "celebrity", origin_handle: str = "", features: dict | None = None) -> None:
         if self.halted or mint in self.positions or mint in self.leader_mints or mint in self._buying:
             return
+        lane = lane_of(signal, tier)
+        cand = self._candidate(mint, lane, reason, signal, features, tweet is not None or bool(origin_handle))
         if not self.ready:
-            self.log("SKIP", mint[:6], "still starting up (reconciling saved positions) — not buying yet")
+            self._skip(cand, mint[:6], "pre.not_ready",
+                       "still starting up (reconciling saved positions) — not buying yet")
             return
         banned = self.blacklist.get(mint)
         if banned and banned[0] > time.time():
-            self.log("SKIP", mint[:6], f"banned: {banned[1]}")
+            self._skip(cand, mint[:6], "pre.banned", f"banned: {banned[1]}")
             return
-        lane = lane_of(signal, tier)
-        if self.bank.mode(lane) != "live":
-            return                                        # off: ignored; shadow: recorded only, never bought here
+        mode = self.bank.mode(lane)
+        if mode != "live":                                # off: ignored; shadow: queued for a record-only look
+            if mode == "shadow":
+                origin = origin_handle or (tweet.handle if tweet else "")
+                self._offer(mint, lane, reason, signal, tier, origin, features)
+            return
         gate_scale, gate_note = 1.0, ""
         if self.protect:
             gate = self.protect.check_entry(mint, signal)
             if not gate.ok:
-                self.log("SKIP", mint[:6], gate.reason)
+                self._skip(cand, mint[:6], protect_code(gate.reason), gate.reason)
                 return
             gate_scale, gate_note = gate.scale, gate.reason
         if self.cfg["leader_guard"].get("enabled", True) and self.leaders.entries_blocked():
             lead, chg = self.leaders.worst()
             why = "leader prices stale — guard is blind" if self.leaders.stale() else f"leaders falling ({lead} {chg:+.1f}%)"
-            self.log("SKIP", mint[:6], f"{why} — not buying into that")
+            self._skip(cand, mint[:6], "leader.guard", f"{why} — not buying into that")
             return
         self._buying.add(mint)
         try:
             want_usd = self.bank.quote_size(lane, self.broker.cash, self.banked())   # the quote bounds the order
             verdict, snap, conf, profile = await self.vet(mint, lane, want_usd)
             sym = snap.symbol if snap else mint[:6]
+            self._vetted(cand, verdict, snap, profile)
+            if tweet is not None:
+                cand.latency_s = round(time.time() - tweet.created_at, 2)
             if not verdict:
-                self.log("SKIP", sym, "; ".join(verdict.reasons[:3]))
+                self._skip(cand, sym, cand.gates.first or "vet.timeout", "; ".join(verdict.reasons[:3]))
                 return
             if self.smart:
                 objection = self.smart.entry_warning(mint, snap.change_m5)
                 if objection:
-                    self.log("SKIP", sym, objection)
+                    self._skip(cand, sym, "smart.objection", objection)
                     return
             hack_scale, hack_note, caution = 1.0, "", False
             if self.hackguard and tweet is not None:
                 hv = self.hackguard.assess(tweet.handle, tweet.text, mint, self.celebs.posts_coins(tweet.handle),
-                                           snap.age_minutes if snap.created_at_ms else None)
+                                           snap.age_minutes if snap.created_at_ms else None,
+                                           kind=self.celebs.kind_of(tweet.handle))
+                if hv.level != "ok":
+                    cand.features["hack"] = hv.level
                 if hv.level == "block":
-                    self.log("SKIP", sym, "possible hacked account: " + "; ".join(hv.reasons))
+                    code = "hack.compromised" if self.hackguard.compromised(tweet.handle) else "hack.block"
+                    self._skip(cand, sym, code, "possible hacked account: " + "; ".join(hv.reasons))
                     return
                 if hv.level == "caution":
                     hack_scale, hack_note = hv.scale, "hack caution, quarter size: " + "; ".join(hv.reasons)
                     caution = True
+            elif self.hackguard and origin_handle:
+                hv = self.hackguard.assess_origin(origin_handle)
+                if hv.level != "ok":
+                    cand.features["hack"] = hv.level
+                if hv.level == "block":
+                    self._skip(cand, sym, "hack.origin",
+                               "source account not trusted right now: " + "; ".join(hv.reasons))
+                    return
+                if hv.level == "caution":
+                    hack_note, caution = "source account under hack caution: " + "; ".join(hv.reasons), True
             caller_scale, caller_note = 1.0, ""
             if tier == "caller":
                 if not self.smart:
-                    self.log("SKIP", sym, "caller posts need the smart-money layer to confirm them")
+                    self._skip(cand, sym, "caller.unconfirmed",
+                               "caller posts need the smart-money layer to confirm them")
                     return
-                ok, caller_scale, caller_note = await self.smart.caller_check(tweet.handle if tweet else "", mint)
+                ok, caller_scale, caller_note = await self.smart.caller_check(tweet.handle if tweet else origin_handle,
+                                                                              mint)
                 if not ok:
-                    self.log("SKIP", sym, caller_note)
+                    self._skip(cand, sym, "caller.unconfirmed", caller_note)
                     return
             prof = (self.cfg.get("profiles") or {}).get(profile) or {}
             mult = self.smart.size_multiplier(conf) if (self.smart and conf) else 1.0
@@ -523,25 +689,25 @@ class Trader:
                 if mint in self.positions:
                     return
                 cash, banked = self.broker.cash, self.banked()
-                te = self.bank.te(cash, banked)
+                te = cand.te = self.bank.te(cash, banked)
                 risk = self.bank.risk_pct(lane, prof.get("risk_per_trade_pct"))
                 a = self.bank.allow(lane=lane, mint=mint, want_usd=te * risk / 100 * mult, cash=cash, banked=banked,
                                     open_positions={m: (p.cost_usd, p.lane) for m, p in self.positions.items()},
                                     caution=caution)
                 if not a.ok:
-                    self.log("SKIP", sym, REASONS.get(a.reason, a.reason))
+                    self._skip(cand, sym, a.reason, REASONS.get(a.reason, a.reason))
                     return
                 quote = verdict.trip_usd if verdict.trip is not None and verdict.trip_usd > 0 else math.inf
                 size, cost_note = self.cost_viable_size(a.size, verdict.trip, te, ceiling=min(a.ceiling, quote))
                 if size > quote:                          # never more than the size the cost was quoted at
                     size, cost_note = self.cost_viable_size(quote, verdict.trip, te, ceiling=quote)
                 if size <= 0:
-                    self.log("SKIP", sym, cost_note)
+                    self._skip(cand, sym, "size.cost", cost_note)
                     return
                 try:
                     fill = await self.broker.buy(mint, size, snap.price_usd, snap.liquidity_usd)
                 except TradeError as exc:
-                    self.log("SKIP", sym, f"buy failed: {exc}")
+                    self._skip(cand, sym, "broker.failed", f"buy failed: {exc}")
                     return
                 pos = Position(mint, sym, fill.price, fill.qty, fill.usd, source=reason)
                 pos.profile, pos.signal, pos.lane = profile, signal, lane
@@ -566,6 +732,8 @@ class Trader:
         notes = "".join(f" · {n}" for n in (late_note, gate_note, cost_note, hack_note, caller_note) if n)
         self.log("BUY", sym, f"{reason} — ${fill.usd:,.0f} @ {fill.price:.6g}, impact {fill.impact_pct:.2f}%"
                              f"{lag}{mcap}{smart}{notes} · size x{mult:.2g}")
+        cand.decision, cand.symbol, cand.size_usd = "buy", sym, fill.usd    # written only once the fill is in
+        self._record(cand)
         self.on_watch(mint)
         if self.store:
             self.store.put("cash", self.broker.cash)
@@ -576,6 +744,130 @@ class Trader:
         if self.rugwatch:
             report = getattr(self.safety, "last_report", {}).get(mint)
             asyncio.create_task(self.rugwatch.start(mint, report))
+
+    # ── 3b. candidates of other lanes, and the shadow worker ─
+    async def consider(self, mint: str, lane: str, reason: str, signal: str = "", tier: str = "celebrity",
+                       origin_handle: str = "", features: dict | None = None) -> None:
+        """A lane's candidate. A lane that trades buys it the usual way; a discovery lane or a lane
+        in shadow mode only hands it to the shadow queue (no network, no database here)."""
+        mode = self.bank.mode(lane)
+        if mode == "off":
+            return
+        if mode == "shadow" or self.bank.lane_cfg(lane)["discovery"]:
+            self._offer(mint, lane, reason, signal, tier, origin_handle, features)
+            return
+        await self.try_buy(mint, reason, signal=signal, tier=tier, origin_handle=origin_handle, features=features)
+
+    def _offer(self, mint: str, lane: str, reason: str, signal: str, tier: str, origin_handle: str,
+               features: dict | None) -> None:
+        """Into the shadow queue. Without a gate nothing is checked (fail closed); without a Jupiter
+        key the candidate is recorded once, unchecked."""
+        if self.gate is None:
+            return
+        item = {"mint": mint, "lane": lane, "reason": reason, "signal": signal, "tier": tier,
+                "origin_handle": origin_handle, "features": dict(features or {})}
+        code = self.gate.offer(lane, mint, item)
+        if code == "budget.no_key":
+            self._unvetted(item, code)
+
+    async def shadow_look(self, mint: str, lane: str, reason: str, signal: str = "", tier: str = "celebrity",
+                          origin_handle: str = "", features: dict | None = None) -> Candidate:
+        """A record-only look: the same checks and size rules as a buy, and nothing else. Never
+        touches the buys in flight, the trade lock, the protections, the broker, cash, positions
+        or fills. Records "shadow" (would have bought) or "skip" with the gate vector."""
+        cand = self._candidate(mint, lane, reason, signal, features, bool(origin_handle))
+
+        def stop(code: str, text: str) -> Candidate:
+            cand.gates.fail(code)
+            cand.decision, cand.reason = "skip", text
+            self._record(cand)
+            return cand
+
+        banned = self.blacklist.get(mint)
+        if banned and banned[0] > time.time():
+            return stop("pre.banned", f"banned: {banned[1]}")
+        cash, banked = self.broker.cash, self.banked()
+        te = cand.te = self.bank.te(cash, banked)
+        verdict, snap, conf, profile = await self.vet(mint, lane, self.bank.quote_size(lane, cash, banked))
+        self._vetted(cand, verdict, snap, profile)
+        if not verdict:
+            return stop(cand.gates.first or "vet.timeout", "; ".join(verdict.reasons[:3]))
+        if self.smart:
+            objection = self.smart.entry_warning(mint, snap.change_m5)
+            if objection:
+                return stop("smart.objection", objection)
+        caution = False
+        if self.hackguard and origin_handle:
+            hv = self.hackguard.assess_origin(origin_handle)
+            if hv.level != "ok":
+                cand.features["hack"] = hv.level
+            if hv.level == "block":
+                return stop("hack.origin", "source account not trusted right now: " + "; ".join(hv.reasons))
+            caution = hv.level == "caution"
+        caller_scale = 1.0
+        if tier == "caller":
+            if not self.smart:
+                return stop("caller.unconfirmed", "caller posts need the smart-money layer to confirm them")
+            ok, caller_scale, note = await self.smart.caller_check(origin_handle, mint)
+            if not ok:
+                return stop("caller.unconfirmed", note)
+        prof = (self.cfg.get("profiles") or {}).get(profile) or {}
+        mult = self.smart.size_multiplier(conf) if (self.smart and conf) else 1.0
+        mult *= self.lateness_scale(snap)[0] * caller_scale
+        risk = self.bank.risk_pct(lane, prof.get("risk_per_trade_pct"))
+        a = self.bank.allow(lane=lane, mint=mint, want_usd=te * risk / 100 * mult, cash=cash, banked=banked,
+                            open_positions={m: (p.cost_usd, p.lane) for m, p in self.positions.items()},
+                            caution=caution, shadow=True)
+        cand.features["would_fit"] = a.would_fit
+        if not a.ok:
+            return stop(a.reason, REASONS.get(a.reason, a.reason))
+        quote = verdict.trip_usd if verdict.trip is not None and verdict.trip_usd > 0 else math.inf
+        size, cost_note = self.cost_viable_size(a.size, verdict.trip, te, ceiling=min(a.ceiling, quote))
+        if size > quote:
+            size, cost_note = self.cost_viable_size(quote, verdict.trip, te, ceiling=quote)
+        if size <= 0:
+            return stop("size.cost", cost_note)
+        cand.decision, cand.size_usd = "shadow", size
+        self._record(cand)
+        return cand
+
+    async def shadow_worker(self) -> None:
+        """Once a second: record what will never be checked, then run at most one shadow check
+        when the gate allows it. A watched post cancels the check in flight; it goes back once."""
+        while True:
+            await self._shadow_step()
+            await asyncio.sleep(1)
+
+    async def _shadow_step(self) -> str:
+        """One round of the worker: "" (nothing to do), "done" or "requeued"."""
+        if self.gate is None:
+            return ""
+        for item in self.gate.stale():
+            self._unvetted(item, item.pop("code", "budget.stale"))
+        item = self.gate.take(buying=bool(self._buying))
+        if item is None:
+            return ""
+        kw = {k: item[k] for k in ITEM_KEYS if k in item}
+        if self.bank.mode(kw["lane"]) == "live":          # a discovery lane trading on paper (force_live)
+            del kw["lane"]
+            task = asyncio.create_task(self.try_buy(**kw))
+        else:
+            task = asyncio.create_task(self.shadow_look(**kw))
+        self._shadow_task = task
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            self._shadow_task = None
+        if task.cancelled():                              # a watched post came first
+            self.gate.requeue(item)
+            return "requeued"
+        exc = task.exception()
+        if exc is not None:
+            self._note_once("shadow", f"shadow check failed ({exc.__class__.__name__}: {exc}) — the worker goes on")
+        return "done"
 
     # ── 4. prices ────────────────────────────────────────────
     async def on_price(self, mint: str, px: float) -> None:
@@ -683,7 +975,9 @@ class Trader:
         backed = self.backed.get(s.token)
         if backed and time.time() - backed[0] < DIP_WINDOW_S and self.flow.capitulation_exhausted(s):
             self.flow.consume(s.token)
-            await self.try_buy(s.token, reason=f"panic flush exhausted (backed by {backed[1]})", signal=f"dip:{backed[1]}")
+            who = backed[1]
+            await self.try_buy(s.token, reason=f"panic flush exhausted (backed by {who})", signal=f"dip:{who}",
+                               origin_handle=who[1:] if who.startswith("@") else "")
 
     # ── exits ────────────────────────────────────────────────
     async def on_rug_alert(self, mint: str, reason: str) -> None:

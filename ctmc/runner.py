@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import sqlite3
 
 import httpx
 from rich.console import Console
@@ -10,8 +12,11 @@ from rich.live import Live
 
 from ctmc import report
 from ctmc.bankroll import Bankroll, VaultError
+from ctmc.candidates import CandidateJournal
 from ctmc.dashboard import render
 from ctmc.notify import Notifier, TelegramControl
+from ctmc.outcomes import OutcomeTracker
+from ctmc.pacing import Budget, ShadowGate, limits
 from ctmc.protections import Protections
 from ctmc.signals.hackguard import HackGuard
 from ctmc.signals.postbuy import PostBuyReview
@@ -65,7 +70,8 @@ async def run(cfg, live: bool, console: Console) -> None:
     id_notes: list[str] = []
     unresolved = await resolve_ids(cfg["celebrities"], http, id_notes.append)   # fill + verify X user IDs
     hype = HypeChecker(cfg["hype"], http)
-    trader = build_trader(cfg, broker, market, SafetyChecker(cfg["safety"], cfg["clusters"], http), hype, store, live)
+    safety = SafetyChecker(cfg["safety"], cfg["clusters"], http)
+    trader = build_trader(cfg, broker, market, safety, hype, store, live)
     require_persistent(trader)
     trader.ready = False                                           # no buys until saved state is reconciled
     trader.protect = Protections(cfg["protections"], store)
@@ -81,6 +87,27 @@ async def run(cfg, live: bool, console: Console) -> None:
                                 + (" …" if len(unresolved) > 8 else ""))
 
     tasks_extra: list = []
+    # pacing: every market and safety request is counted; a "too many requests" answer pauses discovery
+    keyed = bool(os.environ.get("JUPITER_API_KEY"))
+    budget = Budget(limits(cfg, keyed))
+    backoff = cfg["lanes"]["backoff_seconds"]
+    for client in (market, safety):
+        client.on_call = budget.debit
+        client.on_limit = lambda host: budget.pause(backoff)
+    cjournal = None
+    if (cfg.get("journal") or {}).get("enabled", True):
+        try:
+            cjournal = CandidateJournal.for_mode(mode, cfg)     # data/paper-candidates.sqlite or live-...
+        except (sqlite3.Error, OSError) as exc:
+            trader.log("KOL", "-", f"candidate journal unavailable ({exc.__class__.__name__}: {exc}) — "
+                                   "nothing is recorded and shadow lanes check nothing")
+    if cjournal is not None:
+        trader.cjournal = cjournal
+        trader.gate = ShadowGate(budget, cfg, keyed)
+        tasks_extra.append(("outcomes", OutcomeTracker(cjournal, market.marks, cfg, budget).run))
+        tasks_extra.append(("shadow checks", trader.shadow_worker))
+    # lanes (WP8)
+
     if cfg["rugwatch"].get("enabled", True):
         trader.rugwatch = RugWatch(cfg["rugwatch"], on_alert=lambda m, why: trader.on_rug_alert(m, why), http=http)
         tasks_extra.append(("rugwatch", trader.rugwatch.run))
@@ -184,6 +211,9 @@ async def run(cfg, live: bool, console: Console) -> None:
                 t.cancel()
             with contextlib.suppress(Exception):
                 await http.aclose()
+            if cjournal is not None:
+                with contextlib.suppress(Exception):
+                    cjournal.close()
 
 
 async def restore(trader: Trader, store: Store, broker, live: bool) -> None:

@@ -4,8 +4,10 @@ Notifier         queues events and sends them in the background (never inside th
                  Telegram (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID) and/or a Discord webhook
                  (DISCORD_WEBHOOK_URL). Duplicates are suppressed for a minute; CRITICAL alerts
                  (rug alerts, pauses, kill switch) are never suppressed.        (DSA / freqtrade / jesse)
+                 Vault and hack-guard notes always come through: they ask the owner to act.
 TelegramControl  commands from YOUR chat only:
-                 /status /profit /pause /resume /sellall /sell SYMBOL /help    (freqtrade RPC)
+                 /status /profit /pause /resume /sellall /sell SYMBOL /unblock HANDLE /help
+                                                                                (freqtrade RPC)
 """
 from __future__ import annotations
 
@@ -15,7 +17,9 @@ import time
 
 import httpx
 
-ICON = {"BUY": "🟢", "SELL": "🟣", "HALT": "⛔", "TWEET": "🐦", "KOL": "🧠", "RADAR": "📡", "SKIP": "⚪"}
+ICON = {"BUY": "🟢", "SELL": "🟣", "HALT": "⛔", "TWEET": "🐦", "KOL": "🧠", "RADAR": "📡", "SKIP": "⚪",
+        "VAULT": "🔒", "HACK": "🛡"}
+ALWAYS_SENT = ("VAULT", "HACK")      # whatever notify.kinds says: money to move, accounts blocked
 
 
 def severity(ev) -> str:
@@ -50,7 +54,7 @@ class Notifier:
         if not self.enabled:
             return
         sev = severity(ev)
-        if sev != "critical" and ev.kind not in self.kinds:
+        if sev != "critical" and ev.kind not in self.kinds and ev.kind not in ALWAYS_SENT:
             return
         key = f"{ev.kind}|{ev.symbol}|{ev.detail[:40]}"
         now = time.time()
@@ -94,7 +98,8 @@ class TelegramControl:
     """Long-polls Telegram for commands from the configured chat only."""
 
     HELP = ("/status — positions & equity\n/profit — performance summary\n/pause — stop new buys (exits keep running)\n"
-            "/resume — allow buys again\n/sellall — sell every position now\n/sell SYMBOL — sell one position now")
+            "/resume — allow buys again\n/sellall — sell every position now\n/sell SYMBOL — sell one position now\n"
+            "/unblock HANDLE — clear a hack block, caution or compromised mark")
 
     def __init__(self, trader, protect, reporter, http: httpx.AsyncClient | None = None):
         self.trader, self.protect, self.reporter = trader, protect, reporter
@@ -113,7 +118,11 @@ class TelegramControl:
             for p in t.positions.values():
                 px = t.last_px.get(p.token, p.entry_price)
                 lines.append(f"{p.symbol}: {p.multiple(px):.2f}x · bag ${p.value(px):,.2f} · banked ${p.realized_usd:,.2f}")
-            return "\n".join(lines) if len(lines) > 1 else lines[0] + "\nno open positions"
+            if len(lines) == 1:
+                lines.append("no open positions")
+            if t.bank is not None:
+                lines += t.bank.status_lines(t.broker.cash, t.banked())
+            return "\n".join(lines)
         if cmd == "/profit":
             return self.reporter() if self.reporter else "no journal yet"
         if cmd == "/pause" and self.protect:
@@ -132,6 +141,15 @@ class TelegramControl:
             for p in hits:
                 await t.close(p, "manual: /sell from Telegram", urgent=True)
             return f"selling {hits[0].symbol}." if hits else f"no open position called {args[0]}"
+        if cmd == "/unblock" and args:
+            handle = args[0].strip().lstrip("@")
+            guard = getattr(t, "hackguard", None)
+            if guard is None:
+                return "the hack guard is not running"
+            if not guard.unblock(handle):
+                return f"@{handle} has no block, caution or compromised mark to clear"
+            t.log("HACK", f"@{handle}", "cleared by the owner (/unblock): block, caution and compromised mark removed")
+            return f"🟢 @{handle} cleared: its posts are bought normally again."
         return self.HELP
 
     async def run(self) -> None:
