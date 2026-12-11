@@ -61,6 +61,9 @@ def _badge(ok: bool) -> str:
 
 
 async def cmd_check(cfg, mint: str) -> None:
+    from ctmc.bankroll import Bankroll
+    start = cfg.bankroll["starting_usd"]
+    quote_usd = Bankroll(cfg).quote_size("celebrity", start, start)    # what the bot quotes at the starting bankroll
     async with httpx.AsyncClient(timeout=15) as http:
         market = Market(cfg.chain, http)
         snap = await market.snapshot(mint)
@@ -84,7 +87,16 @@ async def cmd_check(cfg, mint: str) -> None:
             sm = SmartMoney(reg, KolTracker(reg, cfg["kol"], _noop, http), cfg["kol"])
             conf = await sm.confluence(mint)
             smart_rows = conf.names
-        sv, hv = await asyncio.gather(safety.check(mint, overrides), HypeChecker(cfg["hype"], http).check(snap.symbol, mint))
+
+        async def _trip():
+            if not cfg["checks"].get("round_trip", True):
+                return None
+            try:
+                return await market.round_trip(mint, quote_usd)
+            except Exception as exc:                           # shown below, never raised
+                return exc
+        sv, hv, trip = await asyncio.gather(safety.check(mint, overrides),
+                                            HypeChecker(cfg["hype"], http).check(snap.symbol, mint), _trip())
 
     yes = u.ok and sv.ok
     con.print(f"\n[bold {'green' if yes else 'red'}]{'YES — passes the hard filters' if yes else 'NO — the bot would not buy this'}[/]")
@@ -97,12 +109,31 @@ async def cmd_check(cfg, mint: str) -> None:
               f"5m buys/sells {snap.buys_m5}/{snap.sells_m5}")
     con.print(f"max buy within {cfg.execution['max_price_impact_pct']}% price impact: "
               f"[bold]${max_size_for_impact(snap.liquidity_usd, cfg.execution['max_price_impact_pct']):,.0f}[/]")
+    max_trip = cfg["checks"].get("max_round_trip_cost_pct", 15)
+    if trip is None:
+        con.print("round trip: not quoted (checks.round_trip is off)")
+    elif isinstance(trip, httpx.HTTPStatusError) and trip.response.status_code == 429:
+        con.print(f"round trip at ${quote_usd:,.0f}: [yellow]quote rate-limited — try again in a minute[/]")
+    elif isinstance(trip, Exception):
+        con.print(f"round trip at ${quote_usd:,.0f}: [bold red]no sell route on Jupiter — possible honeypot "
+                  f"({trip.__class__.__name__})[/]")
+    else:
+        colour = "green" if trip * 100 <= max_trip else "bold red"
+        con.print(f"round trip at ${quote_usd:,.0f}: buy then sell loses [{colour}]{trip * 100:.1f}%[/] "
+                  f"(tax, fees and impact; limit {max_trip}%)")
     rows = (("Volume & liquidity", u), ("Rug, bundles & bubble map", sv),
             ("X hype via Grok (info only)", hv))
     for name, v in rows:
         con.print(f"\n{_badge(v.ok)}  [bold]{name}[/]")
         for r in v.reasons:
             con.print(f"     • {r}", style="grey70")
+
+    def _fact(v) -> str:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.4g}"
+        return str(v)
+    facts = " · ".join(f"{k} {_fact(v)}" for k, v in sv.facts.items())
+    con.print(f"\nmeasured: {facts or 'nothing (no safety report)'}", style="grey70")
     con.print(f"\n[bold bright_cyan]◆ SMART MONEY[/]  [bold]{len(smart_rows)} proven wallets hold it[/]"
               + ("" if reg.kols else "  (registry empty — run `python -m ctmc kols import`)"))
     for r in smart_rows:

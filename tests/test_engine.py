@@ -561,7 +561,7 @@ def test_confluence_sizes_up_celebrity_entries():
     buy = [e for e in t.events if e.kind == "BUY"][0]
     mult = sm.size_multiplier(run(sm.confluence(MINT)))
     assert mult > 1.5 and "2 smart wallets in" in buy.detail
-    assert t.positions[MINT].cost_usd == pytest.approx(100 * mult)
+    assert t.positions[MINT].cost_usd == pytest.approx(min(100 * mult, 150))
 
 
 def test_kol_sell_signals_trim_then_exit_a_held_position():

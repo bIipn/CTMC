@@ -14,9 +14,15 @@ smaller bets, early-coin thresholds) vs ESTABLISHED (the main rules).
 from __future__ import annotations
 
 import asyncio
+import math
+import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 
+import httpx
+
+from ctmc.bankroll import REASONS, Bankroll, VaultError, lane_of
 from ctmc.execution.broker import TradeError
 from ctmc.feeds.twitter import CelebrityFilter, Tweet, extract_coins
 from ctmc.models import PairSnapshot, Position, Verdict
@@ -24,11 +30,18 @@ from ctmc.signals.flow import FlowReader
 from ctmc.signals.leader import LeaderGuard
 from ctmc.strategy.ladder import ladder_sells
 
+DIP_WINDOW_S = 72 * 3600          # a celebrity-backed coin may be re-entered on a dip this long
+
+
+def utc_day() -> str:
+    """Today's date in UTC: the daily loss limit restarts when it changes."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
 
 @dataclass
 class Event:
     ts: float
-    kind: str        # BUY | SELL | SKIP | HALT | TWEET | KOL | RADAR
+    kind: str        # BUY | SELL | SKIP | HALT | TWEET | KOL | RADAR | VAULT
     symbol: str
     detail: str
     pnl_usd: float = 0.0
@@ -53,6 +66,8 @@ class Trader:
     positions: dict[str, Position] = field(default_factory=dict)
     events: list[Event] = field(default_factory=list)
     halted: bool = False
+    bank: Bankroll | None = None  # cap, reserve, vault, lanes; None -> in-memory vault (tests only)
+    closed_pnl: float = 0.0       # result of every closed position (the store's total at start-up)
 
     def __post_init__(self) -> None:
         self.leaders = LeaderGuard(self.cfg["leader_guard"])
@@ -60,6 +75,9 @@ class Trader:
         self.flow = FlowReader(self.cfg["flow"])
         self.celebs = CelebrityFilter(self.cfg["celebrities"], self.cfg["twitter"])
         self.day_start_equity = self.broker.cash
+        self._day = ""                                    # UTC day the daily loss limit counts from
+        if self.bank is None:
+            self.bank = Bankroll(self.cfg, None)
         self.last_px: dict[str, float] = {}
         self.last_snap: dict[str, PairSnapshot] = {}
         self.backed: dict[str, tuple[float, str]] = {}   # mint -> (when, who) celebrity-backed coins
@@ -67,7 +85,6 @@ class Trader:
         self.lock = asyncio.Lock()
         self._buying: set[str] = set()                    # mints with a buy in flight
         self._last_tick: dict[str, float] = {}            # mint -> last recorded price-path point
-        self._trip: dict[str, float | None] = {}          # mint -> measured buy+sell round-trip cost
         self.blacklist: dict[str, tuple[float, str]] = {}  # mint -> (until, why): watchdog-flagged coins
         self.on_watch = lambda mint: None                 # wired to the price feed by the runner
         self.on_unwatch = lambda mint: None
@@ -85,7 +102,70 @@ class Trader:
     def equity(self) -> float:
         return self.broker.cash + sum(p.value(self.last_px.get(t, p.entry_price)) for t, p in self.positions.items())
 
+    def _held_value(self, p: Position) -> float:
+        """An open position at the lower of its cost or its market value (no price yet -> cost)."""
+        return p.qty * min(self.last_px.get(p.token, p.entry_price), p.entry_price)
+
+    def banked(self) -> float:
+        """Cash plus every open position at the lower of cost or market: an unrealised gain never counts."""
+        return self.broker.cash + sum(self._held_value(p) for p in self.positions.values())
+
+    def pnl(self) -> float:
+        """Banked profit of the bot's own trades. Deposits and withdrawals never enter it."""
+        return self.closed_pnl + sum(p.realized_usd - p.fees_usd - p.cost_usd + self._held_value(p)
+                                     for p in self.positions.values())
+
+    def _after_sell(self) -> None:
+        """After a sell: lock part of a new profit high in the vault. Needs a price for every open
+        position; without one it waits for the next sell. Never raises."""
+        if any(m not in self.last_px for m in self.positions):
+            return
+        vault = self.bank.vault
+        try:
+            free = max(0.0, self.broker.cash - vault.state()["locked"])
+        except VaultError:
+            return                                        # buys are already stopped; a sell never fails on it
+        lock = vault.sweep(self.pnl(), free)
+        if lock <= 0:
+            return
+        try:
+            locked = vault.state()["locked"]
+        except VaultError:
+            return
+        te = max(0.0, self.banked() - locked)
+        hint = (f" · move ${lock:,.2f} out of the trading wallet, then run: python -m ctmc vault moved {lock:.2f} --live"
+                if self.bank.live else "")
+        self.log("VAULT", "-", f"locked ${lock:,.2f} of new profit · vault ${locked:,.2f} · tradable ${te:,.2f}{hint}")
+
+    def _roll_day(self) -> None:
+        """The daily loss limit counts from the equity at the first check of each UTC day. The
+        figure is saved, so a restart on the same day keeps it."""
+        today = utc_day()
+        if today == self._day:
+            return
+        first, self._day = not self._day, today
+        if first and self.store:
+            try:
+                saved = self.store.get("day_start", None)
+                equity = float(saved["equity"]) if isinstance(saved, dict) and saved.get("day") == today else 0.0
+            except (KeyError, TypeError, ValueError, sqlite3.Error):
+                equity = 0.0                              # unreadable: the day starts afresh, as before
+            if math.isfinite(equity) and equity > 0:
+                self.day_start_equity = equity
+                return
+        self.day_start_equity = self.equity()
+        if self.store:
+            self.store.put("day_start", {"day": today, "equity": self.day_start_equity})
+
+    def _back(self, mint: str, who: str) -> None:
+        """Remember a celebrity-backed coin for dip re-entry; forget those past the dip window."""
+        now = time.time()
+        for m in [m for m, (when, _) in self.backed.items() if now - when >= DIP_WINDOW_S]:
+            del self.backed[m]
+        self.backed[mint] = (now, who)
+
     def _check_daily_limit(self) -> None:
+        self._roll_day()
         dd = (self.equity() / self.day_start_equity - 1) * 100 if self.day_start_equity else 0
         if not self.halted and dd <= -self.cfg["bankroll"]["daily_loss_limit_pct"]:
             self.halted = True
@@ -137,7 +217,7 @@ class Trader:
             self.seen.add((t.id, mint))
             if self.store:
                 self.store.put("seen", [list(x) for x in list(self.seen)[-1000:]])
-            self.backed[mint] = (time.time(), who)
+            self._back(mint, who)
             verb = "tweeted it" if tier == "celebrity" else "called it"
             await self.try_buy(mint, reason=f"{who} {verb}", tweet=t, signal=who, tier=tier)
             if self.hackguard:
@@ -228,7 +308,7 @@ class Trader:
                     self.log("KOL", sym, f"{kol.name} [{kol.tier(self.smart.r)}] bought in — smart money adding")
                 return
             if kol.role == "celebrity":
-                self.backed[t.mint] = (time.time(), kol.name)
+                self._back(t.mint, kol.name)
                 await self.try_buy(t.mint, reason=f"{kol.name}'s own wallet bought it", signal=f"wallet:{kol.name}")
                 return
             if self.narrative and t.mint in self.narrative.radar:
@@ -253,12 +333,12 @@ class Trader:
             await self.trim(pos, 0.5, f"smart money: {call.reason}")
 
     # ── 3. checks & buying ───────────────────────────────────
-    async def _round_trip(self, mint: str):
-        """Quote buy -> sell for a test size: catches honeypots and hidden taxes before buying."""
+    async def _round_trip(self, mint: str, usd: float):
+        """Quote buy -> sell at `usd`: catches honeypots and hidden taxes before buying."""
         fn = getattr(self.market, "round_trip", None)
         if not fn or not self.cfg["checks"].get("round_trip", True):
             return None
-        return await fn(mint, self.cfg["checks"].get("round_trip_usd", 50))
+        return await fn(mint, usd)
 
     async def _confluence(self, mint: str):
         if not self.smart:
@@ -269,14 +349,18 @@ class Trader:
         except Exception:
             return None
 
-    async def vet(self, mint: str) -> tuple[Verdict, PairSnapshot | None, object, str]:
-        """Market, safety, smart money and bubble map — in parallel, under one time budget."""
+    async def vet(self, mint: str, lane: str = "celebrity",
+                  want_usd: float | None = None) -> tuple[Verdict, PairSnapshot | None, object, str]:
+        """Market, safety, smart money and bubble map — in parallel, under one time budget.
+        The buy-then-sell quote is taken once, at `want_usd` (the lane's base order) when given,
+        else at `checks.round_trip_usd`; its cost and size ride on the verdict (`trip`, `trip_usd`)."""
         budget = self.cfg["checks"]["timeout_seconds"]
+        quote_usd = want_usd if want_usd is not None else self.cfg["checks"].get("round_trip_usd", 50)
         started = time.monotonic()
         try:
             snap, rep, conf, trip = await asyncio.wait_for(asyncio.gather(
-                self.market.snapshot(mint), self.safety.report(mint), self._confluence(mint), self._round_trip(mint),
-                return_exceptions=True), budget)
+                self.market.snapshot(mint), self.safety.report(mint), self._confluence(mint),
+                self._round_trip(mint, quote_usd), return_exceptions=True), budget)
         except asyncio.TimeoutError:
             return Verdict(False, [f"checks took over {budget}s — skipped"]), None, None, ""
         conf = None if isinstance(conf, Exception) else conf
@@ -288,32 +372,48 @@ class Trader:
             self.safety.last_report[mint] = rep
 
         name, prof = self.profile_for(snap)
+        quoted = isinstance(trip, (int, float)) and not isinstance(trip, bool)
+
+        def out(v: Verdict) -> tuple[Verdict, PairSnapshot, object, str]:
+            if quoted:                                    # the quote travels with every answer
+                v = replace(v, trip=float(trip), trip_usd=float(quote_usd))
+            return v, snap, conf, name
+
         u = self.passes_universe(snap, prof.get("universe"))
         if not u:
-            return u, snap, conf, name
-        self._trip[mint] = trip if isinstance(trip, float) else None
+            return out(u)
         max_trip = self.cfg["checks"].get("max_round_trip_cost_pct", 15)
+        if isinstance(trip, httpx.HTTPStatusError) and trip.response.status_code == 429:
+            return out(Verdict(False, ["quote rate-limited — skipped"], codes=["trip.rate_limited"]))
         if isinstance(trip, Exception):
-            return Verdict(False, [f"no sell route on Jupiter — possible honeypot ({trip.__class__.__name__})"]), snap, conf, name
-        if trip is not None and trip * 100 > max_trip:
-            return Verdict(False, [f"buy-then-sell round trip loses {trip * 100:.1f}% (tax, fees or impact) > {max_trip}%"]), snap, conf, name
+            return out(Verdict(False, [f"no sell route on Jupiter — possible honeypot ({trip.__class__.__name__})"],
+                               codes=["trip.no_route"]))
+        if quoted and trip * 100 > max_trip:
+            return out(Verdict(False, [f"buy-then-sell round trip loses {trip * 100:.1f}% (tax, fees or impact) > {max_trip}%"],
+                               codes=["trip.cost"]))
         overrides = {**(prof.get("safety") or {}), **({"lp_exempt_market_types": prof["lp_exempt_market_types"]}
                                                         if prof.get("lp_exempt_market_types") else {})}
-        v = self.safety.evaluate_solana(rep, overrides)
+        parser_error = Verdict(False, ["safety parser error — fail closed"], codes=["safety.parser"])
+        try:
+            v = self.safety.evaluate_solana(rep, overrides)
+        except Exception:
+            return out(parser_error)
         if not v:
-            return v, snap, conf, name
+            return out(v)
         try:
             remaining = max(0.5, budget - (time.monotonic() - started))
             cv = await asyncio.wait_for(self.safety.clusters_check(rep), remaining)
         except asyncio.TimeoutError:
-            return Verdict(False, ["bubble-map check ran out of time — skipped"]), snap, conf, name
+            return out(Verdict(False, ["bubble-map check ran out of time — skipped"]))
+        except Exception:
+            return out(parser_error)
         if not cv:
-            return cv, snap, conf, name
+            return out(cv)
         if self.hype is not None and self.cfg["hype"].get("confirm_with_grok"):
             h = await self.hype.check(snap.symbol, mint)
             if not h:
-                return h, snap, conf, name
-        return Verdict(True, v.reasons + cv.reasons), snap, conf, name
+                return out(h)
+        return out(Verdict(True, v.reasons + cv.reasons, facts=dict(v.facts)))
 
     def passes_universe(self, s: PairSnapshot, overrides: dict | None = None) -> Verdict:
         u, why = {**self.cfg["universe"], **(overrides or {})}, []
@@ -328,10 +428,11 @@ class Trader:
             why.append(f"market cap is {ratio:.0f}x its liquidity — too thin to exit")
         return Verdict(not why, why)
 
-    def cost_viable_size(self, size: float, trip: float | None, equity: float) -> tuple[float, str]:
+    def cost_viable_size(self, size: float, trip: float | None, equity: float,
+                         ceiling: float | None = None) -> tuple[float, str]:
         """Fees + slippage must not eat the trade. Fixed network fees hurt small positions most:
         cost% = (fee per tx x expected txs) / size + round-trip slippage%. Too high -> raise the size
-        (within the max position cap and free cash) or skip."""
+        (up to `ceiling`; without one, the max position cap and free cash) or skip."""
         c, ex, b = self.cfg["checks"], self.cfg["execution"], self.cfg["bankroll"]
         fixed = ex.get("network_fee_usd", 0.20) * c.get("expected_transactions", 4)
         rt = trip if trip is not None else c.get("assumed_round_trip_pct", 3) / 100
@@ -341,8 +442,8 @@ class Trader:
         if fixed / size + rt <= cap:
             return size, ""
         need = fixed / (cap - rt)
-        room = min(equity * b.get("max_position_pct", 15) / 100,
-                   self.broker.cash - equity * b["reserve_pct"] / 100)
+        room = ceiling if ceiling is not None else min(equity * b.get("max_position_pct", 15) / 100,
+                                                       self.broker.cash - equity * b["reserve_pct"] / 100)
         if need <= room:
             return need, f"raised to ${need:,.0f} so fees + slippage stay under {cap:.0%}"
         return 0.0, f"fees + slippage would eat {fixed / size + rt:.0%} of a ${size:,.0f} position — skipped"
@@ -358,7 +459,6 @@ class Trader:
 
     async def try_buy(self, mint: str, reason: str, tweet: Tweet | None = None, signal: str = "",
                       tier: str = "celebrity") -> None:
-        b = self.cfg["bankroll"]
         if self.halted or mint in self.positions or mint in self.leader_mints or mint in self._buying:
             return
         if not self.ready:
@@ -368,6 +468,9 @@ class Trader:
         if banned and banned[0] > time.time():
             self.log("SKIP", mint[:6], f"banned: {banned[1]}")
             return
+        lane = lane_of(signal, tier)
+        if self.bank.mode(lane) != "live":
+            return                                        # off: ignored; shadow: recorded only, never bought here
         gate_scale, gate_note = 1.0, ""
         if self.protect:
             gate = self.protect.check_entry(mint, signal)
@@ -382,7 +485,8 @@ class Trader:
             return
         self._buying.add(mint)
         try:
-            verdict, snap, conf, profile = await self.vet(mint)
+            want_usd = self.bank.quote_size(lane, self.broker.cash, self.banked())   # the quote bounds the order
+            verdict, snap, conf, profile = await self.vet(mint, lane, want_usd)
             sym = snap.symbol if snap else mint[:6]
             if not verdict:
                 self.log("SKIP", sym, "; ".join(verdict.reasons[:3]))
@@ -392,7 +496,7 @@ class Trader:
                 if objection:
                     self.log("SKIP", sym, objection)
                     return
-            hack_scale, hack_note = 1.0, ""
+            hack_scale, hack_note, caution = 1.0, "", False
             if self.hackguard and tweet is not None:
                 hv = self.hackguard.assess(tweet.handle, tweet.text, mint, self.celebs.posts_coins(tweet.handle),
                                            snap.age_minutes if snap.created_at_ms else None)
@@ -401,6 +505,7 @@ class Trader:
                     return
                 if hv.level == "caution":
                     hack_scale, hack_note = hv.scale, "hack caution, quarter size: " + "; ".join(hv.reasons)
+                    caution = True
             caller_scale, caller_note = 1.0, ""
             if tier == "caller":
                 if not self.smart:
@@ -417,16 +522,19 @@ class Trader:
             async with self.lock:
                 if mint in self.positions:
                     return
-                if len(self.positions) >= b["max_open_positions"]:
-                    self.log("SKIP", sym, "all position slots full")
+                cash, banked = self.broker.cash, self.banked()
+                te = self.bank.te(cash, banked)
+                risk = self.bank.risk_pct(lane, prof.get("risk_per_trade_pct"))
+                a = self.bank.allow(lane=lane, mint=mint, want_usd=te * risk / 100 * mult, cash=cash, banked=banked,
+                                    open_positions={m: (p.cost_usd, p.lane) for m, p in self.positions.items()},
+                                    caution=caution)
+                if not a.ok:
+                    self.log("SKIP", sym, REASONS.get(a.reason, a.reason))
                     return
-                equity = self.equity()
-                risk = prof.get("risk_per_trade_pct", b["risk_per_trade_pct"])
-                size = min(equity * risk / 100 * mult, self.broker.cash - equity * b["reserve_pct"] / 100)
-                if size < 5:
-                    self.log("SKIP", sym, "no free cash outside the reserve")
-                    return
-                size, cost_note = self.cost_viable_size(size, self._trip.get(mint), equity)
+                quote = verdict.trip_usd if verdict.trip is not None and verdict.trip_usd > 0 else math.inf
+                size, cost_note = self.cost_viable_size(a.size, verdict.trip, te, ceiling=min(a.ceiling, quote))
+                if size > quote:                          # never more than the size the cost was quoted at
+                    size, cost_note = self.cost_viable_size(quote, verdict.trip, te, ceiling=quote)
                 if size <= 0:
                     self.log("SKIP", sym, cost_note)
                     return
@@ -436,7 +544,8 @@ class Trader:
                     self.log("SKIP", sym, f"buy failed: {exc}")
                     return
                 pos = Position(mint, sym, fill.price, fill.qty, fill.usd, source=reason)
-                pos.profile, pos.signal = profile, signal
+                pos.profile, pos.signal, pos.lane = profile, signal, lane
+                pos.quoted_trip_pct = verdict.trip * 100 if verdict.trip is not None else None
                 pos.fees_usd = getattr(fill, "fee_usd", 0.0)
                 pos.entry_latency_s = round(time.time() - tweet.created_at, 2) if tweet else None
                 self.positions[mint] = pos
@@ -446,6 +555,7 @@ class Trader:
                     self.store.fill(mint, sym, "buy", fill.qty, fill.usd, fill.price, fill.impact_pct,
                                     getattr(fill, "signature", ""), reason)
                     self.store.save_position(pos)
+                self.bank.note_buy(lane)
         finally:
             self._buying.discard(mint)
         lag = f" · {time.time() - tweet.created_at:.1f}s after the tweet" if tweet else ""
@@ -515,6 +625,8 @@ class Trader:
                     self.store.fill(mint, pos.symbol, "sell", qty, -fill.usd, fill.price, fill.impact_pct,
                                     getattr(fill, "signature", ""), s.reason)
                     self.store.save_position(pos)
+                if not (s.closes or pos.qty <= 0):
+                    self._after_sell()                    # a closing sale sweeps in _finish
                 self.log("SELL", pos.symbol, f"{s.reason} (+${-fill.usd:,.0f})")
                 if s.closes or pos.qty <= 0:
                     self._finish(pos, "fully laddered out")
@@ -569,7 +681,7 @@ class Trader:
             return
         # dip re-entry: only coins a celebrity backed in the last 72h
         backed = self.backed.get(s.token)
-        if backed and time.time() - backed[0] < 72 * 3600 and self.flow.capitulation_exhausted(s):
+        if backed and time.time() - backed[0] < DIP_WINDOW_S and self.flow.capitulation_exhausted(s):
             self.flow.consume(s.token)
             await self.try_buy(s.token, reason=f"panic flush exhausted (backed by {backed[1]})", signal=f"dip:{backed[1]}")
 
@@ -599,6 +711,7 @@ class Trader:
                 self.store.fill(pos.token, pos.symbol, "sell", qty, -fill.usd, fill.price, fill.impact_pct,
                                 getattr(fill, "signature", ""), why)
                 self.store.save_position(pos)
+            self._after_sell()
             self.log("SELL", pos.symbol, f"{why} (sold {fraction:.0%}, +${-fill.usd:,.0f})")
 
     async def close(self, pos: Position, why: str, urgent: bool = False) -> None:
@@ -626,6 +739,8 @@ class Trader:
             self.store.tick(pos.token, self.last_px.get(pos.token, pos.entry_price))
             self.store.put("cash", self.broker.cash)
         pnl = pos.realized_usd - pos.cost_usd - pos.fees_usd           # net of every fee paid
+        self.closed_pnl += pnl
+        self._after_sell()                                # the vault line comes just before its sale's line
         self.log("SELL", pos.symbol, why + (f" · fees ${pos.fees_usd:,.2f}" if pos.fees_usd else ""), pnl)
         if self.store:
             from ctmc.storage import exit_code

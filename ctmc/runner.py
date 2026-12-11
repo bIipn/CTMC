@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.live import Live
 
 from ctmc import report
+from ctmc.bankroll import Bankroll, VaultError
 from ctmc.dashboard import render
 from ctmc.notify import Notifier, TelegramControl
 from ctmc.protections import Protections
@@ -27,6 +28,18 @@ from ctmc.safety.rugwatch import RugWatch
 from ctmc.signals.hype import HypeChecker
 from ctmc.signals.narrative import Narrative
 from ctmc.strategy.engine import Trader
+
+
+def build_trader(cfg, broker, market, safety, hype, store, live: bool) -> Trader:
+    """The one production constructor: the trader with its store and a vault kept in that store."""
+    return Trader(cfg, broker, market, safety, hype, store=store, bank=Bankroll(cfg, store, live=live))
+
+
+def require_persistent(trader: Trader) -> None:
+    """Refuse to trade with the in-memory vault (tests only): locked profit would be forgotten."""
+    if trader.bank is None or not trader.bank.persistent:
+        raise SystemExit("ctmc: the vault has no database behind it (in-memory, for tests only), so locked "
+                         "profit would be forgotten on restart. Not starting.")
 
 
 async def run(cfg, live: bool, console: Console) -> None:
@@ -52,9 +65,10 @@ async def run(cfg, live: bool, console: Console) -> None:
     id_notes: list[str] = []
     unresolved = await resolve_ids(cfg["celebrities"], http, id_notes.append)   # fill + verify X user IDs
     hype = HypeChecker(cfg["hype"], http)
-    trader = Trader(cfg, broker, market, SafetyChecker(cfg["safety"], cfg["clusters"], http), hype)
+    trader = build_trader(cfg, broker, market, SafetyChecker(cfg["safety"], cfg["clusters"], http), hype, store, live)
+    require_persistent(trader)
     trader.ready = False                                           # no buys until saved state is reconciled
-    trader.store, trader.protect = store, Protections(cfg["protections"], store)
+    trader.protect = Protections(cfg["protections"], store)
     trader.postbuy = PostBuyReview(cfg["postbuy"], store, hype, http)
     trader.hackguard = HackGuard(cfg["hackguard"], store)
     notifier = Notifier(cfg["notify"], http)
@@ -98,6 +112,14 @@ async def run(cfg, live: bool, console: Console) -> None:
     trader.on_watch = feed.watch.add
     trader.on_unwatch = feed.watch.discard
     await restore(trader, store, broker, live)
+    try:
+        trader.bank.vault.ensure(store.closed_pnl())               # first run: nothing locked, high = profit so far
+    except VaultError as exc:
+        trader.log("HALT", "-", f"{exc} — no buys until it is fixed (python -m ctmc vault status"
+                                f"{' --live' if live else ''})")
+    for warning in trader.bank.viability():
+        console.print(f"[yellow]warning:[/] {warning}")
+        trader.log("HALT", "-", warning)
     source = make_source(cfg)
     feeds = (f"tweets: {'webhook :' + str(cfg.twitter['webhook_port']) if isinstance(source, WebhookSource) else 'X stream'}"
              f" · prices every {cfg.monitor['price_refresh_seconds']}s · flow every {cfg.monitor['metrics_refresh_seconds']}s"
@@ -186,6 +208,8 @@ async def restore(trader: Trader, store: Store, broker, live: bool) -> None:
         if trader.rugwatch:
             await trader.rugwatch.start(p.token, None)
     trader.seen = {tuple(x) for x in store.get("seen", [])}
+    trader.closed_pnl = store.closed_pnl()
+    trader._check_daily_limit()                                    # day start: kept from earlier today, else now
     if trader.positions:
         trader.log("KOL", "-", f"restored {len(trader.positions)} open position(s) from {store.path}")
     trader.ready = True
