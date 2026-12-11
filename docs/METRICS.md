@@ -17,11 +17,12 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 | Contract address in the post | Text, plus pump.fun / DexScreener / Birdeye / Solscan / Jupiter / GMGN / Photon links | The coin to buy | ✅ | CTMC |
 | Ticker resolution | `$TICKER` must belong to one coin with ≥10x the liquidity of any copycat | Avoid copycats | ✅ | CTMC |
 | Account tiers | celebrity (strong trigger) · caller (needs on-chain backing, half size) · watchdog (exits and bans) | Who counts how much | ✅ | CTMC |
-| Hack guard | Scam-wording score, a celebrity's first-ever coin post, 2 coins/hour burst (callers 4), fresh launch, compromised flag | ok / quarter size / block | ✅ | CTMC |
+| Hack guard | Scam-wording score, a celebrity's first-ever coin post (then a day of caution; a second, different coin within 6 h = hacked), a burst of different coins in an hour (the 2nd for a person or platform account, the 5th for a trader), fresh launch, compromised flag | ok / quarter size (never above 3.5% of the tradable bankroll) / block | ✅ | CTMC |
+| Hack report by another account | "@x was hacked" from a celebrity or an alert source → no buys from @x for 2 h; from any other watched account → @x at caution size for 2 h. Never sells, never marks the speaker; `/unblock` undoes it | Block / caution | ✅ | CTMC |
 | Hack admission | First-person "I was hacked / not me / don't buy" after a coin post | Sell all it triggered | ✅ | CTMC |
-| Trigger post deleted | Re-checked every 45 s for 20 min after buying | Sell now | ✅ | CTMC |
+| Trigger post deleted | Re-checked every 45 s for 20 min after buying; a locked, suspended or withheld post counts as deleted (how X words those answers is assumed, not yet seen live) | Sell now | ✅ | CTMC |
 | Caller backing | Caller's own wallet holds it (skin in the game) / already sold it (dumping) / proven wallets in | Buy half size or skip | ✅ | CTMC |
-| Watchdog flag | A scam hunter posts a coin's address or a held ticker; or reports an account hacked | Sell + 7-day ban / block account | ✅ | CTMC |
+| Watchdog flag | A scam hunter posts a coin's address or a held ticker; or reports a watched account hacked | Sell + 7-day ban / account treated as hacked for 24 h, everything it triggered sold | ✅ | CTMC |
 | Narrative keywords | #tags, $tags, quoted names, Capitalised Phrases ("Top G", "Kekius Maximus") | Celebrity-name coin radar | ✅ | CTMC |
 | Engagement at about 1 min | `.55·ln(1+likes) + .25·ln(1+reposts) + .15·ln(1+replies) + .05·ln(1+quotes)`, against that celebrity's own median | Post not catching on → sell half | ✅ | last30days |
 | Grok hype read | Organic or not, credible accounts, red flags (live X search) | After the buy, reduce only | ✅ | CTMC / Vibe-Trading |
@@ -65,7 +66,7 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 |---|---|---|---|---|
 | Liquidity and volume across all pools | Sum over every DEX pool | Universe filter | ✅ | CTMC |
 | Market cap ÷ liquidity | Too high = a few sells crater it | Universe filter | ✅ | CTMC |
-| Round-trip cost | Quote buy $50 → sell it straight back; cost = 1 − back/in | Honeypots, taxes, fees, impact | ✅ | freqtrade SpreadFilter (adapted) |
+| Round-trip cost | Quote a buy at the lane's base order size (never under $50) → sell it straight back; cost = 1 − back/in, at most 8%. The order is never larger than the quoted size; a rate-limited quote means no buy | Honeypots, taxes, fees, impact | ✅ | freqtrade SpreadFilter (adapted) |
 | Price impact cap | Constant-product `dx = x·p/(1−p)`, then real Jupiter `priceImpactPct` | Order size | ✅ | — |
 | Buy/sell ratio 5m, heavy-sell volume | Txn counts, sell share × 5m volume vs normal | Distribution exit | ✅ | CTMC |
 | Volume death | 5m volume <25% of normal for 6 checks | Exit | ✅ | CTMC |
@@ -132,6 +133,8 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 | Daily caps | 12 buys/day, 3 per signal source | ✅ | Vibe-Trading |
 | Signal-source scorecard | Share of trades reaching 2x (≥15 trades): ≤12% → ½ size, ≤5% → benched 7 days | ✅ | freqtrade LowProfitPairs / DSA / TSP |
 | Daily loss limit, cash reserve, SOL fee reserve | 15%, 30%, 0.1 SOL | ✅ | Hummingbot Gateway |
+| Position cap | At most 15% of the tradable bankroll (banked money minus the vault) in one coin, after every size multiplier; optional dollar cap `max_position_usd` | ✅ | CTMC |
+| Profit lock (vault) | Half of each new high of banked profit is locked out of sizing (steps under $10 wait); a release takes effect after 72 h | ✅ | CTMC |
 | Losing-streak sizing | Off by default (7+ losses in a row is normal at a 75% loss rate) | ◐ available | TSP |
 | Leader guard with hysteresis and staleness | Block at −2.5%, release at −1.25%; stale >90 s → no buys | ✅ | Vibe-Trading regime / Nautilus |
 | Market temperature (share of trending coins up, leader basket) | Cached size multiplier | ✗ next step | DSA / TSP |
@@ -177,6 +180,64 @@ Every metric found while reading 16 trading repos, and what CTMC does with it.
 | Monte Carlo of whole trades | 10,000 runs × N trades: chance of profit, 5/50/95% equity, drawdown distribution, chance of a −50% drawdown | ✅ | Jesse / everything-claude-trading |
 | Rule variants side by side | Floors, backstop, ladder, time barrier | ✅ | TSP robust optimizer (simplified) |
 | Walk-forward, deflated Sharpe, PBO | — | ✗ needs 100+ recorded trades first | TSP / Vibe-Trading |
+
+## 13. Lanes, the vault and quotes at size
+
+Everything in this section is **measured forward only**: it starts counting the first time this version runs,
+holds nothing from before, and has no result yet. The lane figures come from the candidate journal
+(`data/paper-candidates.sqlite`, or `data/live-candidates.sqlite` with `--live`). Its prices are sample prices,
+not fills, so every lane figure flatters a real order.
+
+| Metric | How | Where to see it | | Source |
+|---|---|---|---|---|
+| Candidate base rates | Each coin a lane sees is recorded once per lane in 30 days (its first sighting; repeats within 60 min are one entry) and its price is followed for 30 days. Per lane: coins seen; then, of the complete records, how many were fully checked, would have been bought, died within 24 h, reached 2x and reached 10x. The share with an incomplete record is shown and never averaged | `ctmc journal` | ✅ measured forward only | CTMC |
+| Gate only-this counts | Per gate, over fully checked coins: how many it refused, how many it alone refused, and of those how many later reached 3x and how many died within 24 h. Incomplete records count on neither side | `ctmc journal`, `ctmc journal missed` | ✅ measured forward only | CTMC |
+| Shadow banked multiple | The configured exits replayed over each finished would-buy coin's stored price path, from a price that already pays half the quoted round trip (each sale pays the other half). Mean per lane, and the mean without the single best coin. Labelled `sample fills: optimistic` | `ctmc journal` | ✅ measured forward only | CTMC |
+| The vault | Money locked, the profit high-water mark, banked profit, how often profit was locked, releases waiting, and a ledger of every lock, release, cancel and move | `ctmc vault`, Telegram `/status` | ✅ measured forward only | CTMC |
+| Quoted round trip | The buy-then-sell cost quoted at the lane's base order size (never under $50), stored with each position, and with each candidate together with the size it was quoted at | Trade store, candidate journal | ✅ measured forward only | CTMC |
+
+**Rules version.** Every journal row carries an eight-character fingerprint of the `universe`, `safety`,
+`checks`, `exits` and `profiles` settings plus the lane's own section. Editing any of them gives a new rules
+version. `ctmc lanes` shows a shadow lane's progress as "N of 100 would-buy entries, D of 45 days": N counts
+first-sighting would-buy entries of the current rules version, D the days on which they fell. That line is
+progress only. It does not apply the criteria below.
+
+### Pre-registered promotion criteria (frozen)
+
+The test a discovery lane (`cluster`, `trend`, `other`) must pass before it could ever trade real money. It is
+written down now, before any lane has data, so that the bar cannot be moved after seeing the numbers. Nothing
+in this version evaluates it: a later change set will. Until then no discovery lane can trade real money,
+whatever its numbers say.
+
+A lane passes only when all of these hold:
+
+1. **Sample:** at least 100 first-sighting would-buy entries of one rules version, over at least 45 days and
+   4 active weeks.
+2. **What is judged:** the configured exits only.
+3. **Return:** a mean banked multiple above 1.0, with a day-block bootstrap 5th percentile above 1.0, in both
+   chronological halves and without the single best entry.
+4. **Bad tail:** at most 15% of entries bank 0.2x or less.
+5. **Record quality:** at most 20% incomplete rows.
+6. **Data:** never on winner-path or back-filled data.
+7. **Restart:** a changed rules version restarts the count.
+
+In plain words: "banked multiple" is what the bot's own exit rules would have brought back per dollar (1.0 =
+money back). A "day-block bootstrap" re-draws the entries many times, whole days at a time, to see how far
+luck alone could move the mean; its 5th percentile is the value 95 of 100 re-draws beat. The "chronological
+halves" are the older and the newer half of the entries.
+
+**Known limits of these numbers**
+
+- When the price service answers a whole call with no prices three times in a row, every coin in that call is
+  counted as dead. An outage that answers empty would read as deaths.
+- A pool that was drained but is still listed reads as suspect (incomplete), not dead, so "dead in 24h" can
+  understate what a safety gate kept out (most of all the locked-liquidity gate).
+- Dead coins finish first, so a young record's banked multiple reads low.
+- The replayed exits can differ from a real position near the 24-hour "no 2x" exit, because the stored path
+  keeps a point per 5% move, not every price.
+- The would-buy column of `ctmc journal` counts complete records only; the N in `ctmc lanes` counts every
+  would-buy entry. A buy that was not a coin's first sighting shows only in `ctmc journal --mint`.
+- The trending list a lane reads is a filter, not a finding: a coin on it is not evidence that the lane works.
 
 ---
 

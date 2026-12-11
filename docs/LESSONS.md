@@ -104,3 +104,32 @@ trades or fewer. "It graduated" or "it is trending" is not a signal on its own.
 **So the rule for anything new is: measure first.** Every coin a lane sees — bought or
 skipped, winner or loser — gets recorded with the reason, and followed afterwards. A lane
 earns real money only after its own numbers say so.
+
+## 7 · What the bot now does about each lesson
+
+| Lesson | What the bot does now |
+|---|---|
+| A handful of oversized buys, placed right after a high, lost more than everything else made | **Hard position cap**: one coin may hold at most 15% of the tradable bankroll, counted after every size multiplier and minus what the coin already holds. An optional dollar cap per coin sits on top (off by default). A possibly hacked account's coin is capped far lower, at 3.5%. |
+| Every high was given back within days; nothing was ever taken off the table | **Profit lock (the vault)**: half of every new high of banked profit is locked and the bot no longer sizes on it. Unlocking takes 72 hours from the request. With real money the bot tells you to move the locked amount out of the trading wallet; it never moves money itself. Deposits, withdrawals and unrealised gains never count as a new high. |
+| The cost of getting in and out was never measured before a buy | **Quote at the real order size**: the buy-then-sell cost is quoted at the order's base size, and the order can never be larger than the size that was quoted. A quote refused for too many requests is a skipped buy, named as such, not a "honeypot". |
+| The big ones came from places the bot did not watch, and nothing new should trade before it has a record | **Candidate journal and shadow lanes**: every coin every lane sees, bought or skipped, is recorded with the gate that decided it and followed for 30 days afterwards. The two new lanes (proven-wallet clusters without a celebrity, and the trending list) only record: they cannot trade real money in this version. A daily message lists what they would have bought. |
+| The only hack signal that worked was "first coin this account ever posted" | That post stays at caution size, now with the hard 3.5% ceiling, and the account stays on caution for a day afterwards. When a watched account (other than a scam watchdog) reports that another one was hacked, that account is blocked or held at caution size for a couple of hours, and nothing is sold. |
+
+None of this loosens a gate. Every rule above can only make an order smaller, later or absent.
+
+## 8 · What is still unmeasured
+
+- **Every discovery lane.** The proven-wallet cluster lane and the trending-list lane have no record yet. Their
+  numbers start now, forward only, on the full population each lane sees, winners and losers alike. The test a
+  lane must pass before it could ever trade real money is written down in advance in `docs/METRICS.md`; no code
+  in this version can promote a lane.
+- **The four existing lanes without a finding.** Caller posts, celebrity-name narrative coins, a celebrity's own
+  wallet and dip re-entries trade as before. Nothing in the record supports or rejects them. They are labelled
+  unproven, and `mode: shadow` turns any of them into record-only.
+- **Launch-day gate values.** Most of the missed winners fail today's safety gates on today's figures, but what
+  those gates would have said on their first day cannot be rebuilt. The candidate journal measures it forward:
+  which gate stopped a coin, and what the coin did afterwards.
+- **The vault share.** Locking half of each new high, and waiting three days to unlock, are judgment calls. The
+  record supports locking profit; it says nothing about how much.
+- **Shadow results are optimistic.** They use sampled prices, not real fills, with no price impact of our own and
+  no failed transactions. They can suggest a lane is worth a closer look; on their own they cannot prove it.
