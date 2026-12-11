@@ -16,6 +16,8 @@
   python -m ctmc simulate [--compare] [--synthetic] [--trades 100] [--runs 10000]
                                               time machine: replay the exit rules thousands of times
   python -m ctmc pause | resume               kill switch (same as Telegram /pause, /resume)
+  python -m ctmc vault [status | release USD | cancel | moved USD] [--live]
+                                              locked profit: what it holds and the only ways to change it
 """
 from __future__ import annotations
 
@@ -227,6 +229,9 @@ def main(argv: list[str] | None = None) -> None:
     sm.add_argument("--runs", type=int, default=10_000); sm.add_argument("--live", action="store_true")
     for name in ("pause", "resume"):
         sub.add_parser(name).add_argument("--live", action="store_true")
+    v = sub.add_parser("vault", help="locked profit: status | release USD | cancel | moved USD")
+    v.add_argument("action", nargs="?", default="status", choices=("status", "release", "cancel", "moved"))
+    v.add_argument("usd", nargs="?", type=float); v.add_argument("--live", action="store_true")
     k = sub.add_parser("kols", help="manage the smart-money registry")
     ksub = k.add_subparsers(dest="kcmd")
     ki = ksub.add_parser("import"); ki.add_argument("--limit", type=int, default=500)
@@ -259,6 +264,9 @@ def main(argv: list[str] | None = None) -> None:
         pr.halt("manual (command line)") if a.cmd == "pause" else pr.resume()
         con.print("[bold red]⛔ paused — no new buys (exits keep running)[/]" if a.cmd == "pause"
                   else "[bold green]🟢 resumed — buys allowed[/]")
+    elif a.cmd == "vault":
+        from ctmc.bankroll import cmd_vault
+        cmd_vault(cfg, a, con)
     else:
         if a.live and not a.ack:
             sys.exit("Live trading spends real money. Re-run with --i-understand-the-risk.")
