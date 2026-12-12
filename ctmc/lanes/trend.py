@@ -172,14 +172,19 @@ class Trend:
             return 0
         if not self.budget.can({"jupiter": 1}):
             return 0
-        self.budget.debit("jupiter", 1)
+        shared = self.cfg.get("market_only") and hasattr(t.market, "jupiter")
+        if not shared:
+            self.budget.debit("jupiter", 1)
         now = self.clock()
         try:
-            r = await self.http.get(self.url, headers={"x-api-key": key})
-            if r.status_code == 429:
-                self.budget.pause(self.backoff_s)
-            r.raise_for_status()
-            payload = r.json()
+            if shared:
+                payload = await t.market.jupiter.fetch("tokens/v2/toptrending/1h")
+            else:
+                r = await self.http.get(self.url, headers={"x-api-key": key})
+                if r.status_code == 429:
+                    self.budget.pause(self.backoff_s)
+                r.raise_for_status()
+                payload = r.json()
             if not isinstance(payload, list):
                 raise ValueError(f"expected a list of coins, got {type(payload).__name__}")
             rows = parse_rows(payload)
@@ -208,6 +213,7 @@ class Trend:
     def _members(self, rows: list[dict], now: float) -> list[dict]:
         """New members, each once: in the population and not recorded by this lane lately."""
         leaders = set(getattr(self.trader, "leader_mints", {}) or {})
+        leaders.update(self.cfg.get("established", {}).values())
         since = now - float(self.c["once_per_hours"]) * 3600
         out, taken = [], set()
         for row in rows:

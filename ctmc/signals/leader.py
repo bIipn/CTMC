@@ -12,6 +12,7 @@ from collections import deque
 
 class LeaderGuard:
     def __init__(self, rules: dict):
+        self.required = tuple(rules.get("required", ()))
         self.window_s = rules.get("window_minutes", 5) * 60
         self.exit_drop = rules.get("exit_drop_pct", 2.5)
         self.block_drop = rules.get("block_entries_drop_pct", 1.5)
@@ -49,6 +50,10 @@ class LeaderGuard:
 
     def stale(self) -> bool:
         """Leader prices were flowing and stopped: the guard is blind, so don't buy."""
+        if self.required:
+            now = time.time()
+            return any(not self.history.get(name) or now-self.history[name][-1][0] > self.stale_s
+                       for name in self.required)
         return bool(self.history) and time.time() - self.last_update > self.stale_s
 
     def entries_blocked(self) -> bool:

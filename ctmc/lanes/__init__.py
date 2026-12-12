@@ -85,6 +85,8 @@ def banner(cfg: dict, bank, cjournal, registry_size: int, live: bool, keyed: boo
     counts only: no network, and no vault row is created."""
     rows = [(lane, bank.mode(lane), _status(lane, cfg, bank, cjournal, registry_size, live, keyed))
             for lane in lane_names(cfg)]
+    if cfg.get("market_only"):
+        rows = [(n, "paper" if m == "live" else m, s) for n,m,s in rows]
     w1 = max(len(r[0]) for r in [("lane",), *rows]) + 2
     w2 = max(len(r[1]) for r in [("", "mode"), *rows]) + 3
     out = [f"{lane:<{w1}}{mode:<{w2}}{status}" for lane, mode, status in [("lane", "mode", "status"), *rows]]

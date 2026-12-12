@@ -142,7 +142,7 @@ def lane_of(signal: str, tier: str = "celebrity") -> str:
     for prefix in ("narrative", "wallet", "dip"):
         if s.startswith(prefix + ":"):
             return prefix
-    return {"kol-cluster": "cluster", "trend": "trend"}.get(s, "other")
+    return {"kol-cluster": "cluster", "trend": "trend", "established": "established"}.get(s, "other")
 
 
 @dataclass

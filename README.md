@@ -1,3 +1,5 @@
+[Run Solana paper trading without X or tracked wallets and set up hourly check-ins](MARKET.md)
+
 [Start the Jupiter forward test and open the scorecard](JUPITER.md)
 
 **Paper-only release** | [Setup, Telegram commands and limitations](PAPER.md). Live execution is disabled. The paper limits override the legacy sizing examples below.

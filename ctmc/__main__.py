@@ -267,6 +267,7 @@ def main(argv: list[str] | None = None) -> None:
     c = sub.add_parser("check"); c.add_argument("mint")
     tt = sub.add_parser("test-tweet"); tt.add_argument("text"); tt.add_argument("--as", dest="handle", required=True)
     r = sub.add_parser("run")
+    r.add_argument("--market-only",action="store_true", help="Paper trends and manual orders without X or smart wallets")
     r.add_argument("--live", action="store_true")
     r.add_argument("--i-understand-the-risk", dest="ack", action="store_true")
     rp = sub.add_parser("report"); rp.add_argument("--days", type=int, default=30); rp.add_argument("--live", action="store_true")
@@ -350,7 +351,9 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit("Paper-only release. No wallet will be opened.")
         from ctmc.runner import run
         try:
-            asyncio.run(run(cfg, a.live, con))
+            from ctmc.market_only import configure, single_runner
+            with single_runner("data/paper-runner.sqlite"):
+                asyncio.run(run(configure(cfg) if a.market_only else cfg, a.live, con))
         except KeyboardInterrupt:
             con.print("\n[grey50]stopped.[/]")
 

@@ -86,6 +86,7 @@ class ShadowGate:
         lanes = {**DEFAULTS["lanes"], **(cfg.get("lanes") or {})}
         journal = {**DEFAULTS["journal"], **(cfg.get("journal") or {})}
         self.budget, self.keyed, self.clock = budget, keyed, clock
+        self.vet_cost = dict(VET_COST, jupiter=4) if cfg.get("checks",{}).get("strict_orders") else VET_COST
         self.spacing_s = float(lanes["shadow_vet_spacing_s"])
         self.quiet_s = float(lanes["shadow_quiet_after_tweet_s"])
         self.max_wait_s = float(lanes["shadow_max_wait_s"])
@@ -131,7 +132,7 @@ class ShadowGate:
             return None
         if self._last_tweet is not None and now - self._last_tweet < self.quiet_s:
             return None
-        if not self.budget.can(VET_COST):                         # also false while paused
+        if not self.budget.can(self.vet_cost):                         # also false while paused
             return None
         self._out, self._last_take = self._queue.popleft(), now
         item, since, _ = self._out

@@ -41,16 +41,19 @@ class Jupiter:
         self.get = get
         key = os.getenv("JUPITER_API_KEY", "") if key is None else key
         self.headers = {"x-api-key": key} if key else {}
-        self.interval = interval if interval is not None else (1.05 if key else 2.15)
+        self.interval = interval if interval is not None else (1.35 if key else 2.15)
         self.lock = asyncio.Lock()
         self.due = 0.
         self.last_block = 0
+        self.decimals = {}
 
     async def fetch(self, path, **params):
         async with self.lock:
             await asyncio.sleep(max(0., self.due - time.monotonic()))
-            self.due = time.monotonic() + self.interval
-            r = await self.get("jupiter", "https://api.jup.ag/"+path, params=params, headers=self.headers)
+            try:
+                r = await self.get("jupiter", "https://api.jup.ag/"+path, params=params, headers=self.headers)
+            finally:
+                self.due = time.monotonic() + self.interval
             if self.interval and r.status_code == 429:
                 self.due = time.monotonic() + 60
             r.raise_for_status()
@@ -92,6 +95,9 @@ class Jupiter:
             self.last_block = max(self.last_block, anchor)
             for mint in chunk:
                 item = rows.get(mint) or {}
+                decimals = item.get("decimals")
+                if type(decimals) is int and 0 <= decimals <= 18:
+                    self.decimals[mint] = decimals
                 px, block = number(item.get("usdPrice")), number(item.get("blockId"))
                 if px > 0 and block > 0 and abs(anchor-block) <= 150:
                     result[mint] = px

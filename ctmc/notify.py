@@ -211,6 +211,11 @@ class TelegramControl:
                 lines.append(f"{p.symbol} {p.token}: {p.multiple(px):.2f}x · bag ${p.value(px):,.2f} · banked ${p.realized_usd:,.2f}")
             if len(lines) == 1:
                 lines.append("no open positions")
+            if t.cfg.get("market_only"):
+                lines.append("Market-only paper | X and trader wallets off")
+                lines.append("Established watch: " + ", ".join(t.cfg.get("established", {})))
+                lines.append("Leader guard: " + ("blocked" if t.leaders.entries_blocked() else "ready"))
+                lines.append(f"Pending screens: {t.gate.pending if t.gate else 0}")
             if t.bank is not None:
                 lines += t.bank.status_lines(t.broker.cash, t.banked())
             return "\n".join(lines)

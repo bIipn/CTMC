@@ -62,6 +62,9 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
         raise SystemExit("Paper-only release. No wallet will be opened.")
     from ctmc.config import paper_config
     cfg = paper_config(cfg)
+    market_only = cfg.get("market_only", False)
+    if market_only and not os.environ.get("JUPITER_API_KEY"):
+        raise SystemExit("Market-only paper discovery requires JUPITER_API_KEY")
     http = httpx.AsyncClient(timeout=10, limits=httpx.Limits(max_connections=60, max_keepalive_connections=20))
     market = Market(cfg.chain, http)
     mode = "live" if live else "paper"
@@ -84,7 +87,7 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
     for handle in cfg["twitter"].get("exchange_handles", []):
         cfg["celebrities"] = [c for c in cfg["celebrities"] if c["handle"].lower() != handle.lower()]
         cfg["celebrities"].append({"handle": handle, "tier": "exchange"})
-    unresolved = await resolve_ids(cfg["celebrities"], http, id_notes.append)   # fill + verify X user IDs
+    unresolved = [] if market_only else await resolve_ids(cfg["celebrities"], http, id_notes.append)   # fill + verify X user IDs
     hype = HypeChecker(cfg["hype"], http)
     safety = SafetyChecker(cfg["safety"], cfg["clusters"], http)
     if live:
@@ -132,7 +135,7 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
         tasks_extra.append(("shadow checks", trader.shadow_worker))
     # lanes (WP8)
     from ctmc.lanes import banner, registry_count, start
-    for line in banner(cfg, trader.bank, cjournal, registry_count(cfg), live, keyed):
+    for line in banner(cfg, trader.bank, cjournal, 0 if market_only else registry_count(cfg), live, keyed):
         console.print(line, markup=False, emoji=False, highlight=False, soft_wrap=True)
     tasks_extra += start(trader, cjournal, http, budget, cfg, keyed, send=notifier.send_owner)   # Telegram only
 
@@ -151,8 +154,9 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
                                f"(registry: {len(registry.kols)})"
                    + ("" if watched else " — run `python -m ctmc kols import` and `kols discover` to fill it"))
 
-    if cfg["narrative"].get("enabled", True):
-        trader.narrative = Narrative(cfg["celebrities"], cfg["narrative"])
+    if market_only or cfg["narrative"].get("enabled", True):
+        if not market_only:
+            trader.narrative = Narrative(cfg["celebrities"], cfg["narrative"])
         if cfg["narrative"].get("new_token_stream", True):
             async def migrated(mint):
                 await trader.consider(mint, "migration", "PumpPortal migration", signal="migration")
@@ -179,10 +183,39 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
     for warning in trader.bank.viability():
         console.print(f"[yellow]warning:[/] {warning}")
         trader.log("HALT", "-", warning)
-    source = make_source(cfg)
+    source = None if market_only else make_source(cfg)
     feeds = (f"tweets: {'webhook :' + str(cfg.twitter['webhook_port']) if isinstance(source, WebhookSource) else 'X stream'}"
              f" · prices every {cfg.monitor['price_refresh_seconds']}s · flow every {cfg.monitor['metrics_refresh_seconds']}s"
              + (f" · {len(tracker.registry.wallets(cfg['kol']))} smart wallets live" if tracker else ""))
+
+    if market_only:
+        from ctmc.market_only import refresh_leaders, health
+        feeds = "PAPER | Jupiter trends + migration research | X and wallet signals off"
+        if not trader.gate:
+            raise SystemExit("Market-only requires a writable candidate journal")
+
+        async def heartbeat():
+            while True:
+                store.put("paper_health", health(trader))
+                await asyncio.sleep(10)
+
+        async def leader_fallback():
+            await asyncio.sleep(4)
+            while True:
+                await refresh_leaders(trader, market)
+                await asyncio.sleep(10)
+
+        async def watch_established():
+            while True:
+                for symbol, mint in cfg["established"].items():
+                    await trader.consider(mint, "established", f"{symbol} market activity check",
+                                          signal="established", features={"watch": symbol})
+                await asyncio.sleep(3600)
+
+        tasks_extra.insert(0, ("established", watch_established))
+        tasks_extra.extend([("health", heartbeat), ("leader quotes", leader_fallback)])
+    else:
+        tasks_extra.append(("tweets", lambda: source.run(trader.on_tweet)))
 
     async def metrics_loop() -> None:
         while True:
@@ -214,7 +247,7 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                msg = f"{exc.__class__.__name__}: {exc}"
+                msg = exc.__class__.__name__  # secrets may occur in HTTP exception URLs
                 if asyncio.get_running_loop().time() - started > 60:
                     delay, last = 3.0, ""                     # it ran fine for a while: fresh start
                 if msg != last:
@@ -230,7 +263,6 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
 
     with Live(render(trader, mode, feeds), console=console, refresh_per_second=4) as live_ui:
         tasks = [
-            asyncio.create_task(guarded("tweets", lambda: source.run(trader.on_tweet))),
             asyncio.create_task(guarded("prices", lambda: feed.run(trader.on_price))),
             asyncio.create_task(guarded("flow", metrics_loop)),
             *[asyncio.create_task(guarded(name, fn)) for name, fn in tasks_extra],

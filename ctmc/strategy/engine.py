@@ -692,9 +692,17 @@ class Trader:
             return v, snap, conf, profile
 
         if self.cfg["checks"].get("strict_orders"):
+            if self.cfg.get("market_only") and lane == "trend" and snap.market_cap >= 100_000_000:
+                failed(Verdict(False, ["circulating cap at or above $100M"]), "market.large")
+            if lane == "established":
+                if mint not in self.cfg.get("established", {}).values():
+                    failed(Verdict(False, ["mint outside established watchlist"]), "market.invalid")
+                if not (snap.change_m5 > 0 and snap.buys_m5 > snap.sells_m5 and snap.volume_m5 > snap.volume_h1/12):
+                    failed(Verdict(False, ["waiting for rising price, more buys and above-average volume"]), "market.momentum")
             if snap.jupiter_warning:
-                failed(Verdict(False, [snap.jupiter_warning]), "jupiter.audit")
-            if not quoted or not math.isfinite(trip) or trip < 0:
+                code = "market.price" if snap.jupiter_warning.startswith("missing fresh") else "jupiter.audit"
+                failed(Verdict(False, [snap.jupiter_warning]), code)
+            if not isinstance(trip, Exception) and (not quoted or not math.isfinite(trip) or trip < 0):
                 failed(Verdict(False, ["missing or invalid round-trip quote"]), "trip.no_route")
             if snap.token != mint or not all(math.isfinite(x) and x > 0 for x in
                     (snap.price_usd, snap.market_cap, snap.liquidity_usd, snap.volume_h1)):
@@ -742,7 +750,8 @@ class Trader:
             gates.fail("safety.parser")
             return out(replace(parser_error, facts=facts))
         if not cv:
-            gates.fail("clusters.linked")
+            for code in cv.codes or ["clusters.linked"]:
+                gates.fail(code)
             return out(cv if cv.facts else replace(cv, facts=facts))
         if self.hype is not None and self.cfg["hype"].get("confirm_with_grok"):
             h = await self.hype.check(snap.symbol, mint)
@@ -1091,6 +1100,8 @@ class Trader:
             return ""
         for item in self.gate.stale():
             self._unvetted(item, item.pop("code", "budget.stale"))
+        if self.cfg.get("market_only") and self.leaders.entries_blocked():
+            return ""
         item = self.gate.take(buying=bool(self._buying))
         if item is None:
             return ""
@@ -1113,7 +1124,7 @@ class Trader:
             return "requeued"
         exc = task.exception()
         if exc is not None:
-            self._note_once("shadow", f"shadow check failed ({exc.__class__.__name__}: {exc}) — the worker goes on")
+            self._note_once("shadow", f"shadow check failed ({exc.__class__.__name__}) — the worker goes on")
         return "done"
 
     # ── 4. prices ────────────────────────────────────────────

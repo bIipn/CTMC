@@ -33,8 +33,15 @@ class Rpc:
     def __init__(self, url: str | None = None, http: httpx.AsyncClient | None = None):
         self.url = url or os.getenv("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com")
         self.http = http or httpx.AsyncClient(timeout=10)
+        self.lock = asyncio.Lock()
+        self.next_request = 0.0
 
     async def call(self, method: str, params: list):
+        # Pace concurrent holder lookups, including the reverse transaction lookup.
+        clock = asyncio.get_running_loop().time
+        async with self.lock:
+            await asyncio.sleep(max(0, self.next_request - clock()))
+            self.next_request = clock() + 0.14
         r = await self.http.post(self.url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
         r.raise_for_status()
         out = r.json()
@@ -88,7 +95,9 @@ class ClusterAnalyzer:
                 bubbles[f].append(h)
 
         why = []
+        codes = []
         if not people or None in funders or (creator and not creator_funder):
+            codes.append("clusters.unknown")
             why.append(f"funding history incomplete ({sum(bool(f) for f in funders)}/{len(people)} holders)")
         sizes = []
         for funder, group in bubbles.items():
@@ -102,7 +111,9 @@ class ClusterAnalyzer:
             why.append(f"connected-wallet bubble holds {biggest:.1f}% (same funder)")
         if dev_linked > self.r.get("max_dev_linked_pct", 5):
             why.append(f"dev-linked wallets hold {dev_linked:.1f}%")
-        return Verdict(not why, why or [f"largest bubble {biggest:.1f}%, dev-linked {dev_linked:.1f}%"], biggest)
+        if biggest > self.r.get("max_cluster_pct", 12) or dev_linked > self.r.get("max_dev_linked_pct", 5):
+            codes.append("clusters.linked")
+        return Verdict(not why, why or [f"largest bubble {biggest:.1f}%, dev-linked {dev_linked:.1f}%"], biggest, codes=codes)
 
 
 def _first_sol_sender(tx: dict | None, wallet: str) -> str | None:
