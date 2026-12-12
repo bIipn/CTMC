@@ -80,6 +80,15 @@ class Store:
                 self.db.execute(f"ALTER TABLE positions ADD COLUMN {column}")
             except sqlite3.OperationalError:              # already there
                 pass
+        # One current position per mint. A rebuy must not erase the earlier trade from reports.
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS archived_positions AS SELECT * FROM positions WHERE 0;
+        CREATE TRIGGER IF NOT EXISTS archive_rebuy BEFORE UPDATE OF status ON positions
+        WHEN OLD.status='closed' AND NEW.status='open'
+        BEGIN
+            INSERT INTO archived_positions SELECT * FROM positions WHERE token=OLD.token;
+        END;
+        """)
         if self.db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -159,7 +168,8 @@ class Store:
 
     def closed(self, since: float = 0.0) -> list[sqlite3.Row]:
         return list(self.db.execute(
-            "SELECT * FROM positions WHERE status='closed' AND closed_at >= ? ORDER BY closed_at", (since,)))
+            "SELECT * FROM positions WHERE status='closed' AND closed_at >= ? "
+            "UNION ALL SELECT * FROM archived_positions WHERE closed_at >= ? ORDER BY closed_at", (since,since)))
 
     # ── fills ────────────────────────────────────────────────
     def fill(self, token: str, symbol: str, side: str, qty: float, usd: float, price: float,

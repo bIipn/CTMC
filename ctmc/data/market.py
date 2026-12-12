@@ -15,12 +15,12 @@ from typing import Callable
 
 import httpx
 
-from ctmc.constants import USDC
+from ctmc.constants import USDC  # re-export for integrations
+from ctmc.data.jupiter import Jupiter, number, review
 from ctmc.models import PairSnapshot
 
 DEX = "https://api.dexscreener.com"
 MARKS_BATCH = 30             # DexScreener tokens/v1 takes up to 30 addresses per call
-JUP_PRICE = os.getenv("JUPITER_API_URL", "https://api.jup.ag") + "/price/v3"   # needs JUPITER_API_KEY (free tier: 60/min)
 BIRDEYE = "https://public-api.birdeye.so"
 
 
@@ -68,6 +68,7 @@ class Market:
     def __init__(self, chain: str = "solana", http: httpx.AsyncClient | None = None):
         self.chain = chain
         self.cap_observer = None
+        self.jupiter = Jupiter(self._get)
         self.http = http or httpx.AsyncClient(timeout=8, http2=False)
         self.birdeye_key = os.getenv("BIRDEYE_API_KEY", "")
         # pacing hooks, set by the runner: on_call(host, n) before every request, on_limit(host) on HTTP 429
@@ -119,18 +120,23 @@ class Market:
     async def round_trip(self, mint: str, usd: float) -> float:
         """Cost of buying `usd` of a coin and selling it straight back, as a fraction (0.03 = 3%).
         Captures pool fees, price impact and transfer taxes; raises if there is no sell route."""
-        key = os.getenv("JUPITER_API_KEY", "")
-        hdr = {"x-api-key": key} if key else {}
-        base = os.getenv("JUPITER_API_URL", "https://api.jup.ag")
-        q1 = await self._get("jupiter", f"{base}/swap/v1/quote", headers=hdr, params={
-            "inputMint": USDC, "outputMint": mint, "amount": int(usd * 1e6), "slippageBps": 300})
-        q1.raise_for_status()
-        out = int(q1.json()["outAmount"])
-        q2 = await self._get("jupiter", f"{base}/swap/v1/quote", headers=hdr, params={
-            "inputMint": mint, "outputMint": USDC, "amount": out, "slippageBps": 300})
-        q2.raise_for_status()
-        back = int(q2.json()["outAmount"]) / 1e6
-        return max(0.0, 1 - back / usd)
+        return await self.jupiter.round_trip(mint, usd)
+
+    async def entry_snapshot(self, mint):
+        """Use exact mint metadata and a block-checked USD mark for new entries only."""
+        snap, token, prices = await asyncio.gather(self.snapshot(mint), self.jupiter.token(mint),
+                                                    self.jupiter.prices([mint]))
+        if snap is None:
+            return None
+        snap.jupiter_verified = token.get("isVerified") is True
+        snap.jupiter_organic = number(token.get("organicScore")) if token.get("organicScore") is not None else None
+        snap.jupiter_warning = review(token)
+        price = prices.get(mint)
+        if not price or not number(snap.price_usd) or abs(snap.price_usd/price-1) > .05:
+            snap.jupiter_warning = "missing fresh Jupiter price or DEX divergence over 5%"
+        else:
+            snap.price_usd = price
+        return snap
 
     async def search_name(self, keyword: str) -> list[PairSnapshot]:
         """Every coin on our chain whose search hit fits `keyword` (one snapshot per token)."""
@@ -143,14 +149,7 @@ class Market:
         return [s for s in (aggregate_pairs(v, self.chain) for v in by_token.values()) if s]
 
     async def prices(self, mints: list[str]) -> dict[str, float]:
-        """Jupiter aggregated price (all routes) for up to 50 mints in one call."""
-        if not mints:
-            return {}
-        key = os.getenv("JUPITER_API_KEY", "")
-        r = await self._get("jupiter", JUP_PRICE, params={"ids": ",".join(mints[:50])},
-                            headers={"x-api-key": key} if key else {})
-        r.raise_for_status()
-        return {m: float(v["usdPrice"]) for m, v in (r.json() or {}).items() if v and v.get("usdPrice")}
+        return await self.jupiter.prices(mints)
 
     async def marks(self, mints: list[str]) -> dict[str, tuple[float, str, float]]:
         """Price marks for many coins: mint -> (price USD, pair address, that pool's liquidity USD).

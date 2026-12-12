@@ -401,16 +401,17 @@ def test_call_hooks_count_requests_and_report_429():
             return httpx.Response(200, json=load("dexs_tokens_v1.3rows.json"))
         if path == "/latest/dex/search":
             return httpx.Response(200, json={"pairs": load("dexs_token_pairs_v1.4rows.json")})
-        if path.endswith("/swap/v1/quote"):
+        if path.endswith("/swap/v2/order"):
             quotes.append(dict(req.url.params))
             buying = req.url.params["inputMint"] == constants.USDC
-            return httpx.Response(200, json={"outAmount": "1000000" if buying else "48500000"})
+            return httpx.Response(200, json={**dict(req.url.params), "inAmount": req.url.params["amount"], "swapMode":"ExactIn", "outAmount": "1000000" if buying else "48500000"})
         if "/price/" in path:
-            return httpx.Response(200, json={"COIN": {"usdPrice": 1.5}})
+            return httpx.Response(200, json={"COIN": {"usdPrice": 1.5, "blockId":1000}, constants.WSOL: {"blockId":1000}})
         raise AssertionError(f"unexpected request {req.url}")
 
     http = client(handler)
     m, sc = Market(http=http), SafetyChecker(CFG["safety"], http=http)
+    m.jupiter.interval = 0
     m.birdeye_key = ""
 
     async def everything():

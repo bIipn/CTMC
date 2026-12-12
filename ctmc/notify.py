@@ -173,6 +173,8 @@ class TelegramControl:
                 v, snap, _, _ = await t.vet(mint, "manual", size)
                 market = (f"{snap.symbol} | cap ${snap.market_cap:,.0f} | liquidity ${snap.liquidity_usd:,.0f}"
                           if snap else "No market")
+                if snap and snap.jupiter_verified is not None:
+                    market += f" | Jupiter verified {snap.jupiter_verified} | organic {snap.jupiter_organic}"
                 if snap and t.research:
                     pulse = t.research.pulse(mint, time.time())
                     market += (f" | experimental attention {t.research.score(snap, pulse)}/100"

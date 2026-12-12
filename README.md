@@ -1,3 +1,5 @@
+[Start the Jupiter forward test and open the scorecard](JUPITER.md)
+
 **Paper-only release** | [Setup, Telegram commands and limitations](PAPER.md). Live execution is disabled. The paper limits override the legacy sizing examples below.
 
 # CTMC · Crypto Trade Meme Coins

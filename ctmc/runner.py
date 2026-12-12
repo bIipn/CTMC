@@ -111,6 +111,8 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
     tasks_extra: list = []
     # pacing: every market and safety request is counted; a "too many requests" answer pauses discovery
     keyed = bool(os.environ.get("JUPITER_API_KEY"))
+    # Four GETs (metadata, price, buy and reverse quote) share a paced client with the price feed.
+    cfg["checks"]["timeout_seconds"] = max(cfg["checks"]["timeout_seconds"], 9 if keyed else 16)
     budget = Budget(limits(cfg, keyed))
     backoff = cfg["lanes"]["backoff_seconds"]
     for client in (market, safety):

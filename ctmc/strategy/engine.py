@@ -360,6 +360,8 @@ class Trader:
             if snap is not None and all(math.isfinite(v) for v in (snap.market_cap, snap.liquidity_usd, snap.volume_m5, snap.volume_h1)):
                 cand.features["attention_score"] = self.research.score(snap, cand.features)
         if snap is not None:
+            cand.features.update(jupiter_verified=snap.jupiter_verified,
+                                 jupiter_organic=snap.jupiter_organic, jupiter_warning=snap.jupiter_warning)
             cand.symbol, cand.price = snap.symbol or cand.symbol, snap.price_usd
 
     def _record(self, cand: Candidate | None) -> None:
@@ -653,8 +655,11 @@ class Trader:
         started = time.monotonic()
         gates = GateVector()
         try:
+            snapshot = self.market.snapshot
+            if self.cfg["checks"].get("strict_orders"):
+                snapshot = getattr(self.market, "entry_snapshot", snapshot)
             snap, rep, conf, trip = await asyncio.wait_for(asyncio.gather(
-                self.market.snapshot(mint), self.safety.report(mint), self._confluence(mint),
+                snapshot(mint), self.safety.report(mint), self._confluence(mint),
                 self._round_trip(mint, quote_usd), return_exceptions=True), budget)
         except asyncio.TimeoutError:
             gates.fail("vet.timeout")
@@ -687,6 +692,8 @@ class Trader:
             return v, snap, conf, profile
 
         if self.cfg["checks"].get("strict_orders"):
+            if snap.jupiter_warning:
+                failed(Verdict(False, [snap.jupiter_warning]), "jupiter.audit")
             if not quoted or not math.isfinite(trip) or trip < 0:
                 failed(Verdict(False, ["missing or invalid round-trip quote"]), "trip.no_route")
             if snap.token != mint or not all(math.isfinite(x) and x > 0 for x in
@@ -956,6 +963,8 @@ class Trader:
         notes = "".join(f" · {n}" for n in (late_note, gate_note, cost_note, hack_note, caller_note) if n)
         unproven = "[UNPROVEN LANE] " if self.bank.lane_cfg(lane)["discovery"] else ""   # paper force_live only
         if self.cfg["checks"].get("strict_orders"):
+            if snap.jupiter_verified is not None:
+                notes += f" | Jupiter verified {snap.jupiter_verified} | organic {snap.jupiter_organic}"
             elapsed = time.monotonic() - started_entry
             if "attention_score" in cand.features:
                 notes += (f" | attention {cand.features['attention_score']}/100 (experimental)"

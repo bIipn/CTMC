@@ -92,13 +92,35 @@ def breakdown(rows: list, key: str) -> dict[str, dict]:
     return {k: summarize(v) for k, v in sorted(groups.items(), key=lambda kv: -sum(float(r["pnl_usd"] or 0) for r in kv[1]))}
 
 
+def comparison(rows):
+    """Classify by entry source, even if the owner requested the eventual sale."""
+    lines = []
+    for label, manual in (("Your picks", True), ("Automatic", False)):
+        trades = [r for r in rows if bool(_get(r, "lane", "")) and (_get(r, "lane") == "manual") == manual]
+        if not trades:
+            lines.append(f"{label} | no closes")
+            continue
+        pnl = [r["pnl_usd"] for r in trades]
+        deployed = sum(r["cost_usd"] for r in trades)
+        fees = sum(r["fees_usd"] or 0 for r in trades)
+        rate = f"{100*sum(pnl)/deployed:+.2f}% of stakes" if deployed else "unknown stakes"
+        lines.append(f"{label} | {len(pnl)} closed, {sum(x>0 for x in pnl)} wins | "
+                     f"net ${sum(pnl):+.2f} ({rate}) | fees ${fees:.2f} included | "
+                     f"without biggest win ${sum(pnl)-max(0,max(pnl)):+.2f}")
+    unassigned = sum(not _get(r,"lane","") for r in rows)
+    if unassigned:
+        lines.append(f"Unclassified older trades: {unassigned}")
+    return chr(10).join(lines)
+
+
 def text_summary(store, days: int = 30) -> str:
     rows = store.closed(time.time() - days * 86400)
     s = summarize(rows, store.equity_curve(time.time() - days * 86400))
     if not s["n"]:
         return f"no closed trades in the last {days} days"
+    sources = comparison(rows)
     bts = f"{s['best_trade_share_pct']}%" if s["best_trade_share_pct"] is not None else "n/a"
-    return (f"{days}d: {s['n']} trades · PnL ${s['total_pnl']:,.2f} · hit 2x {s['hit_2x_rate']}% · "
+    return (sources + chr(10) + f"{days}d: {s['n']} trades · PnL ${s['total_pnl']:,.2f} · hit 2x {s['hit_2x_rate']}% · "
             f"PF {s['profit_factor']} (without best {s['pf_without_best']}) · best trade = {bts} of profit · "
             f"median {s['median_return_pct']}% / mean {s['mean_return_pct']}% · max DD {s.get('max_drawdown_pct', '—')}%")
 
@@ -140,5 +162,5 @@ def render(store, days: int = 30):
                       f"{m['median_return_pct']}%")
         return t
 
-    return Group(Text(f"CTMC performance · last {days} days", style="bold"), head, "",
+    return Group(Text(f"CTMC performance · last {days} days", style="bold"), head, Text(comparison(rows)), "",
                  table("By signal source", "signal"), table("By exit rule", "exit_code"), table("By profile", "profile"))

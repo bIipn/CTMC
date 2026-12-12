@@ -138,7 +138,7 @@ def elon_tweet(mint=MINT):
 
 
 def status_error(code):
-    req = httpx.Request("GET", "https://quote.invalid/swap/v1/quote")
+    req = httpx.Request("GET", "https://quote.invalid/swap/v2/order")
     return httpx.HTTPStatusError(str(code), request=req, response=httpx.Response(code, request=req))
 
 
@@ -418,15 +418,16 @@ def test_real_parsers_end_to_end():
             return httpx.Response(200, json=load("rugcheck_report_mature_WIF.trimmed.json"))
         if "/token-pairs/v1/" in path:
             return httpx.Response(200, json=load("dexs_token_pairs_v1.4rows.json"))
-        if path.endswith("/swap/v1/quote"):                          # a synthetic quote: 3% lost on the way round
+        if path.endswith("/swap/v2/order"):                          # a synthetic quote: 3% lost on the way round
             quotes.append(int(params["amount"]))
             if params["inputMint"] == constants.USDC:
-                return httpx.Response(200, json={"outAmount": "1000000"})
-            return httpx.Response(200, json={"outAmount": str(int(quotes[-2] * 0.97))})
+                return httpx.Response(200, json={**dict(req.url.params), "inAmount": req.url.params["amount"], "swapMode":"ExactIn", "outAmount": "1000000"})
+            return httpx.Response(200, json={**dict(req.url.params), "inAmount": req.url.params["amount"], "swapMode":"ExactIn", "outAmount": str(int(quotes[-2] * 0.97))})
         raise AssertionError(f"unexpected request {req.url}")
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     m = Market(http=http)
+    m.jupiter.interval = 0
     m.birdeye_key = ""
     cfg = dict(PLAIN, universe=dict(CFG["universe"], min_volume_1h_usd=0, max_mcap_to_liquidity=1e9))  # quiet saved hour
     t = Trader(cfg, PaperBroker(500, EX), m, SafetyChecker(CFG["safety"], http=http))

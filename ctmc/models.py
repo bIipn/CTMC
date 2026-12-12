@@ -32,6 +32,9 @@ class PairSnapshot:
     holders: int = 0
     unique_wallets_1h: int = 0
     fdv: float = 0.0
+    jupiter_verified: bool | None = None
+    jupiter_organic: float | None = None
+    jupiter_warning: str = ""
 
     @property
     def age_hours(self) -> float:
