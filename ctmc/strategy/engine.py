@@ -130,6 +130,10 @@ class Trader:
         self.backed: dict[str, tuple[float, str]] = {}   # mint -> (when, who) celebrity-backed coins
         self.seen: set[tuple[str, str]] = set()          # (tweet id, mint) already handled
         self.lock = asyncio.Lock()
+        self.decisions = {}
+        self.research = None
+        self.exit_locks = {}
+        self.urgent_exits = {}
         self._buying: set[str] = set()                    # mints with a buy in flight
         self._last_tick: dict[str, float] = {}            # mint -> last recorded price-path point
         self.blacklist: dict[str, tuple[float, str]] = {}  # mint -> (until, why): watchdog-flagged coins
@@ -351,12 +355,25 @@ class Trader:
         cand.vetted = cand.gates.first not in FETCH_FAILS   # every static gate ran: a full gate vector
         cand.facts, cand.profile = dict(verdict.facts or {}), profile
         cand.trip, cand.trip_usd = verdict.trip, (verdict.trip_usd if verdict.trip is not None else None)
+        if self.research:
+            cand.features.update(self.research.pulse(cand.mint, time.time()))
+            if snap is not None and all(math.isfinite(v) for v in (snap.market_cap, snap.liquidity_usd, snap.volume_m5, snap.volume_h1)):
+                cand.features["attention_score"] = self.research.score(snap, cand.features)
         if snap is not None:
             cand.symbol, cand.price = snap.symbol or cand.symbol, snap.price_usd
 
     def _record(self, cand: Candidate | None) -> None:
         """Write one candidate row. Never raises and never waits: an error is swallowed and noted
         at most once a minute, and trading goes on."""
+        if cand is not None:
+            if self.research:
+                try:
+                    self.research.record(cand)
+                except Exception as exc:
+                    self._note_once("research", f"Evidence unavailable: {type(exc).__name__}")
+            self.decisions[cand.mint] = f"{cand.symbol} {cand.decision} {cand.reason} | {cand.mint}"
+            if len(self.decisions) > 1000:
+                self.decisions.pop(next(iter(self.decisions)))
         if cand is None or self.cjournal is None:
             return
         before = getattr(self.cjournal, "errors", 0)
@@ -406,6 +423,16 @@ class Trader:
             self._shadow_task.cancel()                    # the post comes first; the check goes back in the queue
         who = f"@{t.handle}"
         tier = self.celebs.tier_of(t.handle)
+        kind = "mention"
+        if self.research and tier != "watchdog":
+            kind = self.research.social(t, extract_coins(t.text, t.links).mints,
+                                        tier == "exchange" and self.cfg["twitter"]["source"] == "x_stream")
+            if kind != "mention":
+                self.log("KOL", who, f"{kind} | observation only | {t.text[:180]}")
+                if tier == "exchange":
+                    return
+        if tier == "exchange":
+            return
         if self.hackguard and tier != "watchdog":
             report = hack_report(t.text, t.handle, self._watched,
                                  (self.cfg.get("hackguard") or {}).get("report_window_chars"))
@@ -418,6 +445,8 @@ class Trader:
         coins = extract_coins(t.text, t.links)            # the links: X puts a t.co short link in the text
         if tier == "watchdog":
             await self.on_watchdog(t, coins)
+            return
+        if kind != "mention":
             return
         if self.narrative and tier == "celebrity":           # narratives come from celebrities, not callers
             words = self.narrative.on_tweet(t.handle, t.text)
@@ -637,7 +666,7 @@ class Trader:
                 gates.values["lookup_failed"] = True
             return Verdict(False, ["no tradable pool found"], gates=gates), None, conf, ""
         mcap, liq = snap.market_cap or None, snap.liquidity_usd
-        gates.values.update(mcap=mcap, liquidity=liq, volume_h1=snap.volume_h1,
+        gates.values.update(mcap=mcap, fdv=getattr(snap, "fdv", 0), liquidity=liq, volume_h1=snap.volume_h1,
                             age_min=snap.age_minutes if snap.created_at_ms else None,
                             ratio=mcap / liq if mcap and liq else None)
         name, prof = self.profile_for(snap)
@@ -657,6 +686,14 @@ class Trader:
                 v = replace(v, trip=float(trip), trip_usd=float(quote_usd))
             return v, snap, conf, profile
 
+        if self.cfg["checks"].get("strict_orders"):
+            if not quoted or not math.isfinite(trip) or trip < 0:
+                failed(Verdict(False, ["missing or invalid round-trip quote"]), "trip.no_route")
+            if snap.token != mint or not all(math.isfinite(x) and x > 0 for x in
+                    (snap.price_usd, snap.market_cap, snap.liquidity_usd, snap.volume_h1)):
+                failed(Verdict(False, ["invalid market data or missing circulating cap"]), "market.invalid")
+            if isinstance(rep, dict) and rep.get("mint") != mint:
+                failed(Verdict(False, ["safety report mint mismatch"]), "safety.incomplete")
         if isinstance(rep, Exception):
             failed(Verdict(False, [f"rugcheck unavailable ({rep.__class__.__name__}) — fail closed"]),
                    "vet.rugcheck_unavailable")
@@ -741,7 +778,7 @@ class Trader:
         need = fixed / (cap - rt)
         room = ceiling if ceiling is not None else min(equity * b.get("max_position_pct", 15) / 100,
                                                        self.broker.cash - equity * b["reserve_pct"] / 100)
-        if need <= room:
+        if need <= room and not c.get("strict_orders"):
             return need, f"raised to ${need:,.0f} so fees + slippage stay under {cap:.0%}"
         return 0.0, f"fees + slippage would eat {fixed / size + rt:.0%} of a ${size:,.0f} position — skipped"
 
@@ -788,6 +825,7 @@ class Trader:
             why = "leader prices stale — guard is blind" if self.leaders.stale() else f"leaders falling ({lead} {chg:+.1f}%)"
             self._skip(cand, mint[:6], "leader.guard", f"{why} — not buying into that")
             return
+        started_entry = time.monotonic()
         self._buying.add(mint)
         try:
             if self._sync_moved():                        # live: cash may count money already gone
@@ -854,6 +892,14 @@ class Trader:
             async with self.lock:
                 if mint in self.positions:
                     return
+                if self.cfg["checks"].get("strict_orders"):
+                    self._check_daily_limit()
+                    if (time.monotonic() - started_entry > self.cfg["checks"]["timeout_seconds"]
+                            or not 0 <= time.time() - snap.ts <= self.cfg["checks"]["timeout_seconds"]
+                            or self.blacklist.get(mint, (0,))[0] > time.time()
+                            or (self.cfg["leader_guard"]["enabled"] and self.leaders.entries_blocked())):
+                        self._skip(cand, sym, "entry.stale", "stale checks or market guard changed")
+                        return
                 if self._sync_moved():                    # live: cash may count money already gone
                     self._skip(cand, sym, "size.vault_moved",
                                "`vault moved` was recorded while the bot runs — restart it before it buys again")
@@ -909,7 +955,18 @@ class Trader:
             smart += f" · {self.smart.consensus(mint).describe()}"
         notes = "".join(f" · {n}" for n in (late_note, gate_note, cost_note, hack_note, caller_note) if n)
         unproven = "[UNPROVEN LANE] " if self.bank.lane_cfg(lane)["discovery"] else ""   # paper force_live only
-        self.log("BUY", sym, f"{unproven}{reason} — ${fill.usd:,.0f} @ {fill.price:.6g}, impact {fill.impact_pct:.2f}%"
+        if self.cfg["checks"].get("strict_orders"):
+            elapsed = time.monotonic() - started_entry
+            if "attention_score" in cand.features:
+                notes += (f" | attention {cand.features['attention_score']}/100 (experimental)"
+                          f" | watched authors 5m {cand.features['authors']}"
+                          f" | repeat posts {cand.features['duplicates']}")
+            cand.latency_s = pos.entry_latency_s or elapsed
+            notes += (f" | checks to fill {elapsed:.2f}s | liquidity ${snap.liquidity_usd:,.0f}"
+                      f" | quote cost {verdict.trip:.2%} | position {fill.usd/te:.2%}"
+                      f" | committed {sum(p.cost_usd for p in self.positions.values())/te:.2%}"
+                      f" | cash ${self.broker.cash:,.2f}")
+        self.log("BUY", sym, f"{unproven}{reason} · PAPER {mint} — ${fill.usd:,.0f} @ {fill.price:.6g}, impact {fill.impact_pct:.2f}%"
                              f"{lag}{mcap}{smart}{notes} · size x{mult:.2g}")
         cand.decision, cand.symbol, cand.size_usd = "buy", sym, fill.usd    # written only once the fill is in
         self._record(cand)
@@ -1061,9 +1118,14 @@ class Trader:
                 for p in list(self.positions.values()):
                     await self.close(p, f"leader {lead} {chg:+.1f}% — out before the followers dump", urgent=True)
             return
+        if not math.isfinite(px) or px <= 0:
+            return
         self.last_px[mint] = px
         pos = self.positions.get(mint)
         if not pos:
+            return
+        if mint in self.urgent_exits:
+            await self.close(pos, self.urgent_exits[mint], urgent=True)
             return
         pos.peak_price = max(pos.peak_price, px)
         ex = self.cfg["exits"]
@@ -1072,8 +1134,8 @@ class Trader:
             self._last_tick[mint] = time.time()
             self.store.tick(mint, px)
 
-        async with self.lock:
-            if mint not in self.positions:
+        async with self.exit_locks.setdefault(mint, asyncio.Lock()):
+            if self.positions.get(mint) is not pos:
                 return
             for s in ladder_sells(pos, px, ex):
                 if s.skip:                                    # rung reached, sale not worth the fee
@@ -1081,6 +1143,12 @@ class Trader:
                     self.log("KOL", pos.symbol, s.reason)
                     continue
                 qty = min(s.qty, pos.qty)
+                if s.initial and hasattr(self.broker, "recovery_qty"):
+                    qty = min(pos.qty, self.broker.recovery_qty(
+                        pos.cost_usd + pos.fees_usd - pos.realized_usd, px, liq))
+                    if qty <= 0:
+                        pos.initial_taken = pos.realized_usd >= pos.cost_usd + pos.fees_usd
+                        continue
                 if qty <= 0:
                     break
                 try:
@@ -1088,21 +1156,21 @@ class Trader:
                 except TradeError as exc:
                     self.log("HALT", pos.symbol, f"ladder sell failed: {exc}")
                     break
-                pos.qty -= qty
+                pos.qty = max(0, pos.qty + fill.qty)
                 pos.realized_usd += -fill.usd
                 pos.fees_usd += getattr(fill, "fee_usd", 0.0)
-                pos.initial_taken |= s.initial
+                pos.initial_taken |= pos.realized_usd >= pos.cost_usd + pos.fees_usd - 1e-8
                 if s.rung:
                     pos.ladder_hits.append(s.rung)
                 if self.store:
-                    self.store.fill(mint, pos.symbol, "sell", qty, -fill.usd, fill.price, fill.impact_pct,
+                    self.store.fill(mint, pos.symbol, "sell", -fill.qty, -fill.usd, fill.price, fill.impact_pct,
                                     getattr(fill, "signature", ""), s.reason)
                     self.store.save_position(pos)
                     self.store.put("cash", self.broker.cash)   # paper restarts from it: a partial sale counts too
-                if not (s.closes or pos.qty <= 0):
+                if pos.qty > 1e-12:
                     self._after_sell()                    # a closing sale sweeps in _finish
-                self.log("SELL", pos.symbol, f"{s.reason} (+${-fill.usd:,.0f})")
-                if s.closes or pos.qty <= 0:
+                self.log("SELL", pos.symbol, f"PAPER {pos.token} · {s.reason} (+${-fill.usd:,.0f})")
+                if pos.qty <= 1e-12:
                     self._finish(pos, "fully laddered out")
                     return
 
@@ -1169,8 +1237,8 @@ class Trader:
 
     async def trim(self, pos: Position, fraction: float, why: str) -> None:
         """Sell a fraction of what's left (keeps the position open)."""
-        async with self.lock:
-            if pos.token not in self.positions or pos.qty <= 0:
+        async with self.exit_locks.setdefault(pos.token, asyncio.Lock()):
+            if self.positions.get(pos.token) is not pos or pos.qty <= 0:
                 return
             qty = pos.qty * fraction
             px = self.last_px.get(pos.token, pos.entry_price)
@@ -1180,37 +1248,53 @@ class Trader:
             except TradeError as exc:
                 self.log("HALT", pos.symbol, f"trim failed — {exc}")
                 return
-            pos.qty -= qty
+            pos.qty = max(0, pos.qty + fill.qty)
             pos.realized_usd += -fill.usd
             pos.fees_usd += getattr(fill, "fee_usd", 0.0)
+            pos.initial_taken |= pos.realized_usd >= pos.cost_usd + pos.fees_usd
             if self.store:
-                self.store.fill(pos.token, pos.symbol, "sell", qty, -fill.usd, fill.price, fill.impact_pct,
+                self.store.fill(pos.token, pos.symbol, "sell", -fill.qty, -fill.usd, fill.price, fill.impact_pct,
                                 getattr(fill, "signature", ""), why)
                 self.store.save_position(pos)
                 self.store.put("cash", self.broker.cash)
+            if pos.qty <= 1e-12:
+                self._finish(pos, why)
+                return
             self._after_sell()
-            self.log("SELL", pos.symbol, f"{why} (sold {fraction:.0%}, +${-fill.usd:,.0f})")
+            self.log("SELL", pos.symbol, f"PAPER {pos.token} · {why} (sold {fraction:.0%}, +${-fill.usd:,.0f})")
 
     async def close(self, pos: Position, why: str, urgent: bool = False) -> None:
-        async with self.lock:
-            if pos.token not in self.positions or pos.qty <= 0:
+        async with self.exit_locks.setdefault(pos.token, asyncio.Lock()):
+            if self.positions.get(pos.token) is not pos or pos.qty <= 0:
                 return
             px = self.last_px.get(pos.token, pos.entry_price)
             liq = self.last_snap[pos.token].liquidity_usd if pos.token in self.last_snap else 0
             try:
                 fill = await self.broker.sell(pos.token, pos.qty, px, liq, urgent=urgent)
             except TradeError as exc:
+                if urgent:
+                    self.urgent_exits[pos.token] = why
                 self.log("HALT", pos.symbol, f"EXIT FAILED — {exc}. Will retry on next tick.")
                 return
             if self.store:
-                self.store.fill(pos.token, pos.symbol, "sell", pos.qty, -fill.usd, fill.price, fill.impact_pct,
+                self.store.fill(pos.token, pos.symbol, "sell", -fill.qty, -fill.usd, fill.price, fill.impact_pct,
                                 getattr(fill, "signature", ""), why)
             pos.realized_usd += -fill.usd
             pos.fees_usd += getattr(fill, "fee_usd", 0.0)
-            pos.qty = 0
+            pos.qty = max(0, pos.qty + fill.qty)
+            if pos.qty > 1e-12:
+                if self.store:
+                    self.store.save_position(pos)
+                    self.store.put("cash", self.broker.cash)
+                if urgent:
+                    self.urgent_exits[pos.token] = why
+                self.log("HALT", pos.symbol, f"partial exit, {pos.qty} remains {pos.token}")
+                return
             self._finish(pos, why)
 
     def _finish(self, pos: Position, why: str) -> None:
+        self.urgent_exits.pop(pos.token, None)
+        self.exit_locks.pop(pos.token, None)
         self.positions.pop(pos.token, None)
         if self.store:
             self.store.tick(pos.token, self.last_px.get(pos.token, pos.entry_price))
@@ -1218,7 +1302,7 @@ class Trader:
         pnl = pos.realized_usd - pos.cost_usd - pos.fees_usd           # net of every fee paid
         self.closed_pnl += pnl
         self._after_sell()                                # the vault line comes just before its sale's line
-        self.log("SELL", pos.symbol, why + (f" · fees ${pos.fees_usd:,.2f}" if pos.fees_usd else ""), pnl)
+        self.log("SELL", pos.symbol, f"PAPER {pos.token} · " + why + (f" · fees ${pos.fees_usd:,.2f}" if pos.fees_usd else ""), pnl)
         if self.store:
             from ctmc.storage import exit_code
             self.store.close_position(pos, why)

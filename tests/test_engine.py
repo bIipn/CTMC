@@ -16,6 +16,8 @@ from ctmc.signals.hype import HypeChecker
 from ctmc.strategy.engine import Trader
 from ctmc.strategy.ladder import ladder_sells
 
+from uuid import uuid4
+
 CFG = config.load(Path(__file__).parents[1] / "config.yaml")
 ELON = "44196397"
 MINT = "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr"
@@ -69,7 +71,7 @@ def trader(market=None, safety=None, cash=1000, fees=False):
 
 
 def elon_tweet(text=f"this is going to be huge pump.fun/coin/{MINT}", **kw):
-    return Tweet(id=str(time.time_ns()), author_id=ELON, text=text, created_at=time.time(), **kw)
+    return Tweet(id=uuid4().hex, author_id=ELON, text=text, created_at=time.time(), **kw)
 
 
 # ── tweet parsing & who counts ────────────────────────────────

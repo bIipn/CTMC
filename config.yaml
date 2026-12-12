@@ -3,8 +3,16 @@
 #  Event-driven: buys fire the moment a watched celebrity tweets a coin.
 # ─────────────────────────────────────────────────────────────
 
-mode: paper            # paper | live   (live needs WALLET_PRIVATE_KEY + --i-understand-the-risk)
+mode: paper            # paper execution only
 chain: solana
+
+# Mandatory ceilings for autonomous paper runs, including private Telegram orders.
+# These override looser legacy strategy settings below. Smaller limits still win.
+paper_limits:
+  max_position_pct: 2
+  max_committed_pct: 8
+  daily_loss_limit_pct: 3
+  max_open_positions: 4
 
 bankroll:
   starting_usd: 500          # paper balance
@@ -32,6 +40,7 @@ vault:
 celebrities: celebrities.yaml
 
 twitter:
+  exchange_handles: [binance, CoinbaseAssets, krakenpro, Bybit_Official, okx]
   source: x_stream           # x_stream (official X API filtered stream) | webhook (any alert service POSTs to us)
   webhook_port: 8787
   max_tweet_age_seconds: 20  # ignore stale tweets (stream reconnects, replays)
@@ -174,6 +183,8 @@ lanes:
   backoff_seconds: 60            # after any "too many requests" answer all discovery work stops this long
   budget: { jupiter_keyed: 48, jupiter_keyless: 24, dexscreener: 240, rugcheck: 10 }   # calls per minute
   promotion: { min_entries: 100, min_days: 45 }   # shown as progress only; nothing is promoted by code yet
+  migration: {mode: shadow, discovery: true, force_live: false, risk_per_trade_pct: 2, max_position_pct: 4, max_buys_per_day: 2}
+  manual:    { mode: live }      # eligible only in paper mode
   celebrity: { mode: live }      # the primary path
   caller:    { mode: live }      # unproven: no finding for or against. `mode: shadow` records without trading
   narrative: { mode: live }      # unproven, as above

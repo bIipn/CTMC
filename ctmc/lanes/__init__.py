@@ -89,7 +89,7 @@ def banner(cfg: dict, bank, cjournal, registry_size: int, live: bool, keyed: boo
     w2 = max(len(r[1]) for r in [("", "mode"), *rows]) + 3
     out = [f"{lane:<{w1}}{mode:<{w2}}{status}" for lane, mode, status in [("lane", "mode", "status"), *rows]]
     store = getattr(bank.vault, "store", None)
-    vault = f"vault: persistent ({getattr(store, 'path', '?')})" if bank.persistent else "vault: in-memory (tests only)"
+    vault = f"vault: persistent ({Path(getattr(store, 'path', '?')).as_posix()})" if bank.persistent else "vault: in-memory (tests only)"
     spacing = float({**DEFAULTS["lanes"], **(cfg.get("lanes") or {})}["shadow_vet_spacing_s"])
     vets = ("shadow vets: OFF - no JUPITER_API_KEY" if not keyed
             else "shadow vets: OFF - the candidate journal is off" if cjournal is None

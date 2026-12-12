@@ -221,6 +221,7 @@ class XFilteredStream:
         want = build_rules(self.handles)
         r = await http.get(f"{self.BASE}/rules", headers=self._headers())
         existing = (r.json().get("data") or []) if r.status_code == 200 else []
+        existing = [x for x in existing if (x.get("tag") or "").startswith("ctmc-celebs-")]
         if sorted(x.get("value") for x in existing) == sorted(want):
             return
         if existing:

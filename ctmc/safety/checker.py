@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+import math
 import httpx
 
 from ctmc.constants import STABLES, WSOL
@@ -229,6 +230,25 @@ class SafetyChecker:
             if code not in codes:
                 codes.append(code)
 
+        if r.get("strict_reports"):
+            if not rep.get("creator") or any(k not in token and k not in rep for k in ("mintAuthority", "freezeAuthority")):
+                fail("safety.incomplete", "creator or authority data missing")
+            for holder in rep.get("topHolders") or []:
+                pct = _num(holder.get("pct"))
+                if not holder.get("owner") or pct is None or not 0 <= pct <= 100:
+                    fail("safety.incomplete", "invalid holder information")
+                    break
+            exempt = {_norm(t) for t in r.get("lp_exempt_market_types", [])}
+            for market in rep.get("markets") or []:
+                if _norm(market.get("marketType", "")) in exempt:
+                    continue
+                depth = pool_depth_usd(market, rep.get("mint"))
+                lock = _num((market.get("lp") or {}).get("lpLockedPct"))
+                if depth is None or not math.isfinite(depth) or depth < 0:
+                    fail("safety.no_market", "unverified pool depth")
+                elif depth >= r.get("lp_min_pool_usd", 5000) and (
+                        lock is None or not r.get("min_lp_locked_or_burned_pct", 90) <= lock <= 100):
+                    fail("safety.lp_locked", "significant pool missing verified lock")
         # ── authorities ──
         if r.get("require_mint_authority_revoked") and (rep.get("mintAuthority") or token.get("mintAuthority")):
             fail("safety.mint_authority", "mint authority NOT revoked (dev can print supply)")

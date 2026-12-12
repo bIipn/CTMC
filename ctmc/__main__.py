@@ -299,6 +299,8 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     _load_dotenv()
     cfg = config.load(a.config)
+    if a.cmd in ("check", "lanes", "test-tweet", "simulate") and not getattr(a, "live", False):
+        cfg = config.paper_config(cfg)
 
     if a.cmd == "check":
         asyncio.run(cmd_check(cfg, a.mint))
@@ -344,8 +346,8 @@ def main(argv: list[str] | None = None) -> None:
         from ctmc.lanes import cmd_lanes
         cmd_lanes(cfg, a, con)
     else:
-        if a.live and not a.ack:
-            sys.exit("Live trading spends real money. Re-run with --i-understand-the-risk.")
+        if a.live or cfg.get("mode") != "paper":
+            sys.exit("Paper-only release. No wallet will be opened.")
         from ctmc.runner import run
         try:
             asyncio.run(run(cfg, a.live, con))

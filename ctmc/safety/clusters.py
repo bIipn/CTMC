@@ -63,7 +63,8 @@ class ClusterAnalyzer:
                 funder = _first_sol_sender(tx, wallet)
         except (httpx.HTTPError, RuntimeError, KeyError, TypeError):
             funder = None
-        self._funder_cache[wallet] = funder
+        if funder:
+            self._funder_cache[wallet] = funder
         return funder
 
     async def analyze(self, holders: list[dict], creator: str | None, pools: set[str]) -> Verdict:
@@ -87,6 +88,8 @@ class ClusterAnalyzer:
                 bubbles[f].append(h)
 
         why = []
+        if not people or None in funders or (creator and not creator_funder):
+            why.append(f"funding history incomplete ({sum(bool(f) for f in funders)}/{len(people)} holders)")
         sizes = []
         for funder, group in bubbles.items():
             members = {h["owner"]: float(h.get("pct") or 0) for h in group}
@@ -113,6 +116,4 @@ def _first_sol_sender(tx: dict | None, wallet: str) -> str | None:
             src = info.get("source")
             if src and src != wallet:
                 return src
-    keys = (tx.get("transaction") or {}).get("message", {}).get("accountKeys") or []
-    payer = keys[0].get("pubkey") if keys and isinstance(keys[0], dict) else (keys[0] if keys else None)
-    return payer if payer and payer != wallet else None
+    return None  # paying a fee is not proof of supplying the wallet funds

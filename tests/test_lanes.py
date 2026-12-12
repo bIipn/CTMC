@@ -513,7 +513,7 @@ def test_banner_names_inert_unproven_and_live_guard(tmp_path):
 
     store = Store(tmp_path / "paper.sqlite")
     persistent = [norm(x) for x in banner(PLAIN, Bankroll(PLAIN, store), None, 0, False, True)]
-    assert f"vault: persistent ({store.path}) · shadow vets: OFF - the candidate journal is off" in persistent
+    assert f"vault: persistent ({store.path.as_posix()}) · shadow vets: OFF - the candidate journal is off" in persistent
     assert "trend shadow nothing recorded - the candidate journal is off" in persistent
     assert store.get("vault") is None                                       # the banner creates no vault row
 

@@ -135,6 +135,8 @@ def live_bot_seen(store, now: float | None = None) -> tuple[float, float] | None
 def lane_of(signal: str, tier: str = "celebrity") -> str:
     """The lane a signal belongs to. Anything the bot cannot place is `other` (record only)."""
     s = signal if isinstance(signal, str) else ""
+    if s == "manual":
+        return "manual"
     if len(s) > 1 and s.startswith("@"):
         return tier if tier in ("celebrity", "caller") else "other"
     for prefix in ("narrative", "wallet", "dip"):
@@ -427,6 +429,10 @@ class Bankroll:
         """live | shadow | off. A dictionary lookup, no I/O. A discovery lane is live only on paper
         and only with `mode: live` plus `force_live: true`; with real money it is always shadow."""
         c = self.lane_cfg(lane)
+        if lane == "migration":
+            return "off" if c.get("mode") == "off" else "shadow"
+        if lane == "manual" and self.live:
+            return "off"
         if c.get("mode") == "off":
             return "off"
         if not c["discovery"]:
@@ -497,6 +503,11 @@ class Bankroll:
             return Allow(False, 0.0, 0.0, "size.vault_short")
         te = max(0.0, _num(banked) - locked)
         cap = self._cap(lane, te) - _num((open_positions.get(mint) or (0.0, ""))[0])
+        if "max_committed_pct" in b:
+            used = sum(cost for cost, _ in open_positions.values())
+            cap = min(cap, te * _num(b["max_committed_pct"]) / 100 - used)
+            if cap <= 0:
+                return Allow(False, 0.0, 0.0, "size.exposure")
         if caution:
             cap = min(cap, te * self._caution_pct() / 100)
         ceiling = max(0.0, min(cap, max(0.0, cash - locked) - te * _num(b["reserve_pct"]) / 100))

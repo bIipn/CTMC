@@ -33,6 +33,8 @@ DEFAULTS: dict = {
         "backoff_seconds": 60,
         "budget": {"jupiter_keyed": 48, "jupiter_keyless": 24, "dexscreener": 240, "rugcheck": 10},
         "promotion": {"min_entries": 100, "min_days": 45},
+        "migration": dict(_DISCOVERY),
+        "manual": {"mode": "live"},
         "celebrity": {"mode": "live"},
         "caller": {"mode": "live"},
         "narrative": {"mode": "live"},
@@ -117,3 +119,23 @@ def load(path: str | Path = "config.yaml") -> Cfg:
         with open(Path(path).parent / celebs, encoding="utf-8") as fh:
             cfg["celebrities"] = yaml.safe_load(fh) or []
     return Cfg(cfg)
+
+
+def paper_config(cfg: Cfg) -> Cfg:
+    """Apply conservative ceilings even to older configs without paper_limits."""
+    import math
+    out = copy.deepcopy(cfg)
+    b = out["bankroll"]
+    for key, limit in dict(max_position_pct=2, max_committed_pct=8,
+                           daily_loss_limit_pct=3, max_open_positions=4).items():
+        values = [out.get("paper_limits", {}).get(key, limit), b.get(key, limit), limit]
+        if not all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in values):
+            raise ValueError(f"invalid paper risk limit {key}")
+        b[key] = min(values)
+    b["risk_per_trade_pct"] = min(b["risk_per_trade_pct"], b["max_position_pct"])
+    out["safety"]["strict_reports"] = True
+    out["clusters"]["enabled"] = True
+    out["checks"].update(round_trip=True, strict_orders=True)
+    out["notify"]["private_only"] = True
+    out["mode"] = "paper"
+    return out

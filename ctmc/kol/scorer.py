@@ -110,13 +110,13 @@ def score_history(txs: list[dict], wallet: str, sol_price_usd: float = 0.0) -> W
     s.tokens_7d = round(len(book) * min(1.0, 7 / days))
     s.trades_7d = round(sum(p.trades for p in book.values()) * min(1.0, 7 / days))
     usd = sol_price_usd or 0.0
-    s.pnl_30d_usd = round(sum(pnl) * usd, 2) if usd else round(sum(pnl), 4)   # SOL if no price given
+    s.pnl_30d_usd = round(sum(pnl) * usd, 2) if usd else 0.0   # Never qualify SOL profit against a USD threshold
     s.avg_position_usd = round(statistics.mean(spent) * usd, 2) if spent and usd else 0.0
     rep = WalletReport(stamp(s, "onchain"), positions=len(book),
                        open_positions=sum(1 for p in book.values() if p.bought > 0 and p.sold < 0.9 * p.bought),
                        best_roi=max(rois, default=0.0), worst_roi=min(rois, default=0.0), sol_price_usd=usd)
     if not usd:
-        rep.notes.append("PnL in SOL (no SOL price given)")
+        rep.notes.append("USD profit unavailable (no SOL price given)")
     if days < 7:
         rep.notes.append(f"only {days:.1f} days of history")
     return rep

@@ -45,9 +45,9 @@ def ladder_sells(pos: Position, price: float, rules: dict) -> list[Sell]:
 
     if not pos.initial_taken and m >= rules.get("take_initial_at_multiple", 2.0):
         # recover the stake AND every fee paid so far (plus this sale's), so the rest really is free
-        need = pos.cost_usd + getattr(pos, "fees_usd", 0.0) + rules.get("est_sell_fee_usd", 0.0)
+        need = max(0, pos.cost_usd - pos.realized_usd + getattr(pos, "fees_usd", 0.0) + rules.get("est_sell_fee_usd", 0.0))
         q = min(qty_left, need / price)
-        out.append(Sell(q, f"{m:.1f}x — initial ${pos.cost_usd:,.0f} + fees pulled out, rest rides free", initial=True))
+        out.append(Sell(q, f"{m:.1f}x — capital recovery attempt", initial=True))
         qty_left -= q
 
     frac = rules.get("ladder_sell_fraction", 0.5)

@@ -59,7 +59,7 @@ def aggregate_pairs(pairs: list[dict], chain: str = "solana") -> PairSnapshot | 
         buys_m5=txns("m5", "buys"), sells_m5=txns("m5", "sells"),
         buys_h1=txns("h1", "buys"), sells_h1=txns("h1", "sells"),
         created_at_ms=min(created) if created else 0,
-        pools=pools, market_cap=_f(deepest, "marketCap") or _f(deepest, "fdv"),
+        pools=pools, market_cap=_f(deepest, "marketCap"), fdv=_f(deepest, "fdv"),
         name=base.get("name", ""),
     )
 
@@ -67,6 +67,7 @@ def aggregate_pairs(pairs: list[dict], chain: str = "solana") -> PairSnapshot | 
 class Market:
     def __init__(self, chain: str = "solana", http: httpx.AsyncClient | None = None):
         self.chain = chain
+        self.cap_observer = None
         self.http = http or httpx.AsyncClient(timeout=8, http2=False)
         self.birdeye_key = os.getenv("BIRDEYE_API_KEY", "")
         # pacing hooks, set by the runner: on_call(host, n) before every request, on_limit(host) on HTTP 429
@@ -86,7 +87,10 @@ class Market:
         r = await self._get("dexscreener", f"{DEX}/token-pairs/v1/{self.chain}/{mint}")
         r.raise_for_status()
         data = r.json()
-        snap = aggregate_pairs(data if isinstance(data, list) else data.get("pairs") or [], self.chain)
+        rows = data if isinstance(data, list) else data.get("pairs") or []
+        if self.cap_observer:
+            rows = [p for p in rows if (p.get("baseToken") or {}).get("address") == mint]
+        snap = aggregate_pairs(rows, self.chain)
         if snap and self.birdeye_key:
             await self._enrich_birdeye(snap)
         return snap
@@ -163,6 +167,11 @@ class Market:
                 mint, price, liq = (p.get("baseToken") or {}).get("address"), _f(p, "priceUsd"), _f(p.get("liquidity"), "usd")
                 if mint in batch and price > 0 and (mint not in out or liq > out[mint][2]):
                     out[mint] = (price, p.get("pairAddress", ""), liq)
+            if self.cap_observer:
+                for p in data if isinstance(data, list) else []:
+                    mint = (p.get("baseToken") or {}).get("address")
+                    if mint in batch and mint in out and p.get("pairAddress") == out[mint][1]:
+                        self.cap_observer(mint, _f(p, "marketCap"), out[mint][2])
         return out
 
     async def _enrich_birdeye(self, s: PairSnapshot) -> None:

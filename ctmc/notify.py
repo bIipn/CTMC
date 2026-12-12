@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import logging
 import time
 
 import httpx
@@ -73,12 +74,14 @@ class Notifier:
 
     async def send(self, text: str, owner_only: bool = False) -> None:
         """To Telegram, and to Discord unless `owner_only` (then only when Telegram is not set up)."""
+        if self.r.get("private_only") and (not self.tg_chat.isdigit() or self.tg_chat != os.getenv("TELEGRAM_OWNER_ID")):
+            return
         telegram = bool(self.tg_token and self.tg_chat)
         if telegram:
             for chunk in [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]:
                 await self._post(f"https://api.telegram.org/bot{self.tg_token}/sendMessage",
                                  {"chat_id": self.tg_chat, "text": chunk, "disable_web_page_preview": True})
-        if self.discord and (not owner_only or not telegram):
+        if self.discord and not self.r.get("private_only") and (not owner_only or not telegram):
             await self._post(self.discord, {"content": text[:1900]})
 
     async def send_owner(self, text: str) -> None:
@@ -111,6 +114,7 @@ class TelegramControl:
     """Long-polls Telegram for commands from the configured chat only."""
 
     HELP = ("/status — positions & equity\n/profit — performance summary\n/pause — stop new buys (exits keep running)\n"
+            "Paste mint or /buy ADDRESS for paper order. /check ADDRESS, /why ADDRESS, /missed, /positions. /sell ADDRESS [percent]. "
             "/resume — allow buys again\n/sellall — sell every position now\n/sell SYMBOL — sell one position now\n"
             "/unblock HANDLE — clear a hack block, caution or compromised mark")
 
@@ -119,13 +123,81 @@ class TelegramControl:
         self.http = http or httpx.AsyncClient(timeout=40)
         self.token = os.getenv("TELEGRAM_BOT_TOKEN", "")
         self.chat = os.getenv("TELEGRAM_CHAT_ID", "")
+        self.owner = os.getenv("TELEGRAM_OWNER_ID", "")
         self.offset = 0
+
+    def accept(self, update):
+        """Claim a fresh private owner message exactly once before dispatch."""
+        msg = update.get("message") or {}
+        sender, chat = msg.get("from", {}), msg.get("chat", {})
+        if (not self.owner or self.owner != self.chat or chat.get("type") != "private"
+                or str(sender.get("id")) != self.owner or str(chat.get("id")) != self.chat
+                or sender.get("is_bot") or not msg.get("text")
+                or any(k in msg for k in ("forward_origin", "forward_date", "edit_date", "via_bot", "sender_chat"))
+                or not -3 <= time.time() - msg.get("date", 0) <= 30):
+            return False
+        store = self.trader.store
+        if store is None:
+            return False
+        with store.txn() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS commands (chat TEXT, msg INTEGER, ts INTEGER, PRIMARY KEY(chat,msg))")
+            db.execute("DELETE FROM commands WHERE ts < ?", (time.time() - 86400,))
+            return db.execute("INSERT OR IGNORE INTO commands VALUES(?,?,?)",
+                              (self.chat, msg["message_id"], msg["date"])).rowcount == 1
+
+    @staticmethod
+    def mint(value):
+        digits = "123456789" "ABCDEFGHJKLMNPQRSTUVWXYZ" "abcdefghijkmnopqrstuvwxyz"
+        if not 32 <= len(value) <= 44 or any(c not in digits for c in value):
+            return False
+        n = 0
+        for c in value:
+            n = n * 58 + digits.index(c)
+        return n > 0 and (n.bit_length()+7)//8 + len(value)-len(value.lstrip("1")) == 32
+
 
     async def handle(self, text: str) -> str:
         t = self.trader
         cmd, *args = (text.strip().split() or [""])
         cmd = cmd.split("@")[0].lower()
-        if cmd == "/status":
+        if self.mint(text.strip()):
+            cmd, args = "/buy", [text.strip()]
+        if cmd in ("/check", "/buy", "/why"):
+            if len(args) != 1 or not self.mint(args[0]):
+                return "Expected one Solana mint address."
+            mint = args[0]
+            if cmd == "/why":
+                return t.research.explain(mint) if t.research else t.decisions.get(mint, "No decision this session.")
+            if cmd == "/check":
+                size = t.bank.quote_size("manual", t.broker.cash, t.banked())
+                v, snap, _, _ = await t.vet(mint, "manual", size)
+                market = (f"{snap.symbol} | cap ${snap.market_cap:,.0f} | liquidity ${snap.liquidity_usd:,.0f}"
+                          if snap else "No market")
+                if snap and t.research:
+                    pulse = t.research.pulse(mint, time.time())
+                    market += (f" | experimental attention {t.research.score(snap, pulse)}/100"
+                               f" | watched authors 5m {pulse['authors']} | repeat posts {pulse['duplicates']}")
+                return f"CHECK ONLY {mint} | {market} | " + ("checks passed" if v else "; ".join(v.reasons))
+            if t.bank.live:
+                return "Manual buying is paper-only."
+            if mint in t.positions:
+                return f"Already held {mint} | {t.positions[mint].qty:g} tokens. No additional order."
+            if mint in t._buying:
+                return "Order already in progress."
+            t.decisions.pop(mint, None)
+            await t.try_buy(mint, "private Telegram request", signal="manual")
+            if mint in t.positions:
+                p = t.positions[mint]
+                return f"FILLED {p.symbol} {mint} | ${p.cost_usd:.2f} at ${p.entry_price:.8g}"
+            return t.decisions.get(mint, "No order placed. Check pause, bans and eligibility.")
+        if cmd == "/missed":
+            from ctmc.jstats import missed
+            if t.cjournal is None:
+                return "Journal unavailable"
+            rows, _ = missed(t.cjournal.rows(None, time.time() - 30*86400))
+            return chr(10).join(f"{x['mint']} {x['max_mult']:.2f}x {x['gates']}"
+                                for x in rows[:10] if not x["incomplete"]) or "No verified misses yet."
+        if cmd in ("/status", "/positions"):
             lines = [f"equity ${t.equity():,.2f} · cash ${t.broker.cash:,.2f} · "
                      f"{'PAUSED' if self.protect and self.protect.halted() else 'active'}"
                      + (" · daily loss limit hit: no new buys until the next UTC day"
@@ -134,7 +206,7 @@ class TelegramControl:
                         if getattr(t, "moved_while_running", False) else "")]
             for p in t.positions.values():
                 px = t.last_px.get(p.token, p.entry_price)
-                lines.append(f"{p.symbol}: {p.multiple(px):.2f}x · bag ${p.value(px):,.2f} · banked ${p.realized_usd:,.2f}")
+                lines.append(f"{p.symbol} {p.token}: {p.multiple(px):.2f}x · bag ${p.value(px):,.2f} · banked ${p.realized_usd:,.2f}")
             if len(lines) == 1:
                 lines.append("no open positions")
             if t.bank is not None:
@@ -153,16 +225,33 @@ class TelegramControl:
             ) if on]
             return "🟢 resumed." + (f" Buys stay stopped by {' and '.join(still)}." if still
                                    else " Buys allowed again.")
-        if cmd == "/sellall":
-            n = len(t.positions)
-            for p in list(t.positions.values()):
-                await t.close(p, "manual: /sellall from Telegram", urgent=True)
-            return f"selling {n} position(s)."
-        if cmd == "/sell" and args:
-            hits = [p for p in t.positions.values() if p.symbol.lower() == args[0].lower().lstrip("$")]
-            for p in hits:
+        if cmd == "/sellall" and not args:
+            if not self.protect:
+                return "Pause unavailable. Use individual sells."
+            self.protect.halt("telegram /sellall")
+            results = await asyncio.gather(*(t.close(p, "manual: /sellall from Telegram", urgent=True)
+                                             for p in list(t.positions.values())), return_exceptions=True)
+            return f"Buys paused. {len(results)} exits attempted. Still held: " + (", ".join(t.positions) or "none")
+        if cmd == "/sell" and len(args) in (1, 2):
+            key = args[0]
+            pct = args[1].removesuffix("%") if len(args) == 2 else "100"
+            if not pct.isascii() or not pct.isdigit() or len(pct)>3 or not 1 <= int(pct) <= 100:
+                return "Use /sell ADDRESS [1-100]"
+            if self.mint(key):
+                hits = [t.positions[key]] if key in t.positions else []
+            else:
+                hits = [p for p in t.positions.values() if p.symbol.lower() == key.lower().lstrip("$")]
+            if len(hits) != 1:
+                return "No unique position. Use /sell with the exact mint from /positions."
+            p = hits[0]
+            before = p.qty
+            if int(pct) == 100:
                 await t.close(p, "manual: /sell from Telegram", urgent=True)
-            return f"selling {hits[0].symbol}." if hits else f"no open position called {args[0]}"
+            else:
+                await t.trim(p, int(pct)/100, "manual: /sell from Telegram")
+            if p.qty >= before:
+                return "Exit unconfirmed. Position still held."
+            return f"selling {p.symbol} completed | {p.token} | sold {before-p.qty:g} | remaining {p.qty:g}"
         if cmd == "/unblock" and args:
             handle = args[0].strip().lstrip("@")
             guard = getattr(t, "hackguard", None)
@@ -175,18 +264,23 @@ class TelegramControl:
         return self.HELP
 
     async def run(self) -> None:
-        if not (self.token and self.chat):
+        if not (self.token and self.chat.isdigit() and self.chat == self.owner):
             await asyncio.Event().wait()
         base = f"https://api.telegram.org/bot{self.token}"
         while True:
             try:
-                r = await self.http.get(f"{base}/getUpdates", params={"timeout": 30, "offset": self.offset})
+                r = await self.http.get(f"{base}/getUpdates", timeout=40, params={"timeout": 30, "offset": self.offset})
+                r.raise_for_status()
                 for u in (r.json() or {}).get("result", []):
                     self.offset = u["update_id"] + 1
                     msg = u.get("message") or {}
-                    if str((msg.get("chat") or {}).get("id")) != str(self.chat) or not msg.get("text"):
+                    if not self.accept(u):
                         continue                         # only YOUR chat can control the bot
-                    reply = await self.handle(msg["text"])
-                    await self.http.post(f"{base}/sendMessage", json={"chat_id": self.chat, "text": reply})
+                    try:
+                        reply = "PAPER | " + await self.handle(msg["text"])
+                    except Exception as exc:
+                        logging.error("Command failed (%s)", type(exc).__name__)
+                        reply = "PAPER | Command interrupted. Check /positions before retrying."
+                    await self.http.post(f"{base}/sendMessage", json={"chat_id": self.chat, "text": reply[:4000], "disable_web_page_preview": True})
             except (httpx.HTTPError, ValueError):
                 await asyncio.sleep(5)

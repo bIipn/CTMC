@@ -73,6 +73,14 @@ class PaperBroker:
         self.net_fee = ex.get("network_fee_usd", 0.20)        # priority + base fee per transaction
         self.max_impact = ex.get("max_price_impact_pct", 3)
 
+    def recovery_qty(self, outstanding, price, liquidity):
+        """Invert the modeled sell curve including pool impact and network fee."""
+        if outstanding <= 0 or price <= 0 or liquidity <= 0:
+            return 0
+        gross = outstanding + self.net_fee
+        denominator = 1 - self.fee - 2 * gross / liquidity
+        return gross / denominator / price if denominator > 0 else 0
+
     async def buy(self, token: str, usd: float, price: float, liquidity_usd: float) -> Fill:
         usd = min(usd, self.cash, max_size_for_impact(liquidity_usd, self.max_impact))
         if usd <= 1:
@@ -83,6 +91,8 @@ class PaperBroker:
         return Fill(usd / fill_price, usd, fill_price, impact * 100, fee_usd=self.net_fee)
 
     async def sell(self, token: str, qty: float, price: float, liquidity_usd: float, urgent: bool = False) -> Fill:
+        if not (price > 0 and liquidity_usd > 0 and qty > 0):
+            raise TradeError("no verified exit liquidity")
         impact = amm_impact(qty * price, liquidity_usd)
         fill_price = price * (1 - impact) * (1 - self.fee)
         usd = qty * fill_price
@@ -124,7 +134,28 @@ class JupiterBroker:
         self.sol_usd = 150.0                  # kept current from the SOL leader feed (for fee accounting)
         self._decimals: dict[str, int] = {USDC: 6}
 
+    async def reconcile(self):
+        """Resolve failures, quarantine uncertain or unaccounted fills for review."""
+        rows = self.store.db.execute("""
+            SELECT id,signature FROM fills f
+            WHERE status IN ('pending','unresolved','confirmed') AND qty=0 AND signature!=''
+            AND NOT EXISTS(SELECT 1 FROM fills g WHERE g.signature=f.signature AND g.qty!=0)
+        """).fetchall()
+        blocked = []
+        for row in rows:
+            sig = row["signature"]
+            status = (await self._rpc("getSignatureStatuses",
+                      [[sig], {"searchTransactionHistory": True}]))["value"][0]
+            if status and status.get("err") and status.get("confirmationStatus") in ("confirmed", "finalized"):
+                self.store.set_fill_status(row["id"], "failed")
+            else:
+                blocked.append(sig)
+        if blocked:
+            raise TradeError(f"{len(blocked)} unreconciled transaction(s); wallet review required")
+
     async def start(self) -> None:
+        if getattr(self, "store", None):
+            await self.reconcile()
         self.sol = await self.sol_balance()
         self.cash = await self.usdc_balance()             # last, at 'confirmed': the runner notes the vault's
                                                           # moved-out total right after this read
@@ -210,11 +241,16 @@ class JupiterBroker:
         """-> (status, signature, meta). status: CONFIRMED | FAILED | DROPPED | UNRESOLVED."""
         tx = self._sign(built)
         last_valid = int(built.get("lastValidBlockHeight") or 0)
-        sig = await self._broadcast(tx)
+        from solders.transaction import VersionedTransaction
+        sig = str(VersionedTransaction.from_bytes(base64.b64decode(tx)).signatures[0])
+        if not self.store:
+            raise TradeError("durable transaction journal required")
         intent = self.store.fill(mint, "", side, 0, 0, 0, 0, sig, reason, status="pending") if self.store else None
         started, last_send, misses_after_expiry = time.monotonic(), time.monotonic(), 0
         result = "UNRESOLVED"
         try:
+            if await self._broadcast(tx) != sig:
+                raise TradeError("signature mismatch; reconcile before retry")
             while time.monotonic() - started < 150:
                 st = (await self._rpc("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}]))["value"][0]
                 if st and st.get("err"):
@@ -224,10 +260,15 @@ class JupiterBroker:
                     tx_full = await self._rpc("getTransaction", [sig, {"encoding": "jsonParsed",
                                               "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}])
                     meta = (tx_full or {}).get("meta") or {}
+                    if not meta or meta.get("err") or not meta.get("postTokenBalances"):
+                        await asyncio.sleep(0.5)
+                        continue
                     meta["_confirm_ms"] = (time.monotonic() - started) * 1000
                     result = "CONFIRMED"
                     return result, sig, meta
-                if last_valid:
+                if st:
+                    misses_after_expiry = 0
+                if last_valid and st is None:
                     height = await self._rpc("getBlockHeight", [{"commitment": "confirmed"}])
                     if height > last_valid:
                         misses_after_expiry += 1
@@ -272,8 +313,10 @@ class JupiterBroker:
         status, sig, meta = await self.send_and_confirm(await self._build(quote), "buy", token)
         if status != "CONFIRMED":
             raise TradeError(f"buy {status.lower()}: {meta.get('err', '')} ({sig})")
-        got = balance_delta(meta, self.wallet, token) or quoted_tokens
-        spent = -balance_delta(meta, self.wallet, USDC) or usd
+        got = balance_delta(meta, self.wallet, token)
+        spent = -balance_delta(meta, self.wallet, USDC)
+        if not (got > 0 and spent > 0):
+            raise TradeError(f"missing buy deltas; reconcile {sig}")
         self.cash -= spent
         return Fill(got, spent, spent / got, impact, sig, quoted_usd=usd, confirm_ms=meta.get("_confirm_ms", 0),
                     fee_usd=self.fee_usd(meta))
@@ -298,8 +341,10 @@ class JupiterBroker:
                 raise
             status, sig, meta = await self.send_and_confirm(built, "sell", token)
             if status == "CONFIRMED":
-                usd = balance_delta(meta, self.wallet, USDC) or int(quote["outAmount"]) / 1e6
-                sold = -balance_delta(meta, self.wallet, token) or qty
+                usd = balance_delta(meta, self.wallet, USDC)
+                sold = -balance_delta(meta, self.wallet, token)
+                if not (sold > 0 and usd > 0):
+                    raise TradeError(f"missing sell deltas; reconcile {sig}")
                 self.cash += usd
                 return Fill(-sold, -usd, usd / sold, float(quote.get("priceImpactPct") or 0) * 100, sig,
                             quoted_usd=int(quote["outAmount"]) / 1e6, confirm_ms=meta.get("_confirm_ms", 0),

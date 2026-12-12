@@ -31,6 +31,7 @@ class PairSnapshot:
     market_cap: float = 0.0
     holders: int = 0
     unique_wallets_1h: int = 0
+    fdv: float = 0.0
 
     @property
     def age_hours(self) -> float:

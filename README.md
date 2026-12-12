@@ -1,3 +1,5 @@
+**Paper-only release** | [Setup, Telegram commands and limitations](PAPER.md). Live execution is disabled. The paper limits override the legacy sizing examples below.
+
 # CTMC · Crypto Trade Meme Coins
 
 A Solana meme-coin trader driven by **celebrity hype that real money backs up**.

@@ -58,6 +58,10 @@ async def run(cfg, live: bool, console: Console) -> None:
 
 
 async def _run(cfg, live: bool, console: Console, store: Store) -> None:
+    if live or cfg.get("mode") != "paper":
+        raise SystemExit("Paper-only release. No wallet will be opened.")
+    from ctmc.config import paper_config
+    cfg = paper_config(cfg)
     http = httpx.AsyncClient(timeout=10, limits=httpx.Limits(max_connections=60, max_keepalive_connections=20))
     market = Market(cfg.chain, http)
     mode = "live" if live else "paper"
@@ -77,6 +81,9 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
                  if k.x_handle and k.role != "celebrity" and k.x_handle.lower() not in listed]
         cfg["celebrities"].extend(extra[: cfg["kol"].get("max_callers_from_registry", 300)])
     id_notes: list[str] = []
+    for handle in cfg["twitter"].get("exchange_handles", []):
+        cfg["celebrities"] = [c for c in cfg["celebrities"] if c["handle"].lower() != handle.lower()]
+        cfg["celebrities"].append({"handle": handle, "tier": "exchange"})
     unresolved = await resolve_ids(cfg["celebrities"], http, id_notes.append)   # fill + verify X user IDs
     hype = HypeChecker(cfg["hype"], http)
     safety = SafetyChecker(cfg["safety"], cfg["clusters"], http)
@@ -85,6 +92,9 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
     trader = build_trader(cfg, broker, market, safety, hype, store, live)   # in between note the vault's moved-out
     trader._sync_moved()                                           # total: that read already lacks it
     require_persistent(trader)
+    from ctmc.research import Research
+    trader.research = Research(store)
+    market.cap_observer = trader.research.mark
     trader.ready = False                                           # no buys until saved state is reconciled
     trader.protect = Protections(cfg["protections"], store)
     trader.postbuy = PostBuyReview(cfg["postbuy"], store, hype, http)
@@ -142,7 +152,9 @@ async def _run(cfg, live: bool, console: Console, store: Store) -> None:
     if cfg["narrative"].get("enabled", True):
         trader.narrative = Narrative(cfg["celebrities"], cfg["narrative"])
         if cfg["narrative"].get("new_token_stream", True):
-            stream = PumpPortalStream(on_new=trader.on_new_token)
+            async def migrated(mint):
+                await trader.consider(mint, "migration", "PumpPortal migration", signal="migration")
+            stream = PumpPortalStream(on_new=trader.on_new_token, on_migration=migrated)
             tasks_extra.append(("pump.fun launches", stream.run))
 
     feed = PriceFeed(market, cfg.monitor["price_refresh_seconds"])
