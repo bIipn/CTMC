@@ -1,0 +1,27 @@
+# Lives on the VM at /opt/ctmc/docker-compose.yml. Secrets live next to it in ctmc.env (never in git).
+services:
+  runner:
+    image: ghcr.io/biipn/ctmc:latest
+    command: ["python", "-m", "ctmc", "run", "--market-only"]
+    env_file: ctmc.env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}   # keeps logs from filling the small disk
+
+  checkin:
+    image: ghcr.io/biipn/ctmc:latest
+    # Hourly health report to your private Telegram chat (MARKET.md "Scheduled private check-ins").
+    command: ["sh", "-c", "sleep 120; while true; do python -m ctmc.checkin --send; sleep 3600; done"]
+    env_file: ctmc.env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    depends_on: [runner]
+    logging:
+      driver: json-file
+      options: {max-size: "2m", max-file: "2"}
