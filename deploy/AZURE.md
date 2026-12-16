@@ -11,37 +11,29 @@ the current terms before you create anything.
 
 ## 1. Create the VM (portal)
 
-- Image Ubuntu Server 24.04 LTS, size **B1s**, authentication **SSH public key**, username e.g. `ctmc`.
+- Image Ubuntu Server 24.04 LTS, size **B1s**, authentication **SSH public key**, username `ctmc`.
 - Inbound ports: **SSH (22) only**. The market-only bot needs no other open port.
+- Advanced tab, **Custom data**: paste `deploy/cloud-init.sh`. It installs Docker, adds swap and makes
+  `/opt/ctmc` on first boot. (`deploy/vm-setup.sh` does the same by hand on a VM that already exists.)
 - Note the public IP.
 
-## 2. One-time setup on the VM
-
-```sh
-scp deploy/vm-setup.sh ctmc@<VM_IP>:
-ssh ctmc@<VM_IP> 'sudo bash vm-setup.sh ctmc'
-```
-
-Then log back in and fill `/opt/ctmc/ctmc.env` (it is chmod 600 and never leaves the VM):
-
-```
-JUPITER_API_KEY=          # required for --market-only (free at portal.jup.ag)
-SOLANA_RPC_URL=           # a Helius or other reliable RPC URL is strongly recommended
-TELEGRAM_BOT_TOKEN=
-TELEGRAM_CHAT_ID=         # your numeric Telegram ID
-TELEGRAM_OWNER_ID=        # same numeric ID
-```
-
-## 3. GitHub secrets (repo Settings, Secrets and variables, Actions)
+## 2. GitHub secrets (repo Settings, Secrets and variables, Actions)
 
 | Secret | Value |
 |---|---|
 | `AZURE_VM_HOST` | the VM's public IP |
 | `AZURE_VM_USER` | `ctmc` |
-| `AZURE_VM_SSH_KEY` | a private key made just for deploys (`ssh-keygen -t ed25519 -f ctmc_deploy`); put `ctmc_deploy.pub` in the VM's `~/.ssh/authorized_keys` |
-| `AZURE_VM_KNOWN_HOSTS` | output of `ssh-keyscan <VM_IP>`, so the job only talks to your VM |
+| `AZURE_VM_SSH_KEY` | the private half of the SSH key the VM was created with |
+| `AZURE_VM_KNOWN_HOSTS` | optional: `ssh-keyscan <VM_IP>`. Without it the first deploy trusts the key the VM shows |
+| `JUPITER_API_KEY` | required (free at portal.jup.ag) |
+| `SOLANA_RPC_URL` | a Helius or other reliable RPC URL; falls back to the public one |
+| `TELEGRAM_BOT_TOKEN` | from @BotFather |
+| `TELEGRAM_CHAT_ID` | your numeric Telegram ID |
+| `TELEGRAM_OWNER_ID` | the same numeric ID |
 
-## 4. Deploy
+Each deploy writes the last five into `/opt/ctmc/ctmc.env` on the VM (readable only by `ctmc`).
+
+## 3. Deploy
 
 Actions tab, **Test, build and deploy to Azure**, **Run workflow** on this branch.
 

@@ -49,11 +49,33 @@ jobs:
         env:
           SSH_KEY: ${{ secrets.AZURE_VM_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.AZURE_VM_KNOWN_HOSTS }}
+          VM_HOST: ${{ secrets.AZURE_VM_HOST }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            # No pinned host key yet: trust the key the VM shows now (first deploy only).
+            ssh-keyscan -t ed25519 "$VM_HOST" > ~/.ssh/known_hosts
+          fi
           chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+
+      - name: Write the bot's keys to the VM
+        env:
+          VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
+          JUPITER_API_KEY: ${{ secrets.JUPITER_API_KEY }}
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+        run: |
+          test -n "$JUPITER_API_KEY" || { echo "JUPITER_API_KEY secret is missing: the bot will not start without it"; exit 1; }
+          # Sent over stdin and written with umask 077, so only the ctmc user can read it.
+          printf 'JUPITER_API_KEY=%s\nSOLANA_RPC_URL=%s\nTELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\nTELEGRAM_OWNER_ID=%s\n' \
+            "$JUPITER_API_KEY" "${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}" \
+            "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_CHAT_ID" "$TELEGRAM_OWNER_ID" \
+            | ssh "$VM" "umask 077 && cat > /opt/ctmc/ctmc.env"
 
       - name: Copy compose file and restart the bot
         env:
