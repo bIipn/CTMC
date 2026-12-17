@@ -1,0 +1,19 @@
+name: Test, build and deploy to Azure
+
+# Stub so GitHub shows the Run workflow button for this workflow.
+# The real test, build and deploy steps live on the claude/azure-deploy branch.
+# When you press Run workflow, pick claude/azure-deploy as the branch:
+# GitHub then runs that branch's copy of this file, not this stub.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick-the-deploy-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "This is only a stub on main. Run the workflow again and pick the claude/azure-deploy branch."
+          exit 1
