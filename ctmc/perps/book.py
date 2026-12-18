@@ -1,0 +1,932 @@
+"""The shared per-book pipeline (docs/PERPS_SPEC.md 6.11): each book's decisions, fills, exits and
+journal, and the shadow run that trades every setup so each filter can be judged on what it removed.
+
+The engine and the backtester drive books only through this module, so a live run and a backtest of the
+same bars make the same decisions. Nothing here places, signs or holds a real order: the paper broker
+models every fill. Decisions use the timestamps passed in; the injected clock only goes to the broker.
+
+Choices the spec leaves open (each the cautious reading):
+  * Every consider() past the `used` check uses up the trigger id, whatever the outcome (a filter refusal
+    included), so one setup id gets one decision per book until it re-arms.
+  * A price that is not a positive number at the decision is a `price_unknown` skip (after passes_variant),
+    before any stop is widened from it.
+  * Room is measured with its sign (`s * (target - price) / |price - stop|`): a fill already past the target
+    has negative room and fails, where the absolute value would read it as room.
+  * A retest needs setup.level and setup.atr; without the level it enters at market, without the ATR the
+    fill fails as `moved` (the retest stop cannot be placed). Live, the retest low is the lowest price seen
+    since the order was queued; with a bar, the bar's low counts too.
+  * fill_pending's in_event is accepted and unused: entries are never planned for an event window (6.8).
+    A price stamped before the order was queued never fills it. A fill the broker refuses (margin) is
+    journaled with the broker's own code and sentence.
+  * Used trigger ids are pruned after 48 h, or after trigger_ttl_h when that is longer, so pruning never
+    re-arms an id early. An id that is not `symbol:side:kind:level` only re-arms by time.
+  * drop_pending journals entries only; a waiting close is dropped quietly (its position stays open and
+    saved, and the exit manager asks again on the next bar). Its code must be a SKIP_CODES code.
+  * A replayed 1m bar (t at or before the position's checked_t) runs neither the price check nor the
+    exits. Exits run only for a bar that ends after the position opened. A bar the broker ignores as
+    untrusted (6.10) is ignored here too: no exits, no shadow fill, no post-exit sample.
+  * post_exit_mfe_r is followed from on_tick, on_bar_1m and on_late_bar stop-outs, over the 1m bars that
+    open at or after the exit and end within post_exit_h of it, and written on the first such bar and on
+    every improvement, to the store and to the ClosedTrade returned earlier (so a backtest sees it too).
+  * The shadow verdict mirrors the book's own pipeline: passes_variant, the price, the widened stop
+    (`stop` when unknown), the room from a widened stop, then plan_trade. features["books"] holds every
+    book whose plan_trade gave a plan with its widened stop, whatever its filter said.
+  * A waiting shadow lapses 60 s after the decision, like a market entry. When no trade was passed to it,
+    the first 1m bar that opens within those 60 s fills it at its open (the backtest's rule); a close the
+    base exits asked for likewise fills at the next price passed, else at the next bar's open. An id is
+    shadowed again once trigger_ttl_h has passed, even while its first shadow is still open. Without a
+    known floor the shadow keeps the setup's stop; a shadow whose stop is not on the losing side of its
+    fill is dropped. Outcomes finished by fill_pending or settle_funding (which return None) are recorded
+    at once and also returned by the next on_bar_1m or on_late_bar for that coin.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+import math
+import time
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from ctmc.perps.config import variant_config
+from ctmc.perps.exits import ExitManager
+from ctmc.perps.models import (SETUP_KINDS, SIDES, SKIP_CODES, STOP_BASES, STOP_REASONS, Action, Bar, ClosedTrade,
+                               Decision, ExitInputs, PendingOrder, Plan, Position, Reject, Setup, ShadowOutcome,
+                               Snapshot, sign)
+from ctmc.perps.paper import PerpsPaperBroker
+from ctmc.perps.risk import RiskGate, liquidation_price, plan_trade, widen_stop
+from ctmc.perps.signals import passes_variant
+
+if TYPE_CHECKING:
+    from ctmc.perps.store import PerpsStore
+
+__all__ = ["Book", "FillResult", "ShadowBook", "decide_all"]
+
+log = logging.getLogger(__name__)
+
+_MARKET_TTL_S = 60.0          # a market entry (and a waiting shadow) lapses after this
+_PRUNE_S = 48 * 3600.0        # used trigger ids are forgotten after this, or the TTL when longer
+_REARM_ATR = 0.5              # a 15m close this many ATR(15m) back past the level re-arms an id
+_RETEST_ATR = 0.25            # a retest stop sits this many ATR(15m) beyond the retest low
+_RETEST_KINDS = ("breakout", "donchian")
+_TRACK_MAX = 200              # stop-outs followed at once per book for the post-exit excursion
+_SHADOW_NAME = "shadow"
+_SHADOW_EQUITY = 10_000.0     # per shadow trade, so margin never refuses one
+_SHADOW_NOTIONAL = 1_000.0    # leverage 1: margin = notional
+_SHADOW_MAX = 500             # shadow trades kept at once (open, and separately waiting for a fill)
+_DONE_MAX = 1_000             # finished shadow outcomes kept per coin until the next bar returns them
+
+_USED = "already traded this level"
+_MOVED = "price moved away"
+_NO_TRADE = "no trade within 60 s"
+_PRICE_UNKNOWN = "price unknown: no usable price to plan the entry from"
+_NO_SNAPSHOT = "price unknown: no snapshot for this coin at the decision"
+_STOP_UNKNOWN = "the stop or its minimum distance is unknown, so no stop can be placed"
+_DROPPED = {"shutdown": "the desk stopped before the order filled"}
+
+
+# --------------------------------------------------------------------------------------------- #
+# small helpers
+
+def _num(x) -> float | None:
+    """x as a finite float, else None (a bool is not a number here, nor an int too large for a float)."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
+    try:
+        v = float(x)
+    except OverflowError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _pos(x) -> float | None:
+    v = _num(x)
+    return v if v is not None and v > 0 else None
+
+
+def _spread(x) -> float | None:
+    v = _num(x)
+    return v if v is not None and 0.0 <= v < 1.0 else None
+
+
+def _when(now, what: str = "now") -> float:
+    v = _num(now)
+    if v is None:
+        raise ValueError(f"{what} must be a finite timestamp, got {now!r}")
+    return v
+
+
+def _floor1(x: float) -> float:
+    """Room rounded down to 0.1 R, so 1.97R never reads as the 2.0R it does not have."""
+    return math.floor(x * 10) / 10 if math.isfinite(x) else x
+
+
+def _stop_of(setup: Setup, basis: str):
+    stops = setup.stops if isinstance(setup.stops, Mapping) else {}
+    return stops.get(basis)
+
+
+def _room(side: str, target, ref: float, stop: float) -> float | None:
+    """Room in R from ref to the target with this stop, with its sign; None = open sky (passes)."""
+    t = _num(target)
+    if t is None:
+        return None
+    dist = abs(ref - stop)
+    if not dist > 0:
+        return -math.inf
+    return sign(side) * (t - ref) / dist
+
+
+def _room_reason(room: float) -> str:
+    if not room > 0:
+        return "no room left: the price is already at or past the target"
+    return f"only {_floor1(room):.1f}R of room to the target once the stop is widened to the floor"
+
+
+def _bar_t(bar) -> int | None:
+    """The open time of a closed whole-minute bar, else None."""
+    if getattr(bar, "closed", None) is not True:
+        return None
+    t = getattr(bar, "t", None)
+    if _num(t) is None or t % 60 != 0:
+        return None
+    return int(t)
+
+
+def _bar_hl(bar) -> tuple[float, float] | None:
+    """(high, low) of a bar whose prices can be trusted (positive, the high and low around the body)."""
+    o, h, l, c = (_pos(getattr(bar, k, None)) for k in ("o", "h", "l", "c"))
+    if o is None or h is None or l is None or c is None or l > min(o, c) or h < max(o, c):
+        return None
+    return h, l
+
+
+def _parse_id(trigger_id) -> tuple[str, str, float] | None:
+    """(symbol, side, level) of an id f"{symbol}:{side}:{kind}:{level}", else None."""
+    if not isinstance(trigger_id, str):
+        return None
+    parts = trigger_id.split(":")
+    if len(parts) != 4 or parts[1] not in SIDES:
+        return None
+    try:
+        level = float(parts[3])
+    except ValueError:
+        return None
+    return (parts[0], parts[1], level) if math.isfinite(level) else None
+
+
+def _partial(exits_cfg: Mapping, setup: Setup, plan: Plan) -> tuple[float | None, float]:
+    """The partial target and share a new position gets (spec 6.11 Partials); none without partial_at."""
+    at = exits_cfg.get("partial_at")
+    if at is None:
+        return None, 0.0
+    s = sign(plan.side)
+    if at == "level":
+        target = _pos(setup.target)
+        px = target if target is not None else plan.fill + s * float(exits_cfg["partial_fallback_r"]) * plan.r_dist
+    else:
+        r = _num(at)
+        if r is None or r <= 0:
+            return None, 0.0
+        px = plan.fill + s * r * plan.r_dist
+    if not (math.isfinite(px) and px > 0):
+        return None, 0.0
+    return px, float(exits_cfg.get("partial_pct", 0.0))
+
+
+def _room_key(room) -> float | None:
+    """A room in R for ranking: open sky (+inf) counts, anything that is not a usable number is None."""
+    if isinstance(room, bool) or not isinstance(room, (int, float)):
+        return None
+    try:
+        v = float(room)
+    except OverflowError:
+        return None
+    return None if math.isnan(v) else v
+
+
+def _rank(setup: Setup, basis: str, index: Mapping[str, int]) -> tuple:
+    """decide_all's order: score, then room for the book's basis (None = minus infinity), then the index
+    in `symbols`, long before short, breakout > pullback > reclaim > donchian; the id breaks exact ties."""
+    score = _num(setup.score)
+    rooms = setup.room_r if isinstance(setup.room_r, Mapping) else {}
+    room = _room_key(rooms.get(basis))
+    return (-score if score is not None else math.inf,
+            -room if room is not None else math.inf,
+            index.get(setup.symbol, len(index)),
+            SIDES.index(setup.side) if setup.side in SIDES else len(SIDES),
+            SETUP_KINDS.index(setup.kind) if setup.kind in SETUP_KINDS else len(SETUP_KINDS),
+            str(setup.symbol), str(setup.trigger_id))
+
+
+@dataclass
+class FillResult:
+    """What one fill_pending call did: the final Decisions, the positions opened, the pieces closed."""
+    decisions: list[Decision] = field(default_factory=list)
+    opened: list[Position] = field(default_factory=list)
+    closed: list[ClosedTrade] = field(default_factory=list)
+
+
+@dataclass
+class _Tracker:
+    """A stop-out followed after the exit for its post-exit excursion."""
+    trade: ClosedTrade
+    s: int
+    r_dist: float
+    until: float
+    best: float | None = None
+
+
+# --------------------------------------------------------------------------------------------- #
+# one book
+
+class Book:
+    """One book: its settings, paper broker, risk gate and exit manager, the orders waiting for a price
+    (at most one per symbol) and the trigger ids it has used. It records every final Decision in its
+    store (when one is attached) and returns it; callers never record decisions themselves."""
+
+    def __init__(self, vcfg: dict, pcfg: dict, store: PerpsStore | None = None, clock=time.time):
+        self.name: str = vcfg["name"]
+        self._strategy: dict = vcfg["strategy"]
+        self._risk: dict = vcfg["risk"]
+        self._exits_cfg: dict = vcfg["exits"]
+        self._costs: dict = pcfg["costs"]
+        self._tz: str = pcfg["timezone"]
+        self._mmr: dict = dict(pcfg["maintenance_margin"])
+        self._max_lev: dict = dict(pcfg["max_leverage"])
+        self._basis: str = self._strategy.get("stop_basis", "15m")
+        if self._basis not in STOP_BASES:
+            raise ValueError(f"book {self.name}: unknown stop basis {self._basis!r}")
+        self._entry_mode = self._strategy.get("entry_mode", "market")
+        if self._entry_mode not in ("market", "retest"):
+            raise ValueError(f"book {self.name}: unknown entry mode {self._entry_mode!r}")
+        self._min_rr = float(self._strategy["min_rr"])
+        self._ttl_s = float(self._strategy["trigger_ttl_h"]) * 3600.0
+        self._retest_min = int(self._strategy.get("retest_minutes", 30))
+        post_h = _num(pcfg.get("post_exit_h", 4))
+        self._post_exit_s = max(0.0, post_h) * 3600.0 if post_h is not None else 0.0
+        self.broker: PerpsPaperBroker = PerpsPaperBroker(self.name, self._costs, self._risk["starting_equity"],
+                                                         self._mmr, store=store, clock=clock)
+        self.gate: RiskGate = RiskGate(self._risk, self._tz)
+        self.exits: ExitManager = ExitManager(self._exits_cfg, self._costs)
+        self.pending: dict[str, PendingOrder] = {}
+        self._store = store
+        self._key = f"trigger_ids:{self.name}"
+        self._used: dict[str, float] = {}
+        self._extreme: dict[str, float] = {}          # retest: the low (long) or high seen since queued
+        self._trackers: OrderedDict[tuple[str, int], _Tracker] = OrderedDict()
+        if store is not None:
+            self.broker.restore()                     # idempotent: the engine may restore again
+            self._used = self._load_used()
+
+    # ------------------------------------------------------------------------------- decisions
+
+    def consider(self, setup: Setup, snap: Snapshot, now: float) -> Decision | None:
+        """Queue an entry for the setup (returns None: the Decision comes when the order fills or lapses)
+        or return the final skip Decision. The trigger id is used up either way."""
+        when = _when(now)
+        if getattr(snap, "symbol", None) != setup.symbol:
+            raise ValueError(f"the snapshot is for {getattr(snap, 'symbol', None)!r}, the setup for {setup.symbol!r}")
+        if self.used(setup.trigger_id, when):
+            return self._decide("skip", setup.symbol, when, "used", _USED, setup)
+        self._use(setup.trigger_id, when)
+        refused, plan = self._assess(setup, snap)
+        if refused is None:
+            refused = self.gate.allow(self.broker, setup, plan, when, self._entries())
+        if refused is not None:
+            return self._decide("skip", setup.symbol, when, refused.code, refused.reason, setup)
+        limit = self._retest_limit(setup, snap)
+        ttl = self._retest_min * 60.0 if limit is not None else _MARKET_TTL_S
+        self.pending[setup.symbol] = PendingOrder(
+            kind="entry", symbol=setup.symbol, variant=self.name, created_at=when, expires_at=when + ttl,
+            setup=setup, plan=plan, limit=limit, venue=snap.venue if isinstance(snap.venue, str) else "")
+        self._extreme.pop(setup.symbol, None)
+        return None
+
+    def note_skip(self, symbol: str, now: float, code: str, reason: str,
+                  setup: Setup | None = None) -> Decision:
+        """Journal a final skip for something the caller chose not to evaluate; the id stays unused."""
+        when = _when(now)
+        if code not in SKIP_CODES:
+            raise ValueError(f"unknown skip code {code!r}")
+        return self._decide("skip", symbol, when, code, str(reason), setup)
+
+    def used(self, trigger_id: str, now: float) -> bool:
+        """True while the id is used: until trigger_ttl_h after its use, or until rearm frees it."""
+        when = _when(now)
+        t = self._used.get(trigger_id) if isinstance(trigger_id, str) else None
+        return t is not None and when - t < self._ttl_s
+
+    def rearm(self, symbol: str, close_15m: float, atr_15m: float | None, now: float) -> None:
+        """Free this symbol's used ids whose level a closed 15m bar went back past by half an ATR(15m)
+        (long id: close < level - 0.5 x ATR), and prune old ids."""
+        when = _num(now)
+        changed = self._prune_used(when) if when is not None else False
+        close, atr = _pos(close_15m), _num(atr_15m)
+        if close is not None and atr is not None and atr >= 0:
+            for tid in list(self._used):
+                parsed = _parse_id(tid)
+                if parsed is None or parsed[0] != symbol:
+                    continue
+                _, side, level = parsed
+                back = close < level - _REARM_ATR * atr if side == "long" else close > level + _REARM_ATR * atr
+                if back:
+                    del self._used[tid]
+                    changed = True
+        if changed:
+            self._save_used()
+
+    # ------------------------------------------------------------------------------- waiting orders
+
+    def fill_pending(self, symbol: str, px: float, ts: float, *, bar: Bar | None = None,
+                     spread_frac: float | None = None, in_event: bool = False) -> FillResult:
+        """Fill the symbol's waiting order at this price if it can (live: each trade, backtest: the next
+        1m open with its bar). An entry at or past its expiry never fills; expire_pending journals it."""
+        po = self.pending.get(symbol)
+        price, when = _pos(px), _num(ts)
+        if po is None or price is None or when is None or when < po.created_at:
+            return FillResult()                       # a price from before the order was queued never fills it
+        if po.kind == "close":
+            return self._fill_close(symbol, price, when, spread_frac)
+        if po.expires_at is not None and po.expires_at <= when:
+            return FillResult()
+        if po.limit is None:
+            return self._fill_market(symbol, po, price, when, spread_frac)
+        return self._fill_retest(symbol, po, price, when, bar, spread_frac)
+
+    def expire_pending(self, now: float) -> list[Decision]:
+        """Journal the entries whose time ran out as skip `expired`."""
+        when = _when(now)
+        out = []
+        for symbol, po in list(self.pending.items()):
+            if po.kind != "entry" or po.expires_at is None or po.expires_at > when:
+                continue
+            del self.pending[symbol]
+            self._extreme.pop(symbol, None)
+            reason = _NO_TRADE if po.limit is None else f"no retest within {self._retest_min} min"
+            out.append(self._decide("skip", symbol, when, "expired", reason, po.setup))
+        return out
+
+    def drop_pending(self, now: float, code: str = "shutdown") -> list[Decision]:
+        """Drop every waiting order (a clean shutdown): entries are journaled as skips, closes go quietly."""
+        when = _when(now)
+        if code not in SKIP_CODES:
+            raise ValueError(f"unknown skip code {code!r}")
+        reason = _DROPPED.get(code, f"the waiting order was dropped ({code})")
+        orders = list(self.pending.items())
+        self.pending.clear()
+        self._extreme.clear()
+        return [self._decide("skip", symbol, when, code, reason, po.setup) for symbol, po in orders
+                if po.kind == "entry"]
+
+    # ------------------------------------------------------------------------------- prices
+
+    def on_tick(self, symbol: str, lo: float, hi: float, ts: float, in_event: bool = False) -> list[ClosedTrade]:
+        pos = self.broker.positions.get(symbol)
+        if pos is None:
+            return []
+        side, r_dist = pos.side, pos.r_dist
+        trades = self.broker.check_tick(symbol, lo, hi, ts, in_event)
+        self._follow(trades, side, r_dist)
+        return trades
+
+    def on_mark(self, symbol: str, mark: float, ts: float) -> list[ClosedTrade]:
+        trade = self.broker.check_liquidation(symbol, mark, ts)
+        return [trade] if trade is not None else []
+
+    def on_bar_1m(self, symbol: str, bar: Bar, xin: ExitInputs, in_event: bool = False) -> list[ClosedTrade]:
+        """A closed 1m bar: the broker's worst-case check, then the exit manager at now = bar.t + 60 (stop
+        moves and flags applied at once, a close queued for the next price), then the stop-outs followed
+        for their post-exit excursion. A minute already checked, or a bar the broker cannot trust (6.10),
+        changes nothing: its close never feeds the exit manager."""
+        t = _bar_t(bar)
+        if t is None or _bar_hl(bar) is None:
+            return []
+        now = t + 60.0
+        out: list[ClosedTrade] = []
+        pos = self.broker.positions.get(symbol)
+        if pos is not None and t > pos.checked_t:
+            side, r_dist = pos.side, pos.r_dist
+            out = self.broker.check_bar(symbol, bar, now, in_event)
+            self._follow(out, side, r_dist)
+            pos = self.broker.positions.get(symbol)
+            if pos is not None and now > pos.opened_at:
+                self._run_exits(symbol, pos, bar, xin, now)
+        self._watch(symbol, bar, t)
+        return out
+
+    def on_late_bar(self, symbol: str, bar: Bar, ts: float) -> list[ClosedTrade]:
+        """A 1m bar that arrived late: checked against the current stop and liquidation price only."""
+        pos = self.broker.positions.get(symbol)
+        if pos is None:
+            return []
+        side, r_dist = pos.side, pos.r_dist
+        trades = self.broker.check_bar(symbol, bar, ts, late=True)
+        self._follow(trades, side, r_dist)
+        return trades
+
+    def settle_funding(self, symbol: str, rate: float, interval_h: float, mark: float, ts: float) -> list[ClosedTrade]:
+        _payment, trade = self.broker.settle_funding(symbol, rate, interval_h, mark, ts)
+        return [trade] if trade is not None else []
+
+    # ------------------------------------------------------------------------------- internals
+
+    def _assess(self, setup: Setup, snap: Snapshot) -> tuple[Reject | None, Plan | None]:
+        """The book's verdict on a setup at the decision, and the plan it would trade: passes_variant, the
+        price, the stop widened to the floor from the price (unknown: `stop`), the room from a widened
+        stop, plan_trade. The first failure is the verdict. The plan comes back whenever plan_trade gives
+        one, so the shadow run can record it even for a book whose filter refused the setup."""
+        refused = passes_variant(setup, snap, self._strategy, self._tz)
+        price = _pos(snap.price)
+        if price is None:
+            return refused or Reject("price_unknown", _PRICE_UNKNOWN), None
+        raw = _stop_of(setup, self._basis)
+        stop = widen_stop(setup.side, price, raw, setup.atr, self._basis, self._strategy, self._risk,
+                          self._costs, snap.spread_frac)
+        if stop is None:
+            return refused or Reject("stop", _STOP_UNKNOWN), None
+        if refused is None and stop != raw:
+            room = _room(setup.side, setup.target, price, stop)
+            if room is not None and not room >= self._min_rr:
+                refused = Reject("room", _room_reason(room))
+        plan = self._plan(setup, snap.spread_frac, stop)
+        if refused is None and isinstance(plan, Reject):
+            refused = plan
+        return refused, plan if isinstance(plan, Plan) else None
+
+    def _plan(self, setup: Setup, spread_frac, stop: float, *, price: float | None = None,
+              maker: bool = False) -> Plan | Reject:
+        """plan_trade with this book's settings; never in an event window (6.8)."""
+        mmr, lev = _num(self._mmr.get(setup.symbol)), _num(self._max_lev.get(setup.symbol))
+        if mmr is None or lev is None:
+            return Reject("leverage", f"no maintenance margin or leverage limit is set for {setup.symbol}")
+        return plan_trade(setup, self._risk, self._costs, mmr, lev, basis=self._basis, spread_frac=spread_frac,
+                          price=price, stop=stop, maker_entry=maker)
+
+    def _entries(self) -> dict[str, PendingOrder]:
+        return {symbol: po for symbol, po in self.pending.items() if po.kind == "entry"}
+
+    def _retest_limit(self, setup: Setup, snap: Snapshot) -> float | None:
+        """The limit price of a retest entry, or None for a market entry (other kinds, no level, or the
+        last price already through the level)."""
+        if self._entry_mode != "retest" or setup.kind not in _RETEST_KINDS:
+            return None
+        level, price = _pos(setup.level), _pos(snap.price)
+        if level is None or price is None or sign(setup.side) * (level - price) > 0:
+            return None
+        return level
+
+    def _fill_market(self, symbol: str, po: PendingOrder, price: float, when: float, spread_frac) -> FillResult:
+        setup = po.setup
+        stop = widen_stop(setup.side, price, _stop_of(setup, self._basis), setup.atr, self._basis,
+                          self._strategy, self._risk, self._costs, spread_frac)
+        plan = None if stop is None else self._plan(setup, spread_frac, stop, price=price)
+        return self._open(symbol, po, plan, when)
+
+    def _fill_retest(self, symbol: str, po: PendingOrder, price: float, when: float, bar,
+                     spread_frac) -> FillResult:
+        setup, limit = po.setup, po.limit
+        s = sign(setup.side)
+        hl = _bar_hl(bar) if bar is not None else None
+        if hl is not None:                            # backtest: the bar's low (long) is the retest low
+            probe, opened = (hl[1] if s > 0 else hl[0]), _pos(bar.o)
+        else:                                         # live (or a bar that cannot be trusted): the price
+            probe, opened = price, None
+        seen = [x for x in (price, probe, self._extreme.get(symbol)) if x is not None]
+        extreme = min(seen) if s > 0 else max(seen)
+        if probe is None or not s * (limit - probe) > 0:        # long: only a trade below the limit fills
+            self._extreme[symbol] = extreme
+            return FillResult()
+        fill = opened if opened is not None and s * (limit - opened) > 0 else limit
+        atr, raw = _num(setup.atr), _num(_stop_of(setup, self._basis))
+        plan = None
+        if atr is not None and atr >= 0 and raw is not None:
+            low_stop = extreme - s * _RETEST_ATR * atr
+            wider = min(raw, low_stop) if s > 0 else max(raw, low_stop)
+            stop = widen_stop(setup.side, fill, wider, atr, self._basis, self._strategy, self._risk,
+                              self._costs, spread_frac)
+            if stop is not None:
+                plan = self._plan(setup, spread_frac, stop, price=fill, maker=True)
+        return self._open(symbol, po, plan, when)
+
+    def _open(self, symbol: str, po: PendingOrder, plan, when: float) -> FillResult:
+        """Open the re-planned entry, or journal why not (`moved`, or the broker's own refusal)."""
+        self.pending.pop(symbol, None)
+        self._extreme.pop(symbol, None)
+        setup = po.setup
+        if not isinstance(plan, Plan):
+            return FillResult(decisions=[self._decide("skip", symbol, when, "moved", _MOVED, setup)])
+        room = _room(setup.side, setup.target, plan.fill, plan.stop)
+        if room is not None and not room >= self._min_rr:
+            return FillResult(decisions=[self._decide("skip", symbol, when, "moved", _MOVED, setup)])
+        partial_px, partial_pct = _partial(self._exits_cfg, setup, plan)
+        pos = self.broker.open(plan, setup, when, partial_px=partial_px, partial_pct=partial_pct, venue=po.venue)
+        if isinstance(pos, Reject):
+            return FillResult(decisions=[self._decide("skip", symbol, when, pos.code, pos.reason, setup)])
+        return FillResult(decisions=[self._decide("enter", symbol, when, "", "", setup, plan)], opened=[pos])
+
+    def _fill_close(self, symbol: str, price: float, when: float, spread_frac) -> FillResult:
+        """A queued close at the price moved against the position (entry slippage and half the spread when
+        known), taker fee. A close for a position already gone is dropped without a trace."""
+        po = self.pending.pop(symbol)
+        pos = self.broker.positions.get(symbol)
+        if pos is None:
+            return FillResult()
+        spread = _spread(spread_frac)
+        slip = self._costs["entry_slippage_bps"] / 1e4 + (spread / 2 if spread is not None else 0.0)
+        fill = price * (1 - sign(pos.side) * slip)
+        return FillResult(closed=[self.broker.close(symbol, fill, when, po.reason, po.fraction)])
+
+    def _run_exits(self, symbol: str, pos: Position, bar: Bar, xin: ExitInputs, now: float) -> None:
+        actions = self.exits.on_bar_close(pos, bar, xin, now)
+        moves = [a for a in actions if a.kind != "close"]
+        if moves:
+            self.broker.apply(symbol, moves, now)
+        for act in actions:
+            if act.kind == "close":
+                self._queue_close(symbol, act, now)
+
+    def _queue_close(self, symbol: str, act: Action, now: float) -> None:
+        if symbol in self.pending:                    # a close already waits: the first one stands
+            return
+        fraction = _num(act.fraction)
+        self.pending[symbol] = PendingOrder(kind="close", symbol=symbol, variant=self.name, created_at=now,
+                                            reason=act.reason,
+                                            fraction=fraction if fraction is not None and 0 < fraction <= 1 else 1.0)
+
+    def _decide(self, action: str, symbol: str, when: float, code: str = "", reason: str = "",
+                setup: Setup | None = None, plan: Plan | None = None) -> Decision:
+        """Build one final Decision, record it when a store is attached, and return it."""
+        d = Decision(ts=when, symbol=symbol, variant=self.name, action=action, code=code, reason=reason, plan=plan)
+        if setup is not None:
+            d.side, d.kind, d.score = setup.side, setup.kind, _num(setup.score)
+            d.trigger_id = setup.trigger_id if isinstance(setup.trigger_id, str) else ""
+            d.reasons = list(setup.reasons or [])
+            d.blockers = dict(setup.blockers or {})
+            d.components = dict(setup.components or {})
+            d.features = copy.deepcopy(setup.features) if isinstance(setup.features, dict) else {}
+        if self._store is not None:
+            self._store.record_decision(d)
+        return d
+
+    # trigger ids -----------------------------------------------------------------------------
+
+    def _use(self, trigger_id, when: float) -> None:
+        if not isinstance(trigger_id, str) or not trigger_id:
+            return                                    # an id-less setup cannot be told apart: not kept
+        self._used[trigger_id] = when
+        self._prune_used(when)
+        self._save_used()
+
+    def _prune_used(self, when: float) -> bool:
+        keep = max(_PRUNE_S, self._ttl_s)
+        old = [tid for tid, t in self._used.items() if when - t >= keep]
+        for tid in old:
+            del self._used[tid]
+        return bool(old)
+
+    def _load_used(self) -> dict[str, float]:
+        raw = self._store.get(self._key, {})
+        if not isinstance(raw, Mapping):
+            log.warning("book %s: the saved trigger ids are not a mapping; starting with none", self.name)
+            return {}
+        out: dict[str, float] = {}
+        for tid, t in raw.items():
+            when = _num(t)
+            if isinstance(tid, str) and tid and when is not None:
+                out[tid] = when
+        return out
+
+    def _save_used(self) -> None:
+        if self._store is not None:
+            self._store.put(self._key, dict(self._used))
+
+    # post-exit excursion -----------------------------------------------------------------------
+
+    def _follow(self, trades: list[ClosedTrade], side: str, r_dist: float) -> None:
+        """Start following each stop-out among `trades` (the position's side and R distance, read before
+        the check closed it)."""
+        rd = _pos(r_dist)
+        if self._post_exit_s <= 0 or rd is None:
+            return
+        for trade in trades:
+            if trade.reason not in STOP_REASONS:
+                continue
+            closed_at = _num(trade.closed_at)
+            if closed_at is None or _pos(trade.exit) is None:
+                continue
+            key = (trade.id, trade.piece)
+            self._trackers[key] = _Tracker(trade, sign(side), rd, closed_at + self._post_exit_s)
+            self._trackers.move_to_end(key)
+            while len(self._trackers) > _TRACK_MAX:
+                self._trackers.popitem(last=False)
+
+    def _watch(self, symbol: str, bar: Bar, t: int) -> None:
+        """Fold one closed 1m bar into every stop-out of this symbol still being followed."""
+        if not self._trackers:
+            return
+        prices = _bar_hl(bar)
+        hi, lo = prices if prices is not None else (None, None)
+        for key, tr in list(self._trackers.items()):
+            trade = tr.trade
+            if trade.symbol != symbol:
+                continue
+            if t + 60 > tr.until:                     # past the window: done
+                del self._trackers[key]
+                continue
+            if t < trade.closed_at:
+                continue
+            extreme = hi if tr.s > 0 else lo
+            if extreme is None:
+                continue
+            value = max(0.0, tr.s * (extreme - trade.exit)) / tr.r_dist
+            if tr.best is None or value > tr.best:
+                tr.best = value
+                if not isinstance(trade.meta, dict):
+                    trade.meta = {}
+                trade.meta["post_exit_mfe_r"] = value
+                if self._store is not None:
+                    self._store.update_trade_meta(trade.id, trade.piece, {"post_exit_mfe_r": value})
+            if t + 60 >= tr.until:                    # the last bar of the window
+                del self._trackers[key]
+
+
+def decide_all(books: Sequence[Book], setups: Sequence[Setup], snaps: Mapping[str, Snapshot],
+               now: float, symbols: Sequence[str]) -> list[Decision]:
+    """Every book considers the boundary's setups best first, so the best setups take the slots and the
+    entries already queued count against the limits; the order never depends on which coin's data
+    arrived first. A setup without a snapshot is journaled `price_unknown` (its id stays unused)."""
+    when = _when(now)
+    index: dict[str, int] = {}
+    for i, symbol in enumerate(symbols):
+        index.setdefault(symbol, i)
+    out: list[Decision] = []
+    for book in books:
+        basis = book._basis
+        for setup in sorted(setups, key=lambda st: _rank(st, basis, index)):
+            snap = snaps.get(setup.symbol) if isinstance(snaps, Mapping) else None
+            if snap is None:
+                out.append(book.note_skip(setup.symbol, when, "price_unknown", _NO_SNAPSHOT, setup))
+                continue
+            d = book.consider(setup, snap, when)
+            if d is not None:
+                out.append(d)
+    return out
+
+
+# --------------------------------------------------------------------------------------------- #
+# the shadow run
+
+@dataclass
+class _Shadow:
+    setup: Setup
+    verdicts: dict[str, str]
+    books: dict[str, dict]
+    created_at: float
+    broker: PerpsPaperBroker | None = None
+    close: str | None = None          # the exit reason of a close waiting for the next price
+    close_at: float = 0.0             # when that close was asked for
+
+
+class ShadowBook:
+    """Every setup with a stop for the default basis traded on paper, one shadow per trigger id: base
+    exits, no gate and no portfolio limits, checked on closed 1m bars only, each through its own store-less
+    broker. On close it records a ShadowOutcome with each book's verdict, for the filter attribution."""
+
+    def __init__(self, pcfg: dict, books: Sequence[Book], store: PerpsStore | None = None):
+        variants = pcfg.get("variants")
+        if isinstance(variants, Mapping) and "base" in variants:
+            base = variant_config(pcfg, "base")
+        else:
+            base = {"name": "base", "risk": pcfg["risk"], "strategy": pcfg["strategy"], "exits": pcfg["exits"]}
+        self._strategy: dict = base["strategy"]
+        self._risk: dict = base["risk"]
+        self._exits_cfg: dict = base["exits"]
+        self._costs: dict = pcfg["costs"]
+        self._mmr: dict = dict(pcfg["maintenance_margin"])
+        self._basis: str = self._strategy.get("stop_basis", "15m")
+        if self._basis not in STOP_BASES:
+            raise ValueError(f"the shadow run: unknown stop basis {self._basis!r}")
+        self._ttl_s = float(self._strategy["trigger_ttl_h"]) * 3600.0
+        self._exits = ExitManager(self._exits_cfg, self._costs)
+        self._books = list(books)
+        self._store = store
+        self._pending: OrderedDict[int, _Shadow] = OrderedDict()     # by sequence number: an id shadowed
+        self._open: OrderedDict[int, _Shadow] = OrderedDict()        # again after its TTL may still be open
+        self._seq = 0
+        self._seen: dict[str, float] = {}
+        self._done: dict[str, list[ShadowOutcome]] = {}
+
+    def consider(self, setup: Setup, snap: Snapshot, now: float) -> None:
+        """Queue a shadow trade for the setup (filled at the next price) with every book's verdict. A
+        snapshot for another coin (or none) is a caller bug, as in Book.consider: the verdicts need it."""
+        when = _when(now)
+        if getattr(snap, "symbol", None) != setup.symbol:
+            raise ValueError(f"the snapshot is for {getattr(snap, 'symbol', None)!r}, the setup for {setup.symbol!r}")
+        if _pos(_stop_of(setup, self._basis)) is None:
+            return
+        self._expire(when)
+        tid = setup.trigger_id if isinstance(setup.trigger_id, str) else ""
+        seen = self._seen.get(tid) if tid else None
+        if seen is not None and when - seen < self._ttl_s:
+            return
+        verdicts: dict[str, str] = {}
+        books: dict[str, dict] = {}
+        for book in self._books:
+            refused, plan = book._assess(setup, snap)
+            verdicts[book.name] = refused.code if refused is not None else ""
+            if plan is not None:
+                books[book.name] = {"cost_r": plan.cost_r, "leverage": plan.leverage, "cap": plan.cap,
+                                    "stop_pct": abs(plan.fill - plan.stop) / plan.fill}
+        if tid:
+            self._seen[tid] = when
+        while len(self._pending) >= _SHADOW_MAX:
+            _, old = self._pending.popitem(last=False)
+            log.warning("shadow run: too many shadow trades waiting; dropped %s", old.setup.trigger_id)
+        self._seq += 1
+        self._pending[self._seq] = _Shadow(setup, verdicts, books, when)
+
+    def fill_pending(self, symbol: str, px: float, ts: float, bar: Bar | None = None,
+                     spread_frac: float | None = None) -> None:
+        """Fill this coin's waiting shadow closes and entries at the next price."""
+        price, when = _pos(px), _num(ts)
+        if price is None or when is None:
+            return None
+        self._done.setdefault(symbol, []).extend(self._fill(symbol, price, when, spread_frac))
+        if len(self._done[symbol]) > _DONE_MAX:
+            del self._done[symbol][:-_DONE_MAX]
+        return None
+
+    def on_bar_1m(self, symbol: str, bar: Bar, xin: ExitInputs, in_event: bool = False) -> list[ShadowOutcome]:
+        """A closed 1m bar for every open shadow of this coin: the broker's check, then the base exits.
+        Returns the outcomes finished since the last call for this coin. A bar the broker cannot trust
+        (6.10) fills nothing and runs no exits."""
+        out = self._done.pop(symbol, [])
+        t = _bar_t(bar)
+        if t is None or _bar_hl(bar) is None:
+            return out
+        now = t + 60.0
+        out.extend(self._fill(symbol, float(bar.o), float(t), None))     # no trade passed since: the open
+        for key, sh in list(self._open.items()):
+            if sh.setup.symbol != symbol:
+                continue
+            pos = sh.broker.positions.get(symbol)
+            if pos is not None:
+                if t <= pos.checked_t:
+                    continue
+                sh.broker.check_bar(symbol, bar, now, in_event)
+                pos = sh.broker.positions.get(symbol)
+            if pos is None:
+                done = self._finish(key, sh)
+                if done is not None:
+                    out.append(done)
+                continue
+            if now > pos.opened_at:
+                actions = self._exits.on_bar_close(pos, bar, xin, now)
+                moves = [a for a in actions if a.kind != "close"]
+                if moves:
+                    sh.broker.apply(symbol, moves, now)
+                closes = [a for a in actions if a.kind == "close"]
+                if closes and sh.close is None:
+                    sh.close, sh.close_at = closes[0].reason, now
+        return out
+
+    def on_late_bar(self, symbol: str, bar: Bar, ts: float) -> list[ShadowOutcome]:
+        out = self._done.pop(symbol, [])
+        for key, sh in list(self._open.items()):
+            if sh.setup.symbol != symbol:
+                continue
+            if symbol in sh.broker.positions:
+                sh.broker.check_bar(symbol, bar, ts, late=True)
+            if symbol not in sh.broker.positions:
+                done = self._finish(key, sh)
+                if done is not None:
+                    out.append(done)
+        return out
+
+    def settle_funding(self, symbol: str, rate: float, interval_h: float, mark: float, ts: float) -> None:
+        for key, sh in list(self._open.items()):
+            if sh.setup.symbol != symbol:
+                continue
+            if symbol in sh.broker.positions:
+                sh.broker.settle_funding(symbol, rate, interval_h, mark, ts)
+            if symbol not in sh.broker.positions:
+                self._finish_later(key, sh)
+        return None
+
+    # ------------------------------------------------------------------------------- internals
+
+    def _fill(self, symbol: str, price: float, when: float, spread_frac) -> list[ShadowOutcome]:
+        """Fill this coin's waiting shadow closes (asked for at or before `when`) and entries (decided at or
+        before `when`, within 60 s) at this price; returns the outcomes the closes finished."""
+        out = []
+        for key, sh in list(self._open.items()):
+            if sh.setup.symbol != symbol or sh.close is None or sh.close_at > when:
+                continue
+            pos = sh.broker.positions.get(symbol)
+            if pos is not None:
+                fill = price * (1 - sign(pos.side) * self._slip(spread_frac))
+                sh.broker.close(symbol, fill, when, sh.close, 1.0)
+            done = self._finish(key, sh)
+            if done is not None:
+                out.append(done)
+        for key, sh in list(self._pending.items()):
+            if sh.setup.symbol != symbol or sh.created_at > when:
+                continue
+            del self._pending[key]
+            if sh.created_at + _MARKET_TTL_S <= when:
+                continue                              # no price within 60 s of the decision: lapsed
+            self._start(key, sh, price, when, spread_frac)
+        return out
+
+    def _slip(self, spread_frac) -> float:
+        spread = _spread(spread_frac)
+        return self._costs["entry_slippage_bps"] / 1e4 + (spread / 2 if spread is not None else 0.0)
+
+    def _expire(self, when: float) -> None:
+        for key, sh in list(self._pending.items()):
+            if sh.created_at + _MARKET_TTL_S <= when:
+                del self._pending[key]
+        for tid, t in list(self._seen.items()):
+            if when - t >= self._ttl_s:
+                del self._seen[tid]
+
+    def _start(self, key: int, sh: _Shadow, price: float, when: float, spread_frac) -> None:
+        """Open the shadow trade: the next price plus entry slippage, the default-basis stop widened to the
+        base floor from the fill, leverage 1 and $1,000, never rejected."""
+        setup = sh.setup
+        s = sign(setup.side)
+        fill = price * (1 + s * self._slip(spread_frac))
+        raw = _pos(_stop_of(setup, self._basis))
+        mmr = _num(self._mmr.get(setup.symbol))
+        stop = None
+        if raw is not None:
+            stop = widen_stop(setup.side, fill, raw, setup.atr, self._basis, self._strategy, self._risk,
+                              self._costs, spread_frac)
+            stop = raw if stop is None else stop
+        if mmr is None or not 0 < mmr < 1:
+            log.warning("shadow run: %s not traded: no usable maintenance margin for %s", setup.trigger_id,
+                        setup.symbol)
+            return
+        if stop is None or not s * (fill - stop) > 0:
+            log.info("shadow run: %s not traded: no usable stop on the losing side of the fill", setup.trigger_id)
+            return
+        plan = self._plan(setup, price, fill, stop, mmr)
+        broker = PerpsPaperBroker(_SHADOW_NAME, self._costs, _SHADOW_EQUITY, self._mmr)
+        partial_px, partial_pct = _partial(self._exits_cfg, setup, plan)
+        pos = broker.open(plan, setup, when, partial_px=partial_px, partial_pct=partial_pct)
+        if isinstance(pos, Reject):
+            log.info("shadow run: %s not traded: %s", setup.trigger_id, pos.reason)
+            return
+        sh.broker = broker
+        while len(self._open) >= _SHADOW_MAX:
+            _, old = self._open.popitem(last=False)
+            log.warning("shadow run: too many open shadow trades; dropped %s unrecorded", old.setup.trigger_id)
+        self._open[key] = sh
+
+    def _plan(self, setup: Setup, ref: float, fill: float, stop: float, mmr: float) -> Plan:
+        """The shadow plan: plan_trade's step-4 arithmetic at leverage 1 and $1,000, taker entry."""
+        s = sign(setup.side)
+        taker = self._costs["taker_fee"]
+        stop_fill = stop * (1 - s * self._costs["stop_slippage_bps"] / 1e4)
+        qty = _SHADOW_NOTIONAL / fill
+        fees = _SHADOW_NOTIONAL * taker + qty * stop_fill * taker
+        planned = qty * s * (fill - stop_fill) + fees
+        cost = fees + qty * abs(stop - stop_fill) + qty * abs(fill - ref)
+        return Plan(symbol=setup.symbol, side=setup.side, leverage=1.0, margin=_SHADOW_NOTIONAL,
+                    notional=_SHADOW_NOTIONAL, qty=qty, fill=fill, stop=stop, stop_fill=stop_fill,
+                    liq_price=liquidation_price(setup.side, fill, 1.0, mmr), fees_est=fees, planned_loss=planned,
+                    r_dist=abs(fill - stop), cost_usd=cost, cost_r=cost / planned, cap=0.0, basis=self._basis,
+                    maker=False)
+
+    def _finish(self, key: int, sh: _Shadow) -> ShadowOutcome | None:
+        """Record the outcome of a shadow whose position is fully closed."""
+        self._open.pop(key, None)
+        rows = sh.broker.recent_positions(1) if sh.broker is not None else []
+        if not rows:
+            return None
+        row, setup = rows[0], sh.setup
+        features = copy.deepcopy(setup.features) if isinstance(setup.features, dict) else {}
+        features["books"] = copy.deepcopy(sh.books)
+        outcome = ShadowOutcome(
+            trigger_id=setup.trigger_id, symbol=setup.symbol, side=setup.side, kind=setup.kind,
+            ts=_num(setup.ts) if _num(setup.ts) is not None else sh.created_at,
+            score=_num(setup.score), opened_at=row.opened_at, closed_at=row.closed_at, entry=row.entry,
+            exit=row.exit, net_r=row.r_multiple, reason=row.reason, mfe_r=row.mfe_r, mae_r=row.mae_r,
+            blockers=list(setup.blockers or {}), verdicts=dict(sh.verdicts),
+            components=dict(setup.components or {}), features=features)
+        if self._store is not None:
+            self._store.record_shadow(outcome)
+        return outcome
+
+    def _finish_later(self, key: int, sh: _Shadow) -> None:
+        """Record now; hand the outcome back with the coin's next bar (fill_pending returns None)."""
+        outcome = self._finish(key, sh)
+        if outcome is None:
+            return
+        done = self._done.setdefault(sh.setup.symbol, [])
+        done.append(outcome)
+        if len(done) > _DONE_MAX:
+            del done[0]
