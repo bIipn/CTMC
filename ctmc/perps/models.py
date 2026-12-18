@@ -80,6 +80,11 @@ def sign(side: str) -> int:
     raise ValueError(f"unknown side {side!r}")
 
 
+class StoreError(Exception):
+    """A database file this code may not use (another schema version, or tables it did not create).
+    The file is never altered; the caller stops with this message (docs/PERPS_SPEC.md 6.12, 6.15)."""
+
+
 @dataclass(slots=True)
 class Bar:
     """One OHLCV candle. buy_v is taker-buy base volume: None when the source does not give it."""
@@ -174,6 +179,7 @@ class FeedStatus:
     ok: bool
     last_ts: float | None = None
     detail: str = ""           # for example "blocked in this region (HTTP 451)"
+    symbol: str = ""           # set on a per-symbol row (trades); "" for a whole-source row
 
 
 @dataclass(slots=True)
@@ -442,7 +448,7 @@ class Action:
     """What the exit manager wants done to a position."""
     kind: str                # move_stop | close | flag
     reason: str              # move_stop: the code a hit would carry; close: EXIT_REASONS code;
-                             # flag: stop_breakeven | trend_flip
+                             # flag: stop_breakeven | trend_flip | event_protect
     price: float | None = None    # new stop price (move_stop) or reference price (close)
     fraction: float = 1.0         # share of the open qty to close (close only)
 

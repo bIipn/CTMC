@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 
 from ctmc.perps.models import (ENTRY_MODES, EVENT_KINDS, FILTER_BLOCKERS, REGIMES, SETUP_KINDS,
                                STOP_BASES, SYMBOLS, TIMEFRAMES)
@@ -220,17 +221,18 @@ def merge(base: dict, over: dict | None) -> dict:
     return out
 
 
-def _check_known(over, defaults: dict, path: tuple[str, ...] = ()) -> None:
+def _check_known(over, defaults: dict, path: tuple[str, ...] = (), prefix: str = "") -> None:
     """Reject setting names that PERPS_DEFAULTS does not have at the same path (a typo would
-    otherwise run a different experiment than the one registered in docs/PERPS_SPEC.md section 7)."""
+    otherwise run a different experiment than the one registered in docs/PERPS_SPEC.md section 7).
+    `prefix` goes in front of the names in messages ("variants.no_be." inside a book)."""
     if not isinstance(over, dict):
         return
     for key, value in over.items():
         here = path + (key,)
-        name = ".".join(str(p) for p in here)
+        name = prefix + ".".join(str(p) for p in here)
         if path in FREE_MAPS:
             if not isinstance(key, str):
-                raise ValueError(f"perps setting {'.'.join(path)} keys must be strings, got {key!r}")
+                raise ValueError(f"perps setting {prefix}{'.'.join(path)} keys must be strings, got {key!r}")
             continue
         if here == ("variants",):
             if value is None:
@@ -251,14 +253,14 @@ def _check_known(over, defaults: dict, path: tuple[str, ...] = ()) -> None:
                         raise ValueError(f"perps variant {book} has unknown section {section!r}")
                     if section == "strategy":
                         continue            # checked against PASS_KEYS in validate()
-                    _check_known(sec_over, defaults[section], (section,))
+                    _check_known(sec_over, defaults[section], (section,), f"variants.{book}.")
             continue
         if key not in defaults:
             raise ValueError(f"perps setting {name} is unknown")
         if isinstance(defaults[key], dict) and value is not None:
             if not isinstance(value, dict):
                 raise ValueError(f"perps setting {name} must be a mapping")
-            _check_known(value, defaults[key], here)
+            _check_known(value, defaults[key], here, prefix)
 
 
 def perps_section_config(section: dict | bool | None) -> dict:
@@ -322,7 +324,14 @@ def _num(value, name: str, lo: float | None = None, hi: float | None = None, all
          strict_lo: bool = False) -> None:
     if value is None and allow_none:
         return
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"perps setting {name} must be a finite number, got {value!r}")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:               # a YAML integer of hundreds of digits: no float holds it
+        raise ValueError(f"perps setting {name} must be a finite number, got an integer too large "
+                         f"for a float") from None
+    if not finite:
         raise ValueError(f"perps setting {name} must be a finite number, got {value!r}")
     if lo is not None and (value < lo or (strict_lo and value == lo)):
         raise ValueError(f"perps setting {name} must be {'>' if strict_lo else '>='} {lo}, got {value!r}")
@@ -350,7 +359,7 @@ def _choice(value, name: str, allowed) -> None:
 def _subset(values, name: str, allowed, nonempty: bool = False) -> None:
     if not isinstance(values, list) or (nonempty and not values):
         raise ValueError(f"perps setting {name} must be a {'non-empty ' if nonempty else ''}list")
-    bad = [v for v in values if v not in allowed]
+    bad = [v for v in values if not isinstance(v, str) or v not in allowed]     # a nested list is no value
     if bad or len(set(values)) != len(values):
         raise ValueError(f"perps setting {name} must hold distinct values from {sorted(allowed)}, got {values!r}")
 
@@ -364,8 +373,17 @@ def _hours(value, name: str) -> None:
         _num(h, name, 0, 24)
 
 
+# A clock time "HH:MM", 00:00 to 23:59 (ASCII digits only).
+_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def _clock(value, end: bool = False) -> bool:
+    """True for "HH:MM" text; an end may also be "24:00", the end of the day."""
+    return isinstance(value, str) and (_CLOCK.fullmatch(value) is not None or (end and value == "24:00"))
+
+
 def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: str) -> None:
-    top = max(pcfg["max_leverage"].values())
+    top = max(pcfg["max_leverage"][sym] for sym in SYMBOLS)
     _num(risk["starting_equity"], f"{where}risk.starting_equity", 0, strict_lo=True)
     _num(risk["margin_usd"], f"{where}risk.margin_usd", 0, strict_lo=True)
     _choice(risk["size_mode"], f"{where}risk.size_mode", ("fit_leverage", "fixed", "fit_margin"))
@@ -378,6 +396,9 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     if any(a <= b for a, b in zip(ladder, ladder[1:])):
         raise ValueError(f"perps setting {where}risk.leverage_ladder must descend")
     _num(risk["max_loss_usd"], f"{where}risk.max_loss_usd", 0, strict_lo=True)
+    if not isinstance(risk["risk_by_score"], list):
+        raise ValueError(f"perps setting {where}risk.risk_by_score must be a list of [min score, loss cap] rows "
+                         f"([] for none), got {risk['risk_by_score']!r}")
     last = -math.inf
     for band in risk["risk_by_score"]:
         if not (isinstance(band, list) and len(band) == 2):
@@ -421,11 +442,15 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
         _num(w, f"{where}strategy.trend_weights.{tf}", 0, strict_lo=True)
     for tf, pair in strategy["trend_ema"].items():
         _choice(tf, f"{where}strategy.trend_ema timeframe", TIMEFRAMES)
-        if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, int) and not isinstance(p, bool)
-                                                                   and p >= 2 for p in pair) and pair[0] < pair[1]):
-            raise ValueError(f"perps setting {where}strategy.trend_ema.{tf} must be [fast, slow] with 2 <= fast < slow")
+        shape = f"perps setting {where}strategy.trend_ema.{tf} must be [fast, slow] with 2 <= fast < slow"
+        if not (isinstance(pair, list) and len(pair) == 2):
+            raise ValueError(shape)
+        for p in pair:                   # whole, finite periods (a period of hundreds of digits is a typo)
+            _int(p, f"{where}strategy.trend_ema.{tf}", 2)
+        if pair[0] >= pair[1]:
+            raise ValueError(shape)
     for key in ("ema_fast", "ema_slow"):
-        _num(strategy[key], f"{where}strategy.{key}", 2)
+        _int(strategy[key], f"{where}strategy.{key}", 2)
     if strategy["ema_fast"] >= strategy["ema_slow"]:
         raise ValueError(f"perps setting {where}strategy.ema_fast must be below ema_slow")
     regimes = strategy["allowed_regimes"]
@@ -433,7 +458,8 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
         raise ValueError(f"perps setting {where}strategy.allowed_regimes must list every kind {list(SETUP_KINDS)}")
     for kind, allowed in regimes.items():
         _subset(allowed, f"{where}strategy.allowed_regimes.{kind}", REGIMES)
-    _num(strategy["breakout_lookback_h"], f"{where}strategy.breakout_lookback_h", 0, strict_lo=True)
+    # At most a day: with 1m decision bars a longer Donchian needs more closed bars than the 1m store keeps (1500).
+    _num(strategy["breakout_lookback_h"], f"{where}strategy.breakout_lookback_h", 0, 24, strict_lo=True)
     _num(strategy["base_max_atr"], f"{where}strategy.base_max_atr", 0, strict_lo=True)
     _int(strategy["breakout_lookback"], f"{where}strategy.breakout_lookback", 2)
     _num(strategy["chase_atr"], f"{where}strategy.chase_atr", 0, strict_lo=True)
@@ -447,6 +473,8 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     _num(strategy["min_volume_z"], f"{where}strategy.min_volume_z", allow_none=True)
     _num(strategy["funding_crowded_8h"], f"{where}strategy.funding_crowded_8h", 0)
     for key in ("liq_climax_floor_usd", "tick"):
+        for sym in strategy[key]:
+            _choice(sym, f"{where}strategy.{key} symbol", SYMBOLS)
         for sym in pcfg["symbols"]:
             _num(strategy[key].get(sym), f"{where}strategy.{key}.{sym}", 0, strict_lo=True)
     _hours(strategy["hours_pt"], f"{where}strategy.hours_pt")
@@ -506,6 +534,9 @@ def validate(pcfg: dict) -> None:
         ZoneInfo(pcfg["timezone"])
     except Exception as exc:                      # unknown key, bad type or missing tz data
         raise ValueError(f"perps.timezone {pcfg['timezone']!r} is not a known time zone") from exc
+    for key in ("max_leverage", "maintenance_margin"):
+        for sym in pcfg[key]:
+            _choice(sym, f"{key} symbol", SYMBOLS)
     for sym in SYMBOLS:
         _num(pcfg["max_leverage"][sym], f"max_leverage.{sym}", 1, 200)
         _num(pcfg["maintenance_margin"][sym], f"maintenance_margin.{sym}", 0, 0.5, strict_lo=True)
@@ -534,6 +565,9 @@ def validate(pcfg: dict) -> None:
         _num(rcfg[key], f"regime.{key}", 0, 1)
     if rcfg["range_adx"] > rcfg["trend_adx"]:
         raise ValueError("perps setting regime.range_adx must not exceed regime.trend_adx")
+    if rcfg["chop_er"] >= rcfg["trend_er"]:
+        raise ValueError("perps setting regime.chop_er must be below regime.trend_er, or one efficiency ratio "
+                         "would read as chop and as trend at once")
     ecfg = pcfg["events"]
     for kind, window in ecfg["windows_min"].items():
         _choice(kind, "events.windows_min kind", EVENT_KINDS)
@@ -543,10 +577,17 @@ def validate(pcfg: dict) -> None:
             _num(m, f"events.windows_min.{kind}", 0, 600)
     if set(ecfg["windows_min"]) != set(EVENT_KINDS):
         raise ValueError(f"perps setting events.windows_min must list every kind {list(EVENT_KINDS)}")
-    for window in ecfg["fixed_windows_et"]:
-        if not (isinstance(window, list) and len(window) == 2
-                and all(isinstance(t, str) and len(t) == 5 and t[2] == ":" for t in window)):
-            raise ValueError("perps setting events.fixed_windows_et must hold [\"HH:MM\", \"HH:MM\"] pairs")
+    windows = ecfg["fixed_windows_et"]
+    if not isinstance(windows, list) or not windows:
+        # The fail-closed fallback when no calendar is known (spec 6.5): an empty list would switch it off.
+        raise ValueError("perps setting events.fixed_windows_et must be a non-empty list of [\"HH:MM\", \"HH:MM\"] "
+                         "pairs: they block entries around US releases when no calendar is known")
+    for window in windows:
+        if not (isinstance(window, list) and len(window) == 2 and _clock(window[0]) and _clock(window[1], end=True)):
+            raise ValueError(f"perps setting events.fixed_windows_et must hold [\"HH:MM\", \"HH:MM\"] pairs "
+                             f"(00:00 to 23:59; an end may be 24:00), got {window!r}")
+        if window[0] >= window[1]:
+            raise ValueError(f"perps setting events.fixed_windows_et window {window!r} must start before it ends")
     vb = pcfg["volume_baseline"]
     for key in ("weekday_samples", "weekend_samples", "min_samples"):
         _int(vb[key], f"volume_baseline.{key}", 1, 60)
@@ -584,7 +625,8 @@ def validate(pcfg: dict) -> None:
     for key in ("meme_h1_pct", "meme_h24_pct", "perps_h1_pct", "cooldown_h"):
         _num(alerts[key], f"alerts.{key}", 0, strict_lo=True)
     _int(alerts["max_per_hour"], "alerts.max_per_hour", 1)
-    if not isinstance(alerts["trade_books"], list) or any(b not in pcfg["variants"] for b in alerts["trade_books"]):
+    books = alerts["trade_books"]
+    if not isinstance(books, list) or any(not isinstance(b, str) or b not in pcfg["variants"] for b in books):
         raise ValueError("perps alerts.trade_books must list books from perps.variants")
     news = pcfg["news"]
     _url(news["calendar_url"], "news.calendar_url")
@@ -613,6 +655,9 @@ def validate(pcfg: dict) -> None:
         unknown = set(over or {}) - set(_SECTIONS)
         if unknown:
             raise ValueError(f"perps variant {name} has unknown sections {sorted(unknown)}")
+        for section, sec_over in (over or {}).items():
+            if sec_over is not None and not isinstance(sec_over, dict):     # null keeps the registered overrides
+                raise ValueError(f"perps setting variants.{name}.{section} must be a mapping, got {sec_over!r}")
         for key in ((over or {}).get("strategy") or {}):
             if key not in PASS_KEYS:
                 raise ValueError(f"perps variants.{name}.strategy.{key} changes the shared signal: "

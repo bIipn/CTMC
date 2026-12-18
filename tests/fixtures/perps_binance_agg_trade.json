@@ -1,0 +1,5 @@
+[
+  {"stream": "btcusdt@aggTrade", "data": {"e": "aggTrade", "s": "BTCUSDT", "p": "97050.10", "q": "0.015", "T": 1797595229001, "m": false}},
+  {"stream": "ethusdt@aggTrade", "data": {"e": "aggTrade", "s": "ETHUSDT", "p": "3605.21", "q": "1.250", "T": 1797595229002, "m": true}},
+  {"stream": "solusdt@aggTrade", "data": {"e": "aggTrade", "s": "SOLUSDT", "p": "212.345", "q": "40", "T": 1797595229003, "m": false}}
+]

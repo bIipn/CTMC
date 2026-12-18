@@ -1,0 +1,16 @@
+{
+  "ack": {"success": true, "ret_msg": "subscribe", "conn_id": "CONN_1", "req_id": "", "op": "subscribe"},
+  "pong": {"success": true, "ret_msg": "pong", "conn_id": "CONN_1", "op": "ping"},
+  "pushes": [
+    {"topic": "allLiquidation.BTCUSDT", "type": "snapshot", "ts": 1893455990500, "data": [
+      {"T": 1893455990310, "s": "BTCUSDT", "S": "Sell", "v": "0.25", "p": "101250.5"},
+      {"T": 1893455990120, "s": "BTCUSDT", "S": "Buy", "v": "1.004", "p": "100980.1"}
+    ]},
+    {"topic": "allLiquidation.ETHUSDT", "type": "snapshot", "ts": 1893455992500, "data": [
+      {"T": 1893455992250, "s": "ETHUSDT", "S": "Buy", "v": "12.5", "p": "3890.42"}
+    ]},
+    {"topic": "allLiquidation.SOLUSDT", "type": "snapshot", "ts": 1893455994500, "data": [
+      {"T": 1893455994001, "s": "SOLUSDT", "S": "Sell", "v": "310", "p": "201.337"}
+    ]}
+  ]
+}

@@ -1,0 +1,14 @@
+[
+  {"universe": [
+    {"name": "BTC"},
+    {"name": "ETH"},
+    {"name": "ATOM"},
+    {"name": "SOL"}
+  ]},
+  [
+    {"funding": "0.0000125", "openInterest": "28734.51862", "markPx": "104251.0", "oraclePx": "104263.0", "midPx": "104250.5", "dayNtlVlm": "2318845123.4417"},
+    {"funding": "-0.0000041", "openInterest": "612034.1952", "markPx": "3891.4", "oraclePx": "3892.1", "midPx": "3891.45", "dayNtlVlm": "1203348877.0215"},
+    {"funding": "0.0000125", "openInterest": "1734552.08", "markPx": "4.3521", "oraclePx": "4.3534", "midPx": "4.3522", "dayNtlVlm": "2287341.881"},
+    {"funding": "0.0000213", "openInterest": "3290115.42", "markPx": "187.32", "oraclePx": "187.35", "midPx": "187.325", "dayNtlVlm": "402277611.3901"}
+  ]
+]

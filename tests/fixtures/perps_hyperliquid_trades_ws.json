@@ -1,0 +1,4 @@
+{"channel": "trades", "data": [
+  {"coin": "BTC", "side": "B", "px": "104251.0", "sz": "0.01523", "time": 1797595230412, "hash": "HASH_1", "tid": 50111, "users": ["USER_A", "USER_B"]},
+  {"coin": "BTC", "side": "A", "px": "104250.0", "sz": "0.2", "time": 1797595230498, "hash": "HASH_2", "tid": 50112, "users": ["USER_B", "USER_A"]}
+]}

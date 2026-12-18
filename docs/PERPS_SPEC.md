@@ -14,6 +14,17 @@ windows block entries only; extension is signed and measured in ATR(1h); the vol
 books are compared on what they took and skipped, not only on shared trigger ids; and settings reject
 typos.
 
+**Revision 2.2** after the Phase 1 build, which is complete and verified. The bugs found in the
+frozen code (`config.py`, `feeds/base.py`) are fixed. This revision records the contract decisions
+taken while integrating: the trail-proven rule for flipped trades (6.10), the atomic funding
+liquidation (6.10, 6.12), `close(meta=)` (6.10), `maker` and `notional` in trade meta (3, 6.10,
+6.13), `resample(until=)` (6.1), `target_levels` as of the trigger bar's open (6.4), Donchian last
+among tied levels (6.4), `FeedStatus.symbol` (3), `rest_reach_s` in the source protocol (6.14), a
+Binance 403 is a rate limit (6.14), and no entries planned inside event windows (6.8, 6.11). Where
+this file and the built code disagreed, the code won and the text now says what the code does: the
+exact leverage band edges, the settings that validation refuses, the store's tables and refusals,
+and the details of the statistics.
+
 BTC, ETH and SOL perpetual futures, long and short, scanned around the clock and traded **on
 paper only**. Several books trade the same signals in separate simulated accounts. Each book
 differs from `base` in **one** setting, so a difference in results has one cause. A shadow run
@@ -22,9 +33,10 @@ replays history through the same code. An hourly Telegram desk report and instan
 the results.
 
 This file is the contract between the modules. Shapes live in `ctmc/perps/models.py`, settings
-and their defaults in `ctmc/perps/config.py`. If this file and those two disagree, the code wins
-and this file gets fixed. Both files are frozen during a build phase: a builder who needs a
-change reports it instead of making it.
+and their defaults in `ctmc/perps/config.py`, and the feed source protocol in
+`ctmc/perps/feeds/base.py`. If this file and that code disagree, the code wins and this file gets
+fixed. The three files are frozen during a build phase: a builder who needs a change reports it
+instead of making it.
 
 ---
 
@@ -117,7 +129,10 @@ ctmc/checkin.py    CLI that builds and sends the desk report (keeps its name for
 
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
-feeds, news, polymarket, history (amend), charts (built). Phase 2: features, signals, book.
+feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are done and verified
+(revision 2.2). Phase 2: features, signals, book, built against revision 2.2 under the same rule:
+`models.py`, `config.py` and `feeds/base.py` stay frozen, and a builder who needs a change there
+reports it.
 Phase 3: backtest; alerts with desk and checkin (one owner). Phase 4 (integration owner): engine,
 cli, `ctmc/env.py`, the `perps` dispatch in `ctmc/__main__.py`, `config.yaml`, README,
 `docs/PERPS.md` and the compose `perps` service.
@@ -141,7 +156,8 @@ file stands alone.
   open interest (base), day volume. Property `funding_8h`.
 - `BookSnapshot(bids, asks)`: best first, `(px, sz)`. Properties `mid`, `spread_frac`.
 - `Liquidation(side, px, sz)`: `side` is the side of the **liquidated position**.
-- `FeedStatus(source, kind, ok, last_ts, detail)`.
+- `FeedStatus(source, kind, ok, last_ts=None, detail="", symbol="")`: `symbol` is set on a
+  per-symbol row (trades) and is `""` for a row about the whole source.
 - `TrendState(tf, direction, strength, note)`: direction +1 / -1 / 0, strength 0..1. Property
   `known` is False when `note == INSUFFICIENT` ("insufficient history"); unknown is never "flat".
 - `Snapshot`: section 6.6.
@@ -162,14 +178,24 @@ file stands alone.
   of the last 1m bar `check_bar` processed, so a replay after a crash never pays funding twice or
   re-checks a bar against a stop that moved after it. Property `riding` is True when the stop sits at
   or beyond entry (long: `stop >= entry`). A position is **proven** when `trail_active` or
-  `breakeven_done` is set (6.9).
+  `breakeven_done` is set (6.9). `meta` holds what the broker copies from the plan and the setup at
+  the fill: `cost_usd`, `cost_r`, `cap`, `basis`, `level`, `target`, `maker` (True for a maker
+  entry) and `notional` (the entry notional), plus `event_protect` once the event stop is set (6.9).
 - `ClosedTrade`: one closed piece. `piece` is 1, 2, ... for the pieces of a position in order, and
   0 for a combined row that covers the whole position. Property `outcome` is `win`, `loss` or
-  `scratch` (`|r_multiple| <= 0.05`).
+  `scratch` (`|r_multiple| <= 0.05`; by `net` when R is unknown). `meta` carries, for the **whole**
+  position: `r_usd` and `cost_usd`, and when known `cost_r`, `cap`, `basis`, `maker`, `notional`,
+  `venue` and `event_protect`. A piece may also carry `late_gap` (filled on a late gap bar, 6.10),
+  `funding_exhausted` (funding used up the margin), the caller's keys from `close(meta=)` (such as
+  `gap_unreplayable`) and `post_exit_mfe_r` (added later with `update_trade_meta`, 6.11). A
+  combined row adds `pieces`, the number of pieces.
+- `StoreError(Exception)`: a database file this code may not use (another schema version, tables it
+  did not create). It lives in `models.py` because the broker's `restore()` and the intel store in
+  `news.py` raise it too; `store.py` re-exports it (6.12). The file is never altered.
 - `Decision`: one journal line per book per setup: `action` enter or skip, `code` (a `SKIP_CODES`
   value for a skip, `""` for an enter), `reason`, `plan`, `components`, `blockers`, `features`.
-- `Action`: `move_stop`, `close` or `flag` (`flag` records a state change: `stop_breakeven` or
-  `trend_flip`).
+- `Action`: `move_stop`, `close` or `flag` (`flag` records a state change: `stop_breakeven`,
+  `trend_flip` or `event_protect`).
 - `ExitInputs`: what the exit manager reads from closed bars (6.6).
 - `ShadowOutcome`: the result of one shadow trade with every book's verdict on its setup.
 - Code lists: `SIDES` (long, short), `SYMBOLS` (BTC, ETH, SOL), `TIMEFRAMES`, `TF_SECONDS` (fixed
@@ -192,7 +218,8 @@ Water marks: `high_water` is the **best** price since the fill (long: highest, s
 `PERPS_DEFAULTS` and validates. `perps_section_config(section)` does the same for a bare section
 (tests and backtests). `variant_config(pcfg, name)` returns `{"name", "risk", "strategy",
 "exits"}`: the base sections with that book's overrides. A book set to `false` in config.yaml is
-removed. A book may override any `risk` or `exits` key, but only the **pass-level** strategy keys
+removed; a book set to `null` keeps its registered overrides, and so does a book's section set to
+`null`. A book may override any `risk` or `exits` key, but only the **pass-level** strategy keys
 in `PASS_KEYS` (`min_score, kinds, require_confirm, min_volume_z, hours_pt, ignore_blockers,
 entry_mode, retest_minutes, stop_basis`), because the signal is computed once for all books.
 Validation rejects any other strategy key in a book with a message such as
@@ -200,14 +227,40 @@ Validation rejects any other strategy key in a book with a message such as
 
 Validation also rejects:
 - any setting name that `PERPS_DEFAULTS` does not have at the same path ("perps setting
-  strategy.min_scor is unknown"), except inside maps keyed by data (`config.FREE_MAPS`: timeframes,
-  symbols, kinds, watchlist coins, Polymarket groups), whose keys are checked where a fixed list exists;
+  strategy.min_scor is unknown"; inside a book the message gives the full path, "perps setting
+  variants.no_be.exits.breakeven_at is unknown"), except inside maps keyed by data
+  (`config.FREE_MAPS`: `strategy.trend_weights`, `strategy.trend_ema`, `strategy.allowed_regimes`,
+  `strategy.liq_climax_floor_usd`, `strategy.tick`, `strategy.weights`, `events.windows_min`,
+  `max_leverage`, `maintenance_margin`, `report.meme_watchlist` and `polymarket.groups`, keyed by
+  timeframe, symbol, setup kind, score component, event kind, watchlist coin or Polymarket group),
+  whose keys must be text and are checked where a fixed list exists: the
+  symbol keys of `max_leverage`, `maintenance_margin`, `strategy.tick` and
+  `strategy.liq_climax_floor_usd` must be in `SYMBOLS`, `strategy.weights` must hold exactly the six
+  score components, and `strategy.allowed_regimes` and `events.windows_min` must list every kind;
 - a book name that is not in `PERPS_DEFAULTS["variants"]`: the book list is registered in advance
   (section 7), so a typo cannot add a sixteenth book cloned from base;
-- fractional counts and minutes (`max_open_positions`, `losing_streak_pause`, `retest_minutes`,
-  `breakout_lookback`, `cooldown_after_loss_min`, `event_exit_min`, `max_per_hour`, `max_items`,
-  `keep_per_group`, the volume-baseline sample counts, `warmup_days`, `retention_days`);
-- poll intervals under 30 s (news, Polymarket, alerts) and non-https feed URLs;
+- a book that is not a mapping, `null` or `false`, and a book section that is not a mapping or `null`;
+- counts and minutes that are not whole numbers written as integers (`max_open_positions`,
+  `max_same_direction`, `losing_streak_pause`, `retest_minutes`, `breakout_lookback`, `ema_fast`,
+  `ema_slow` and the `trend_ema` pairs, `cooldown_after_loss_min`, `event_exit_min`, `max_per_hour`,
+  `max_items`, `keep_per_group`, the volume-baseline sample counts, `warmup_days`, `retention_days`):
+  `2.5` is a typo, and `2.0` is refused too, as is `true`;
+- a number that is not finite, including an integer too large for a float (the error is a
+  `ValueError` naming the setting); this covers each `trend_ema` period too, and a pair must also be
+  a two-item list with `2 <= fast < slow`;
+- list settings (`kinds`, `allowed_regimes`, `ignore_blockers`, `sources`) that hold anything but
+  distinct names from their fixed list (a nested list or mapping is refused with the same `ValueError`,
+  never a crash), and an `alerts.trade_books` entry that is not a book name;
+- a `risk.risk_by_score` that is not a list of `[min score, loss cap]` rows ascending by score;
+- `regime.chop_er >= regime.trend_er` (one efficiency ratio would read as chop and as trend) and
+  `regime.range_adx > regime.trend_adx`;
+- `strategy.breakout_lookback_h` above 24: with 1m decision bars, a longer Donchian needs more
+  closed bars than the 1m store keeps (1500, 6.1; 6.4 reads the window plus 5 bars);
+- an `events.fixed_windows_et` that is not a non-empty list of `["HH:MM", "HH:MM"]` pairs, times
+  00:00-23:59 (an end may be `24:00`), each starting before it ends: an empty list would switch off
+  the fail-closed fallback of 6.5;
+- poll intervals under 30 s (news RSS, Polymarket, alerts), a calendar poll under 300 s, and feed
+  URLs that are not `https://` (more than 20 RSS feeds too);
 - `grace_s >= decision_max_delay_s` (every decision would arrive too late);
 - a book with 5m stops whose `min_stop_pct` is below `config.cost_floor(costs, max_cost_share)`
   (every setup would fail the cost check), and any book whose cost floor exceeds 5%.
@@ -229,8 +282,9 @@ breakeven) may run 12 hours; stops pulled to breakeven before high-impact releas
 calendar.
 
 **Leverage bands at the default costs.** `config.cost_frac` is 0.17% of notional, so the cost floor
-for 15m stops is a 0.54% stop. With $100 margin, the planned loss is about `100 x L x (stop % + 0.15%)`:
-20x fits stops of 0.54-0.60%, 10x 0.60-1.35%, 5x 1.35-2.85%; a wider stop is skipped (`loss_cap`).
+for 15m stops is a 0.54% stop (from the decision price). With $100 margin, the planned loss is about
+`100 x L x (stop % + 0.15%)`, the stop measured from the fill: 20x fits stops from the floor to 0.60%,
+10x 0.60-1.35%, 5x 1.35-2.85%; a wider stop is skipped (`loss_cap`). 6.8 gives the exact edges.
 Dollar P&L therefore depends on the rung a trade lands on, so books are judged in R and dollars are
 printed beside R.
 
@@ -242,7 +296,7 @@ printed beside R.
 | `confirm` | taker flow and participation must confirm (each kind's own test) |
 | `stop5m` | the first draft's 5m-structure stops, fees allowed up to 45% of the risk |
 | `retest` | breakouts enter on a retest of the level with a maker limit, valid 30 minutes |
-| `no_be` | the stop never moves to breakeven |
+| `no_be` | the stop never moves to breakeven, event protect included |
 | `quick` | proven positions also close after 4 hours (what the earlier evidence favoured) |
 | `ride` | proven positions may run 48 hours |
 | `fixed10` | always 10x; the setup is skipped when the planned loss is over the cap |
@@ -305,17 +359,20 @@ in the backtest; nobody seeds `1w` or `1M` directly.
 ```python
 def align(ts: float, tf: str) -> int
 def tf_end(t: int, tf: str) -> int                  # open time of the next bar
-def resample(bars: Sequence[Bar], tf: str) -> list[Bar]
+def resample(bars: Sequence[Bar], tf: str, until: float | None = None) -> list[Bar]
 class BarSeries:                                     # one symbol, one timeframe
     def __init__(self, tf: str, maxlen: int)
     closed: deque[Bar]                               # closed bars, oldest first, strictly increasing t
     current: Bar | None                              # the bar still forming (closed=False)
+    rejected: int                                    # bars add() refused: still forming, or not newer
     def add(self, bar: Bar) -> bool                  # append a closed bar; False (and counted) if not newer
     def last(self, n: int) -> list[Bar]
+DEFAULT_MAXLEN: dict[str, int]                       # the default maxlen per timeframe (below)
 class BarStore:                                      # all symbols, all timeframes, ONE venue
     def __init__(self, symbols, venue: str = "", maxlen: dict[str, int] | None = None)
     venue: str
     late_trades: int; late_bars: int; foreign: int   # counters for health
+    invalid: int                                     # malformed trades and bars that were dropped
     def series(self, symbol: str, tf: str) -> BarSeries
     def closed(self, symbol: str, tf: str, n: int | None = None) -> list[Bar]
     def on_trade(self, symbol: str, trade: Trade, recv_ts: float | None = None) -> dict[str, list[Bar]]
@@ -346,8 +403,17 @@ The `dict[str, list[Bar]]` results map each timeframe to the bars that closed in
   in `late_trades`. 1m bars stay strictly increasing:
   - `on_bar_1m(bar)` with `bar.t` equal to the forming bar's open **replaces** the forming bar and
     closes it (the venue's complete bar wins over our partial one); with `bar.t` later than the
-    forming bar, the forming bar closes first; with `bar.t` at or before the last closed 1m bar, the bar
-    is ignored and counted in `late_bars`.
+    forming bar, the forming bar closes first; with `bar.t` at or before the last closed 1m bar, or
+    between the last closed minute and the forming one (before the forming bar's open), the bar is
+    ignored and counted in `late_bars`.
+  - **Invalid input is dropped and counted in `invalid`**: a trade or bar whose time lies outside
+    [1970-01-01, 9999-12-01) UTC; a trade with a price or size at or below zero, or stamped more than
+    600 s after its receive time (it would make every later trade late); a bar whose `t` is not a
+    whole number of seconds (for `on_bar_1m`, not a whole minute), with a price at or below zero, a
+    negative volume, or a high or low that does not contain the open and close; and a forming bar
+    (`closed=False`) passed to `on_bar_1m` (`seed` skips forming bars without counting them). A
+    `buy_v` above `v` or below 0, or a trade count that is not a whole number, becomes `None`
+    (unknown), never 0.
   - When a trade or a 1m bar arrives one or more whole minutes after the last closed 1m bar ended, the
     missing minutes are recorded as a **gap**; nothing is filled in. The FeedHub backfills from the same
     venue's REST before it releases newer trades (6.14), so a backfilled bar is always newer than the last
@@ -366,16 +432,28 @@ The `dict[str, list[Bar]]` results map each timeframe to the bars that closed in
   1w and 1M period from the seeded days and primes the period in progress, so the week and month in
   progress at the seam include the seeded days (the first seeded week or month, if it starts
   mid-period, is dropped like any partial first period). Callers never seed `1w` or `1M`; `seed`
-  rejects them. The symbol's seam is the largest `until` seeded; a trade or 1m bar older than it is
-  ignored and counted in `late_trades` / `late_bars`, as is a later `on_bar_1m` for a period already
-  closed.
+  rejects them (`ValueError`, as for an `until` that is not a finite time). `seed` returns how many
+  bars it accepted; an invalid closed bar is counted in `invalid`, and a derived bar that is not
+  newer than the seeded history is dropped and counted in `late_bars`. The symbol's seam is the
+  largest `until` seeded; a trade or 1m bar older than it is ignored and counted in `late_trades` /
+  `late_bars`, as is a later `on_bar_1m` for a period already closed.
+- **`resample(bars, tf, until=None)`** derives closed `tf` bars from children with the live rules:
+  forming, malformed and not-newer children are skipped, a partial first period is dropped, and a
+  period that is not provably complete at the end is left out (the child length is read from the
+  spacing of the children; children longer than `tf` give `[]`). `until` is a time known to have
+  begun: a period that ended at or before it is over, so it is closed even when its last child is
+  missing. Without it nothing changes. This is the 10m seed: `backfill` serves no 10m bars (6.14), so
+  the engine builds them with `resample(seeded_5m, "10m", until=seam)`, and the last 10m period
+  before the seam closes even when the venue has not yet published its final 5m bar.
 - The seam is the same live and in a backtest: live, 00:00 UTC yesterday (earlier when the downtime
   replay needs it, 6.21); in a backtest, 00:00 UTC one day before the first replayed day. The 1m bars from
   the seam onward go through `on_bar_1m` in order before any decision.
 - **One venue**: a bar whose `src` is set and differs from `venue`, or a trade whose `source`
   differs, is rejected and counted in `foreign`.
-- Default `maxlen`: 1m 1500, 5m 2000, 10m 1000, 15m 3000, 30m 1000, 1h 1000, 4h 600, 1d 800, 1w 300,
-  1M 120.
+- Default `maxlen` (`DEFAULT_MAXLEN`): 1m 1500, 5m 2000, 10m 1000, 15m 3000, 30m 1000, 1h 1000,
+  4h 600, 1d 800, 1w 300, 1M 120. A `maxlen` dict passed to `BarStore` replaces only the timeframes it
+  names. `BarSeries.add` refuses a bar that is still forming or not newer than the last closed one and
+  counts it in `rejected`.
 - Invariants (test them): feeding a 1m history through `on_bar_1m` gives the same closed bars per
   timeframe as `resample` of that history; seeding plus feeding gives the same bars as feeding
   everything.
@@ -450,7 +528,9 @@ class VolumeBaseline:
   MAD is 0, mean and standard deviation; when that is 0 too, or there are fewer than `min_samples`, None.
   Callers add one sample per closed 5m bar (`rolling_volume` of the last three), live and in a backtest,
   starting with the seeded 5m bars (6.14, 6.18).
-- Callers pass bounded tails; each function takes the window it needs from the end.
+- Callers pass bounded tails; each function takes the window it needs from the end. Indicators read
+  closed bars only: a bar marked `closed=False` is not history yet and is left out (so are regime and
+  levels, 6.3 and 6.4).
 
 ### 6.3 regime.py
 
@@ -462,17 +542,26 @@ def price_shock(bars_1m, atr_15m: float | None, mult: float = 2.0, n: int = 5) -
 
 `rcfg` is `pcfg["regime"]`.
 
-- `chop`: efficiency ratio of the last 20 15m closes < `chop_er` (0.15) and the mean of `upper +
-  lower` wick fractions over the last 12 15m bars > `chop_wick` (0.55).
+- `chop`: efficiency ratio of the last 20 15m moves (`efficiency_ratio(closes, 20)`, so it needs 21
+  closed 15m bars) < `chop_er` (0.15) and the mean of `upper + lower` wick fractions over the last 12
+  15m bars > `chop_wick` (0.55).
 - `trend`: ADX(14) on 1h >= `trend_adx` (22) and the 15m efficiency ratio >= `trend_er` (0.30).
 - `range`: ADX(14) on 1h < `range_adx` (18), and not chop.
-- otherwise, or with too little data: `unknown`.
+- otherwise, or with too little data: `unknown`. Chop is checked first, then trend, then range.
+  Every input must be known (the ER, the wick mean and ADX(14) on 1h); otherwise the regime is
+  `unknown`, even when the 15m bars alone look like chop: the context score penalises `unknown` and
+  not `chop`, and a regime known less well must never score better.
 - `recent_failed_breakout(long)`: within the last `lookback` bars, a bar i closed above the high of
   the `n` bars before it and one of the next `within` bars closed back below that high. Only bars with
-  `i + within <= last index` count (the follow-through is already known). None with too little data.
-  Mirror for short.
-- `price_shock`: `|close[-1] - close[-1-n]| >= mult * atr_15m` over the last `n` closed 1m bars. None
-  when ATR or the bars are missing. It stands in for the liquidation-cascade guard when no
+  `i + within <= last index` count (the follow-through is already known). None unless there are
+  `lookback + n` closed bars (every bar of the window needs its full `n`-bar history), and None when a
+  bar in that window has unusable prices. `lookback` must exceed `within` (ValueError). Mirror for
+  short.
+- `price_shock`: `|close[-1] - close[-1-n]| >= mult * atr_15m` over the last `n + 1` closed 1m bars
+  (the window is counted in bars, not minutes). None when the ATR is unknown or not positive, when
+  there are fewer than `n + 1` closed bars, or when the first or last of those `n + 1` bars has an
+  unusable close (the closes between are not read). `mult` must be a finite number > 0 and `n` an int
+  >= 1 (ValueError, checked before anything else). It stands in for the liquidation-cascade guard when no
   liquidation feed is reachable (a US VM may reach none of them).
 
 ### 6.4 levels.py (pure)
@@ -485,27 +574,56 @@ class Level:
                      # | prior_week_high | prior_week_low | week_open | month_open | swing_15m_low | swing_15m_high
                      # | recent_high | recent_low
 def unmitigated_pivots(bars, left: int = 3, right: int = 3, side: str = "high") -> list[float]
-def prior_day(bars_1d, now: float) -> tuple[float, float] | None       # (high, low) of the last closed UTC day
-def prior_week(bars_1w, now: float) -> tuple[float, float] | None
-def period_open(bars_1d, now: float, tf: str) -> float | None           # first 1d open of the current week ("1w") or month ("1M")
-def asia_range(bars_15m, now: float) -> tuple[float, float] | None     # 00:00-08:00 UTC today, only after 08:00 UTC
+def prior_day(bars_1d, now: float) -> tuple[float, float] | None       # (high, low) of the closed UTC day before now's day
+def prior_week(bars_1w, now: float) -> tuple[float, float] | None     # (high, low) of the closed week before now's week
+def period_open(bars_1d, now: float, tf: str) -> float | None           # open of the first 1d bar of now's week ("1w") or month ("1M")
+def asia_range(bars_15m, now: float) -> tuple[float, float] | None     # 00:00-08:00 UTC today, from 08:00 UTC on
 def breakout_levels(bars: BarStore, symbol: str, now: float, side: str, scfg: dict,
                     decision_tf: str = "5m") -> list[Level]
-def target_levels(bars: BarStore, symbol: str, now: float, side: str) -> list[Level] | None   # None = not enough history
+def target_levels(bars: BarStore, symbol: str, now: float, side: str, *,
+                  decision_tf: str = "5m") -> list[Level] | None        # None = not enough history
 def round_tick(px: float, symbol: str, scfg: dict) -> float
 ```
 
 - `unmitigated_pivots`: pivots (6.2 rule) not exceeded by any later close (a high a later close went
-  above is no longer resistance).
-- `breakout_levels(long)`: the high of the last `breakout_lookback_h` hours of decision bars
-  (Donchian), the prior UTC day's high, today's Asia high (after 08:00 UTC), and unmitigated 1h pivot
-  highs (3/3) from the last 200 1h bars. Mirror for short.
+  above is no longer resistance). A close exactly at the pivot does not take it out, and a forming bar
+  neither confirms a pivot nor takes one out.
+- `prior_day` and `prior_week` read only the bar of the period right before `now`'s: when that bar is
+  missing, still forming or unusable the level is None, and an older day or week never stands in.
+  `period_open` reads the first 1d bar of the week (Monday) or month, which may still be forming (its
+  open is fixed from 00:00); None when that day's bar is absent. `asia_range` is known from 08:00 UTC
+  on and needs at least 30 of the 32 quarters (up to two missing bars are a feed hiccup).
+- `breakout_levels(long)`: the levels **as they stood when the trigger bar `b` opened** (`b` is the
+  last decision bar closed by `now`; signals pass `now = Setup.ts = tf_end(b.t)`), so `b`'s own prices
+  never move the level it is tested against: the high of the `breakout_lookback_h` hours of decision
+  bars before `b` (Donchian: `floor(breakout_lookback_h x 3600 / step)` bars, and only when every one
+  of them is there, since a window with a hole could miss the real high), the high of the UTC day
+  before `b`'s, today's Asia high (once `b` opened at or after 08:00 UTC), and unmitigated 1h pivot
+  highs (3/3) from the last 200 1h bars closed by `b`'s open. Unknown levels are skipped. Mirror for
+  short.
+- **Order and ties**: both lists are sorted nearest-first in the trade's direction (ascending for a
+  long, descending for a short). Equal prices keep the kind order of the `Level` comment above,
+  except that `donchian` comes **last**, after every named level at the same price, so the named
+  kind is the one a breakout credits (6.7's level bonus). Known limitation: signals take the first
+  level of a tie, so a session level that shares its price with a 1h pivot (for example `asia_high`)
+  is listed first and earns no +0.2.
 - `target_levels(long)`: unmitigated 1h pivots (last 200 1h bars) and 4h pivots (last 100 4h bars),
-  the prior day and week highs, the week and month opens, and the recent extremes (`recent_high`): the
-  highest high of the last 24 closed 1h bars and the highest high of the closed 15m bars since 00:00
-  UTC (none in the first 15 minutes of the day). The recent extremes keep the room check honest when
-  the nearest resistance is simply yesterday's or this morning's top rather than a pivot. None when
-  fewer than 200 closed 1h or 100 closed 4h bars exist. Mirror for short (`recent_low`).
+  the prior day and week highs, the week and month opens, and the recent extremes (`recent_high`). The
+  pivots, the prior day and week and the opens are read from the bars closed by `now` (the forming 1d
+  bar gives only its open). The recent extremes are taken **as of `b`'s open**, so `b`'s own wick never
+  caps its room: the highest high of the last 24 1h bars with `tf_end <= b.t`, and the highest high
+  of the day's bars before `b` (the 15m bars closed by `b.t` since 00:00 UTC of `b`'s day, plus the
+  `decision_tf` bars of the quarter still open that closed by `b.t`; none until a decision bar of the
+  day has closed before `b`; at midnight the day is the one `b` opens in). The recent extremes keep
+  the room check honest when the nearest resistance is simply yesterday's or this morning's top
+  rather than a pivot. None when fewer than 200 closed 1h or 100 closed 4h bars exist. Mirror for short
+  (`recent_low`).
+- Known limitations of `target_levels`: any other unknown level (a missing prior day or week, a
+  missing open) is skipped, so the room may be overstated while history is incomplete. The prior day
+  and week are read as of `now`, so at 00:00 UTC (Monday 00:00 for the week) they are the period
+  that contains `b`, and `b`'s own wick can set `prior_day_high` or `prior_week_high`.
+- `breakout_lookback_h` is at most 24 (section 4): `breakout_levels` reads the window plus 5 closed
+  decision bars, and with 1m decision bars a day (1445 bars) is what the 1m store's 1500 bars hold.
 - `round_tick` rounds to `strategy.tick[symbol]` (BTC 1.0, ETH 0.1, SOL 0.01), for trigger ids.
 
 ### 6.5 events.py (pure plus one file read)
@@ -535,6 +653,10 @@ class EventCalendar:
   event's time minus its "before" minutes), `minutes_to_next` is 0 inside a window. With fixed
   windows, `blackout` is True inside a window and `next_*` describe the next window. Missing calendar
   data therefore blocks the busiest minutes instead of trading through them (rule 2).
+- `events.fixed_windows_et` is never empty: settings validation (section 4) refuses `[]`, which would
+  switch this fail-closed fallback off. Each window is `["HH:MM", "HH:MM"]` in America/New_York, times
+  00:00-23:59, an end may be `24:00` (the end of the day; a start may not), and the start comes before
+  the end.
 - **Only a real calendar moves open positions.** Fixed windows block new entries only: with source
   `fixed_windows` (or the fail-closed `none`, 6.6) `exit_inputs` reports no event and the Book's
   `in_event` is False, so the event policy, the event slippage multiplier and the `flat_events` book
@@ -713,8 +835,10 @@ None as well (its book rejects with `stop`, never `room_unknown`).
 - `trend = clamp(s * bias, 0, 1)` (0 when bias is None).
 - `setup`: starts at 0.4. Breakout and donchian: +0.2 when `b` closed in its top 25% of range (bottom
   25% for a short), +0.2 when `b.v >= 1.5 x` the mean volume of the 20 bars before it, +0.2 for a
-  prior-day or 1h-pivot level. Pullback: +0.2 for a rejection wick on `b` (lower wick >= 40% of range
-  for a long), +0.2 when the pullback held EMA50(15m), +0.2 when the 1h trend strength >= 0.5.
+  prior-day or 1h-pivot level (by the chosen Level's kind, which for tied prices follows 6.4's order:
+  a named level before `donchian`, `asia_high` before `pivot_1h`). Pullback: +0.2 for a rejection wick
+  on `b` (lower wick >= 40% of range for a long), +0.2 when the pullback held EMA50(15m), +0.2 when the
+  1h trend strength >= 0.5.
   Reclaim: +0.3 for CVD divergence, +0.3 for a liquidation spike. Then -0.3 when the **signed
   extension** `ext_atr = s x (price - vwap_24h) / ATR(1h)` > 1.5: how far price already ran *in the
   trade's direction* from the 24h VWAP, in hourly ATRs (a long below the VWAP is not extended).
@@ -780,7 +904,10 @@ longs", "Funding +0.004%/8h: not crowded", "Trending (ADX 27)", "3.1R of room to
 oi_change_1h, funding_8h, regime, spread_frac, stop_pct (per basis), level, level_kind, cascade,
 news_count_1h, news_sentiment_1h, fed_cut_next, fed_cut_d24h` (the last four from `snap.news["count_1h"]`,
 `snap.news["sentiment_1h"]`, `snap.polymarket["fed_cut_next"]` and `snap.polymarket["fed_cut_d24h"]`,
-None when unavailable). The ShadowBook adds `"books"` to the features it records (6.11).
+None when unavailable). `stop_pct` maps each basis to the setup's stop distance as a fraction of the
+entry reference, for example `{"15m": 0.0062, "5m": 0.0031}` (None for a basis without a stop). The
+ShadowBook adds `"books"` to the features it records (6.11); `stats` reads the base book's own
+`stop_pct` there first and falls back to this digest (6.13).
 
 **passes_variant** (in order, the first failure wins; returns None when the setup passes):
 
@@ -822,7 +949,9 @@ class RiskGate:
 
 - Isolated liquidation, fees ignored: long `entry * (1 - 1/L) / (1 - mmr)`, short `entry * (1 + 1/L) /
   (1 + mmr)`. With the current margin (after funding): long `(entry - margin/qty) / (1 - mmr)`, short
-  `(entry + margin/qty) / (1 + mmr)`. Requires `L >= 1` and `0 < mmr < 1/L`.
+  `(entry + margin/qty) / (1 + mmr)`. Requires `L >= 1` and `0 < mmr < 1/L` (and `margin` with
+  `qty`, both or neither). The result is clamped at `>= 0`: a long whose margin covers the whole
+  notional is never liquidated, and its liquidation price is `0.0`.
 - `cost_frac` = `2 x taker_fee + (entry_slippage_bps + stop_slippage_bps) / 1e4 + (spread or 0)`;
   `cost_floor(costs, share, spread)` = `max(0, (cost_frac / share - (2 x taker_fee + stop_slip)) x
   1.02)`: the smallest stop distance (a fraction of the price) at which the modelled costs are at most
@@ -832,23 +961,34 @@ class RiskGate:
   max_cost_share, spread) x entry)`, None when `atr_15m` is None; basis `"5m"`: `max(min_stop_pct,
   cost_floor(costs, max_cost_share, spread)) x entry`. The settings passed are the caller's: the
   Strategy passes the base sections, a Book its own.
-- `widen_stop`: the stop moved out (never in) so that `|ref - stop| >= stop_floor(...)`; None when the
-  stop or the floor is None. A stop already on the wrong side of `ref` is returned unchanged
-  (`plan_trade` rejects it).
+- `widen_stop`: the stop moved out (never in) so that `|ref - stop| >= stop_floor(...)`, measured from
+  `ref`; None when the stop or the floor is unknown (no usable `ref`, or no ATR(15m) on the 15m basis).
+  The Book treats None as a skip and never passes it on as a stop (6.11). A stop already on the wrong
+  side of `ref` is returned unchanged (`plan_trade` rejects it).
 - `open_risk(pos)`: what the position still loses if its current stop fills now, net: `stop_fill =
   stop x (1 - s x stop_slip)`; `max(0, qty x s x (entry - stop_fill) + qty x stop_fill x taker_fee +
   fees_paid + funding_paid)` (the open qty's unallocated entry fees and funding count; realized partials
-  are already in the day's net). A position riding beyond its costs has open risk 0.
+  are already in the day's net). A position riding beyond its costs has open risk 0. A corrupt row
+  (a field that is not finite, an entry or stop at or below zero, a negative qty) has open risk
+  `inf`, so no check ever reads it as safe: the gate then refuses new entries (`cluster` and
+  `daily_loss` below) until it is known.
 - `plan_trade` (`price` overrides `setup.entry` as the reference and `stop` overrides
   `setup.stops[basis]`; the Book uses both to plan with a widened stop and to re-plan at the actual
   fill):
-  1. `stop = stop if given else setup.stops.get(basis)`; None -> Reject `stop` "no stop for this basis".
+  1. `stop = stop if given else setup.stops.get(basis)`; None -> Reject `stop` "no stop for this basis";
+     a stop that is not a positive finite number -> Reject `stop` "the stop price is not a usable number".
   2. **Cap**: with `risk_by_score` non-empty, the highest band whose min score <= `setup.score` (below
-     the first band -> Reject `band` "score below the lowest risk band"); else `max_loss_usd`.
+     the first band, or an unknown score -> Reject `band` "score below the lowest risk band"); else
+     `max_loss_usd`.
   3. **Leverage candidates**: `size_mode == "fixed"`: `[leverage]` (over the symbol's maximum -> Reject
      `leverage` "10x is over the 5x limit", never clamp). `"fit_leverage"`: `leverage_ladder`
-     (descending), skipping rungs above the symbol's maximum. `"fit_margin"`: `[leverage]`, then step 6.
-  4. For each candidate `L`, in order: `slip = 0 if maker_entry else entry_slippage_bps / 1e4 +
+     (descending), skipping rungs above the symbol's maximum; when every rung is above it -> Reject
+     `leverage` "every rung of the leverage ladder (20x, 10x, 5x) is over the 3x limit".
+     `"fit_margin"`: `[leverage]`, then step 6.
+  4. `ref = price if given else setup.entry`; a `ref` that is missing, not finite or not positive ->
+     Reject `price_unknown` "price unknown: there is no usable price to size the trade from" (a modelled
+     fill that is not usable, from a broken spread, is `price_unknown` too). For each candidate `L`, in
+     order: `slip = 0 if maker_entry else entry_slippage_bps / 1e4 +
      (spread_frac / 2 if known)`; `fill = ref * (1 + s * slip)`; the stop must be on the losing side and
      `|fill - stop| / fill >= min_stop_pct` (else Reject `stop`); `stop_fill = stop * (1 - s *
      stop_slippage_bps / 1e4 * (event_slip_mult if in_event else 1))`; `notional = margin_usd * L`, `qty
@@ -859,18 +999,30 @@ class RiskGate:
      - `cost_r > max_cost_share` -> Reject `cost` at once (cost_r does not depend on leverage): "fees and
        slippage are 31% of the risk: stop too tight for the costs". With stops widened to the cost
        floor this is a guard, not a filter: it fires only on a spread the floor did not see.
+       `in_event=True` stays fail-closed: the stop fill then carries the event slippage, so a stop the
+       floor allows can be refused as `cost`, by design. The Book never plans an entry inside an event
+       window and never passes `in_event=True` when it re-plans at the fill (6.11).
      - the stop must sit between the fill and `liq` with `|fill - stop| <= |fill - liq| / liq_buffer`,
-       `planned_loss <= cap`, and `notional >= min_notional_usd`; otherwise try the next rung.
+       `planned_loss <= cap` (except `fit_margin`, which sizes down to the cap in step 6 instead), and
+       `notional >= min_notional_usd`; otherwise try the next rung.
      The first rung that passes is the plan. If none passes, the last rung's failure: `loss_cap` "stop too
      wide for a $15 loss even at 5x" (fit_leverage) or "planned loss $18.40 is over the $15.00 cap"
      (fixed), `stop` "stop beyond half way to liquidation", or `notional`.
   5. The Plan keeps `cost_usd`, `cost_r`, `cap`, `leverage`, `basis` and `maker`.
   6. `fit_margin` only (no default book uses it): scale qty, notional, margin and fees by `min(1, cap /
      planned_loss)`; Reject `notional` when the notional falls below `min_notional_usd`.
-- **Leverage bands at the default costs** (cap $15, margin $100, fit_leverage, floor 0.54%): a stop of
-  0.54-0.60% of the price plans at 20x, 0.60-1.35% at 10x, 1.35-2.85% at 5x; wider is `loss_cap`. The
-  owner's 10x/20x habit therefore holds for normal stops, and 5x is what a wide, uncertain stop gets.
-  Books are compared in R first, dollars beside (section 7), because leverage changes dollars, not R.
+- **Leverage bands at the default costs** (cap $15, margin $100, fit_leverage, no spread known; the
+  same for BTC, ETH and SOL). Measured from the decision price, as the stop floor is: a long plans at
+  20x up to a 0.5807% stop, 10x up to 1.3316%, 5x up to 2.8334%; wider is `loss_cap` (a short: 0.5793%,
+  1.3284%, 2.8266%). Measured from the fill these edges are 0.6006%, 1.3514% and 2.8529% for a long
+  (0.5994%, 1.3486%, 2.8471% for a short), about `cap / (margin x L) - 0.15%`: the 0.60/1.35/2.85%
+  bands that 6.13 reports. The cost floor (`stop_floor`) is 0.5406% for the base book's 15m stops; a
+  raw stop under 0.5084% (long) would fail the cost guard, which is why stops are widened first. For
+  `stop5m` (`max_cost_share` 0.45) the cost floor is 0.2323%, so its `min_stop_pct` of 0.25% sets its
+  floor, and its rungs have the same edges. Any stop under 0.25% from the fill (about 0.23% from the
+  decision price) is Reject `stop`. The owner's 10x/20x habit therefore holds for normal stops, and 5x
+  is what a wide, uncertain stop gets. Books are compared in R first, dollars beside (section 7),
+  because leverage changes dollars, not R.
 - `RiskGate.allow` (per book; `pending` = that book's queued **entries** only, which count as open; the
   Book never passes closes; returns None when allowed):
   1. one position or pending entry per symbol -> `symbol_open`;
@@ -878,19 +1030,30 @@ class RiskGate:
      `same_direction`;
   3. **cluster risk**: `open_risk` of same-direction positions plus same-direction pending planned
      losses plus `plan.planned_loss` <= `cluster_risk_usd` (30: two full-risk trades in one direction; a
-     riding position frees its share) -> `cluster`;
+     riding position frees its share) -> `cluster`; a sum that is not finite (a corrupt row) -> `cluster`
+     "the risk already on longs cannot be worked out";
   4. **daily loss with open risk**: `day_net - all open risk - pending planned losses -
      plan.planned_loss >= -daily_loss_usd` (45), where `day_net` is the realized net of the local day
-     -> `daily_loss`;
-  5. cooldown: a position on the same symbol and side closed as a **loss** (`r_multiple <= -0.25`;
-     scratches never count) less than `cooldown_after_loss_min` ago -> `cooldown`;
+     -> `daily_loss`; an unknown `day_net` or open risk -> `daily_loss` "today's result or the open risk
+     is unknown: no new entries until it is known";
+  5. cooldown: a position on the same symbol and side closed as a **loss** (`r_multiple <= -0.25`, or a
+     negative net when R is unknown; scratches never count) less than `cooldown_after_loss_min` ago ->
+     `cooldown`;
   6. losing streak: the last `losing_streak_pause[0]` finished positions, scratches skipped, were all
-     losses and the last closed less than `losing_streak_pause[1]` minutes ago -> `streak`.
-  Free margin is checked by the broker (`margin`).
+     losses and the last closed less than `losing_streak_pause[1]` minutes ago -> `streak`. Here a loss
+     is the position's `outcome` (`r_multiple < -0.05`, by net when R is unknown), a lower bar than the
+     cooldown's -0.25R.
+  A pending entry whose side is unknown counts as the same side; one without a usable plan counts at
+  the largest cap the book can use (`max_loss_usd` or its highest `risk_by_score` cap). The gate reads
+  the book's recent finished positions in one bounded batch (`4 x losing_streak_pause[0]`, at least 50
+  and at most 1000). Free margin is checked by the broker (`margin`).
 - `RiskGate.status(broker, now)`: one plain line for the desk about blocks that stop **every** new
-  entry, "" when none: the losing-streak pause ("paused after 3 losses in a row until 14:30 PT"), else
-  the daily limit when `day_net - all open risk <= -daily_loss_usd` ("daily loss limit: -$38.20
-  realized, $9.00 at risk of $45"). Per-symbol blocks (cooldown, symbol open) are not listed.
+  entry, "" when none: the losing-streak pause first ("paused after 3 losses in a row until 14:30
+  PDT": the local time zone's abbreviation, PST or PDT, the minute rounded up, the weekday added when
+  the pause ends on another local day, and "paused after a loss" when the pause needs one loss), then
+  "new entries paused: today's result or the open risk is unknown", else the daily limit when `day_net
+  - all open risk <= -daily_loss_usd` ("daily loss limit: -$38.20 realized, $9.00 at risk of $45").
+  Per-symbol blocks (cooldown, symbol open) are not listed.
 
 ### 6.9 exits.py
 
@@ -898,8 +1061,11 @@ class RiskGate:
 class ExitManager:
     def __init__(self, exits_cfg: dict, costs: dict)
     def on_bar_close(self, pos: Position, bar: Bar, xin: ExitInputs, now: float) -> list[Action]
-    def breakeven_stop(self, pos: Position) -> float
+    def breakeven_stop(self, pos: Position, *, slip_mult: float = 1.0) -> float
 ```
+
+`costs` must hold `event_slip_mult` (at least 1, and `stop_slippage_bps / 1e4 x event_slip_mult` under
+100%); `config.py` supplies 3.0, so only a hand-built costs dict can miss it (ValueError).
 
 Called once per closed 1m bar per open position, **after** the broker checked that bar (stop,
 liquidation, partial; the broker already updated the water marks with `bar.h`/`bar.l`). It **never
@@ -911,10 +1077,17 @@ saves every change. `now = bar.t + 60` live and in a backtest. `atr_trail = xin.
    **proven** when `pos.trail_active or pos.breakeven_done`: the trade paid enough to earn a trail or a
    real breakeven (a stop moved for an event does not count).
 2. **Event policy** (`xin.minutes_to_event` is not None and <= `event_exit_min`; only a real calendar
-   sets it, 6.5): `event_policy == "flatten"` -> `close("event")`; `"protect"` -> when `fav_r >= 0.5`,
-   breakeven is not done and `pos.meta` has no `event_protect`, propose the breakeven stop (reason
-   `stop_breakeven`) with a `flag` action `event_protect` (the broker sets `pos.meta["event_protect"]`
-   and leaves `breakeven_done` False); `"hold"` -> nothing.
+   sets it, 6.5; a negative value, a window already started, counts as inside): `event_policy ==
+   "flatten"` -> `close("event")`; `"protect"` -> in a book with a breakeven at all (`breakeven_at_r`
+   not None; `no_be` never moves its stop to breakeven, event protect included), when `fav_r >= 0.5`,
+   breakeven is not done and `pos.meta` has no `event_protect`, propose the event breakeven stop
+   `breakeven_stop(pos, slip_mult=event_slip_mult)` (reason `stop_breakeven`): a stop-out there inside
+   the window, where a stop fill slips `event_slip_mult` times as far, nets about zero. The `flag`
+   action `event_protect` goes out only with a valid proposal (better than the current stop and
+   strictly on the losing side of `bar.c`), also when a tighter candidate wins the move; while that
+   stop would sit at or beyond the close, nothing is proposed or flagged and the protection is tried
+   again on the next bar. The broker sets `pos.meta["event_protect"]` and leaves `breakeven_done`
+   False. `"hold"` -> nothing.
 3. **Max hold**: limit = `max_hold_trailing_h` when proven, else `max_hold_h` (None = no limit); `now -
    opened_at >= limit` -> `close("time")`. The base 12 hours for proven positions is the owner's "let
    winners ride", tested against the `quick` book (4 hours) and the `ride` book (48 hours).
@@ -925,24 +1098,38 @@ saves every change. `now = bar.t + 60` live and in a backtest. `atr_trail = xin.
    * r_dist, breakeven_min_atr * atr_15m)` (unknown ATR: not yet), and, when `breakeven_needs_swing`, a
    confirmed 15m swing low above entry (long; mirror for short); in a book with `be_after_partial`,
    only after the partial filled. Candidate stop = the better (for the trade) of `breakeven_stop(pos)`
-   and `swing_low_15m - 0.1 * atr_15m`; reason `stop_breakeven`; also a `flag` action
-   `stop_breakeven` (the broker sets `breakeven_done`), even when a tighter trail candidate wins. An
-   earlier `event_protect` move does not count as done.
+   and `swing_low_15m - 0.1 * atr_15m` (the swing price only when the swing is known); when the
+   better one is not valid (at or beyond the close, or not better than the current stop), the other
+   one is used. Reason `stop_breakeven`; also a `flag` action `stop_breakeven` (the broker sets
+   `breakeven_done`), but only when the stop after this call sits at or beyond `breakeven_stop(pos)`:
+   through its own candidate, a tighter winning candidate, or an earlier move (an event protect or a
+   flip). Never while the stop is still short of breakeven, where the position would count as proven
+   while it is still fully at risk. An earlier `event_protect` move does not count as done.
 6. **Trail**: `fav_r >= trail_after_r` and `atr_trail` known. `chandelier`: `dist =
    max(trail_atr_mult * atr_trail, min_trail_atr * atr_15m, min_trail_r * r_dist)` (with
    `flip_tighten_atr` in place of `trail_atr_mult` once flipped); candidate `high_water - s * dist`.
-   `swing`: candidate `swing_low_15m - 0.25 * atr_15m` (long). Reason `stop_trail` (`trend_flip` once
-   flipped). The broker sets `trail_active` on a `stop_trail` move (6.10).
-7. **Trend flip**: `trend_1h == -s` (unknown is not a flip) and not flipped -> `flag trend_flip`,
-   candidate `bar.c - s * max(flip_tighten_atr * atr_trail, min_trail_r * r_dist)`, reason
-   `trend_flip`.
+   `swing`: candidate `swing_low_15m - 0.25 * atr_15m` (long). The trail waits while an ATR(15m) its
+   distance needs is unknown (`min_trail_atr` above 0, or the swing mode), and the swing mode while the
+   swing is unknown. Reason `stop_trail` (`trend_flip` once flipped). The broker sets `trail_active` on
+   a `stop_trail` move, and on a `trend_flip` move that leaves the stop at or beyond the entry (6.10).
+7. **Trend flip**: `trend_1h == -s` (unknown is not a flip), not flipped and `atr_trail` known ->
+   `flag trend_flip`, candidate `bar.c - s * max(flip_tighten_atr * atr_trail, min_trail_r * r_dist)`,
+   reason `trend_flip`. The flag goes out on the flip itself even when its candidate is not tighter
+   than the current stop (that stop already protects at least as much); the flip waits while
+   `atr_trail` is unknown, so the flag never goes out without its tightening.
 
 - A stop only moves in the trade's favour and stays strictly on the losing side of `bar.c`. At most one
-  `move_stop` per call: the tightest valid candidate, with its reason. A close action ends the call (no
-  other actions with it).
+  `move_stop` per call: the tightest valid candidate, with its reason; a tie goes to the earlier rule.
+  Flags follow the move, in rule order. A close action ends the call (no other actions with it).
+- Unknown is never zero: an ATR or swing price that is missing, not a number, not finite, too large for
+  a float or not positive, a trend other than -1, 0 or +1, and an event time that is not a finite number
+  are unknown, and a threshold or distance with an unknown input is not met yet. A bar with an unusable
+  close, or a position without a usable entry or R distance, gets only the closes that need no price
+  (the event flatten and the maximum hold); without a usable stop, no stop moves.
 - `breakeven_stop` (a stop-out there nets 0 after both fees and stop slippage): long `E * (1 + taker) /
   ((1 - taker) * (1 - stop_slip))`, short `E * (1 - taker) / ((1 + taker) * (1 + stop_slip))`, with
-  `stop_slip = stop_slippage_bps / 1e4`.
+  `stop_slip = stop_slippage_bps / 1e4 x slip_mult` (1 for the plain breakeven, `event_slip_mult` for
+  the event protect). It assumes a taker entry, so a maker-filled entry nets a little above 0.
 - A close action fills at the next price through `Book.fill_pending` with entry-style slippage and the
   taker fee.
 
@@ -956,6 +1143,7 @@ class PerpsPaperBroker:
     realized: float                             # cumulative net of closed pieces
     def restore(self) -> None
     def equity(self, marks: dict[str, tuple[float, float]], now: float, max_age_s: float) -> float | None
+                                                # marks: symbol -> (price, time of that price)
     def free_margin(self) -> float
     def day_net(self, now: float, tz: str) -> float
     def open_risk(self, symbol: str | None = None, side: str | None = None) -> float
@@ -967,7 +1155,7 @@ class PerpsPaperBroker:
                   late: bool = False) -> list[ClosedTrade]
     def check_liquidation(self, symbol: str, mark: float, ts: float) -> ClosedTrade | None
     def close(self, symbol: str, px: float, ts: float, reason: str, fraction: float = 1.0,
-              maker: bool = False) -> ClosedTrade
+              maker: bool = False, *, meta: dict | None = None) -> ClosedTrade
     def apply(self, symbol: str, actions: list[Action], ts: float) -> bool   # move_stop and flag only; True if changed
     def settle_funding(self, symbol: str, rate: float, interval_h: float, mark: float,
                        ts: float) -> tuple[float, ClosedTrade | None]   # (payment, liquidation if margin ran out)
@@ -976,48 +1164,103 @@ class PerpsPaperBroker:
 - **Ownership**: only the broker changes a Position and only the broker writes it. It updates the water
   marks with every price it checks, before evaluating fills: `lo`/`hi` in `check_tick`, `bar.l`/`bar.h`
   in `check_bar`; live, the minute that contains the fill uses only ticks after the fill. So `mfe_r` and
-  `mae_r` include the exit bar. `apply` handles `move_stop` (sets `stop` and `stop_reason`; a
-  `stop_trail` move sets `trail_active`; a move that would loosen the stop, or put it on the winning
-  side of the last price, is ignored) and `flag` (`stop_breakeven` sets `breakeven_done`, `trend_flip`
+  `mae_r` include the exit bar. `apply` handles `move_stop` (sets `stop` and `stop_reason`; a move that
+  would loosen the stop, or is not strictly on the losing side of the last price, is refused; a move to
+  the current stop does nothing) and `flag` (`stop_breakeven` sets `breakeven_done`, `trend_flip`
   sets `flipped`, `event_protect` sets `meta["event_protect"] = True` and leaves `breakeven_done`
   False), and saves the position in one transaction when anything changed. Close actions are not
-  executed here: the Book queues them. `open_risk(symbol, side)` sums `risk.open_risk` over the matching
-  open positions.
+  executed here: the Book queues them. Every action is checked before anything changes: ValueError for
+  an unknown action kind, a stop move without a stop reason, or an unknown flag. `ts` is not used.
+  `open_risk(symbol, side)` sums `risk.open_risk` over the matching open positions (inf when any of them
+  is unusable).
+- **Trail proven**: a `stop_trail` move sets `trail_active`, and so does a `trend_flip` move that leaves
+  the stop at or beyond the entry (long: stop >= entry): that stop has proven the trade, as a trail
+  there would, so the exit manager allows the longer hold and skips the laggard exit (6.9). A flip that
+  only tightens a losing stop does not.
+- **The last price** a stop move is judged against is the newest price the broker checked for the
+  position: a closed bar's close (dated at the bar's end, and noted only once the bar ends after the
+  open) or a tick range (dated at the tick), whichever is newer. For a tick range the adverse extreme
+  counts (the low for a long), so a stop never lands where trades already printed. Late bars and marks
+  do not count. With no price checked yet (right after `open` or `restore`) a stop move is refused.
+- In one `apply` call, a refused stop move also drops the `stop_breakeven` and `event_protect` flags,
+  which describe that move (the exit manager offers them again on the next bar); `trend_flip` still
+  counts. Flags sent with no move apply as given.
 - `open`: Reject `symbol_open` when the symbol is already open, Reject `margin` when `plan.margin + entry
   fee > free_margin()`. Fill = `plan.fill`, fee = `plan.notional * (maker_fee if plan.maker else
   taker_fee)`. Water marks start at the fill; `qty0 = qty`, `r_usd = plan.planned_loss`, `r_dist = |fill
   - stop|`, `partial_px`, `partial_pct` and `venue` as given; `score`, `kind` and `trigger_id` from the
-  setup; `meta` gets `cost_usd`, `cost_r`, `cap`, `basis`, `level` and `target` from the plan and setup.
+  setup; `meta` gets `cost_usd`, `cost_r`, `cap`, `basis`, `level` and `target` from the plan and setup,
+  plus `maker` (True only for a maker-filled plan) and `notional` (the entry notional), which the
+  slippage stress needs (6.13). `liq_price` is computed again with `risk.liquidation_price` (leverage
+  form), not copied from the plan. A plan or setup that cannot make a position at all (no usable side,
+  symbol, time or positive prices, plan and setup for different trades, leverage below 1, the stop not
+  on the losing side, no maintenance margin for the symbol, a partial target that is not a positive
+  number or a share outside 0..1) is a ValueError, checked before the Rejects.
+  `partial_px` is kept as given, even when the fill already passed it: the next check then takes the
+  partial at that target with the maker fee.
 - Every `ClosedTrade` copies `score`, `kind` and `trigger_id` from its position and carries `meta["r_usd"]`
-  and `meta["cost_usd"]` for the **whole** position (not the piece's share), so stats can combine pieces.
+  and `meta["cost_usd"]` for the **whole** position (not the piece's share), so stats can combine pieces;
+  also `cost_r`, `cap`, `basis`, `maker` and `notional` when the position has them, `venue` when set, and
+  `event_protect` when the position had an event protect. A piece adds `late_gap` or `funding_exhausted`
+  where they apply, and the caller's keys from `close(meta=)`.
+- `close(symbol, px, ts, reason, fraction=1.0, maker=False, *, meta=None)` closes `fraction` of the open
+  qty at `px` with the taker fee (the maker fee for `maker=True`, a resting order); reason `partial` sets
+  `partial_done`. ValueError when the symbol has no open position (the Book drops closes for positions
+  already gone, so reaching here without one is a caller bug), for a price that is not positive, an
+  unusable time, an unknown reason or `liquidation` (liquidations come only from the price checks), and a
+  fraction outside (0, 1]. `meta` adds the caller's own keys to that piece's meta, saved with it (the
+  engine marks a close it could not check with `{"gap_unreplayable": True}`, 6.21). They are cleaned like
+  untrusted text: at most 16 keys of at most 32 plain characters, each holding true/false, None, a finite
+  number or plain text cut to 200 characters (any other value is left out). A key the broker writes
+  itself (`r_usd`, `cost_usd`, `cost_r`, `cap`, `basis`, `maker`, `notional`, `venue`, `event_protect`,
+  `late_gap`, `funding_exhausted`, `pieces`) is dropped with a warning, never overwritten. A `meta` that
+  is not a mapping is a ValueError. `close` does not move the water marks.
 - **check_bar order** (worst case, deterministic):
+  0. the position has no margin left (funding used it up; the payment and its liquidation are one write,
+     so only a file written before that can hold such a position) -> liquidation at the bar's open,
+     `meta["funding_exhausted"] = True`;
   1. the bar opens at or through the liquidation price -> liquidation;
   2. else it opens at or through the stop -> fill at `bar.o * (1 - s * stop_slip)`;
   3. else its range touches the stop (`bar.l <= stop` for a long, `bar.h >= stop` for a short) -> fill at
      `stop - s * max(stop_slip * stop, overshoot_frac * max(0, s * (stop - extreme)))`, where `extreme`
      is `bar.l` (long) or `bar.h` (short): a deep bar fills deeper;
-  4. a stop fill at or through the liquidation price is a liquidation;
+  4. a stop fill at or through the liquidation price is a liquidation; so is a range that reaches the
+     liquidation price without reaching the stop (only once funding has moved the liquidation price
+     inside the stop);
   5. otherwise a partial fills only when the bar trades **through** the target (`bar.h > partial_px` for
      a long, `bar.l < partial_px` for a short), at the target with the maker fee; a bar that reaches both
-     the stop and the target takes the stop.
+     the stop and the target takes the stop. A partial that closes the whole remaining position
+     (`partial_pct * qty0 >= qty`) is recorded with reason `take_profit`.
   `stop_slip` = `stop_slippage_bps / 1e4`, times `event_slip_mult` when `in_event`. A stop fill carries
-  `pos.stop_reason`.
+  `pos.stop_reason`. A bar that cannot be trusted is ignored, late or not, with no store write: not
+  `closed`, a price that is not a positive number, `l > min(o, c)`, `h < max(o, c)`, or a time off the
+  minute.
 - **Replays never act twice**: `check_bar` skips a bar with `bar.t <= pos.checked_t` and sets
   `checked_t = bar.t` after processing it (saved with the position), so a restart that replays minutes
-  already processed changes nothing.
+  already processed changes nothing. It also skips a bar with `bar.t < opened_at` and leaves `checked_t`
+  as it is: live, the minute that holds the fill is left to the ticks after it; in a backtest `opened_at
+  == bar.t`, so the whole fill bar is checked.
 - **Late bars** (`late=True`: a 1m bar that arrived after later minutes were processed, from a backfilled
   gap, 6.14): it ignores `checked_t` and does not change it; it checks the bar only when `bar.t` is at
   or after the minute the position opened (`opened_at // 60 * 60`), against the **current** stop and
   liquidation price (worst case: the stop may have been tighter then); it takes no partial; it updates
   `low_water` only (a favourable extreme seen late never unlocks a breakeven or trail that was not
-  given at the time); and any fill it causes carries `meta["late_gap"] = True`.
+  given at the time); and any fill it causes carries `meta["late_gap"] = True`. It saves the position
+  only when the worst water mark moved.
 - `check_tick(lo, hi)` uses the running low and high of the trades since the previous check (live checks
   every trade), the same rules with the touched price in place of the bar's extremes, and the same strict
-  rule for partials. Live also runs `check_bar` on every closed 1m bar as an idempotent backstop: a closed
-  position is gone and `partial_done` prevents a second partial.
-- **Liquidation**: when `mark <= liq_price` for a long (live) or per the bar rules above. Accounting: exit
-  = the liquidation price, `gross = -margin` of the closed share (the whole isolated margin is lost),
-  `fees = f * fees_paid` with **no** exit fee, funding as paid; reason `liquidation`.
+  rule for partials: rules 0 (at the touched price), 3, 4 and 5; rules 1 and 2 need a bar's open.
+  Ticks before `opened_at`, and ranges whose prices are not positive numbers or have `lo > hi`, are
+  ignored. The water marks a tick moves stay in memory and are saved with the next write (after a restart
+  the closed 1m bar, which covers the same ticks, moves them again). Live also runs `check_bar` on every
+  closed 1m bar as an idempotent backstop: a closed position is gone and `partial_done` prevents a second
+  partial.
+- **Liquidation**: when `mark <= liq_price` for a long (live, `check_liquidation`) or per the bar rules
+  above. Accounting: exit = the liquidation price, `gross = -margin` of the closed share (the whole
+  isolated margin is lost), `fees = f * fees_paid` with **no** exit fee, funding as paid; reason
+  `liquidation`. A position whose margin funding already used up (rule 0) is liquidated by the next price
+  check at the price that check sees: the bar's open, the tick's adverse price, or the mark in
+  `check_liquidation`, with `meta["funding_exhausted"] = True`.
 - **Piece accounting** for a close of fraction `f` of the open qty: `gross = f*qty * s * (exit - entry)`;
   `fees = f * fees_paid + this exit fee`; `funding = f * funding_paid`; `net = gross - fees - funding`;
   `r_multiple = net / (r_usd * closed_qty / qty0)`; the position keeps `(1 - f)` of qty, margin,
@@ -1026,22 +1269,50 @@ class PerpsPaperBroker:
   added to equity.
 - **Funding**: `payment = qty * mark * rate * s` (positive = paid; longs pay positive funding). It is added
   to `funding_paid`, taken from the isolated `margin` (received funding adds to it), and `liq_price` is
-  recomputed from the new margin. Margin at or below zero is a liquidation. A settlement at T applies to a
-  position if and only if `opened_at < T`, it is still open at T, and `T > pos.funding_ts`; applying it
-  sets `funding_ts = T`, saved with the funding row in the same transaction, so a replayed settlement is
-  never paid twice. Settlements are applied by timestamp even when the bar that contains T is missing.
+  recomputed from the new margin. The settlement's `interval_h` is not used: the rate is already per
+  interval. A settlement at T applies to a position if and only if `opened_at < T`, it is still open at
+  T, and `T > pos.funding_ts`; applying it sets `funding_ts = T`, saved with the funding row in the same
+  transaction, so a replayed settlement is never paid twice. Settlements are applied by timestamp even
+  when the bar that contains T is missing.
+- **Funding liquidation**: margin at or below zero after a payment is a liquidation at the **settlement
+  mark** (the margin-form liquidation price is then beyond the mark), with `meta["funding_exhausted"] =
+  True`. `gross = -margin` uses the margin the payment left, which is zero or less, so that piece's
+  `gross` reads zero or more and its `margin` zero or less, while its `funding` holds the payments (this
+  one included): `net` comes to exactly minus the posted margin and the fees. The payment, the closed
+  piece and its fill reach the store in one call, `record_funding(..., pos, closed=(trade, fill))`
+  (6.12), so they land together or not at all: a failed write leaves the position unpaid with
+  `funding_ts` unchanged, and the settlement replays.
 - `equity(marks, now, max_age_s)`: `starting_equity + realized + sum(open: unrealized(mark) - fees_paid -
-  funding_paid)`; a mark older than `max_age_s` (or missing) makes the result None, and that equity sample
-  is skipped (reports print n/a). `free_margin() = starting_equity + realized - sum(open: margin +
-  fees_paid)`.
+  funding_paid)`. `marks` maps a symbol to `(price, time of that price)`; a mark that is missing,
+  unusable or older than `max_age_s` (exactly `max_age_s` old is accepted) makes the result None, and
+  that equity sample is skipped (reports print n/a). `free_margin() = starting_equity + realized -
+  sum(open: margin + fees_paid + funding_paid)`, with the unallocated shares of the open positions:
+  funding is paid out of the posted margin, so without its own term a payment would come back as free
+  margin (and received funding, which sits in the margin, would count as spent).
+- `realized`, `free_margin`, `equity`, `open_risk` and `day_net` use exact sums (`math.fsum` and exact
+  partials), so they do not depend on the order pieces arrive in and a restored book matches an
+  uninterrupted one bit for bit. Memory stays bounded: the newest 1000 finished positions for
+  `recent_positions` (RiskGate asks for at most 1000) and the pieces closed in the 49 hours before the
+  newest one for `day_net` (a local day is at most 25 hours long).
 - `recent_positions(n)`: one combined `ClosedTrade` (piece 0) per finished position: gross, fees, funding
   and net summed over its pieces; `reason` = the final piece's; `r_multiple = net / r_usd`; `partial`
   False; `meta["pieces"] = k`. RiskGate, trade alerts and the desk use these rows.
+- `restore()` rebuilds the book from the store after a restart: its open positions, `realized`, piece
+  numbers, `day_net` and `recent_positions`. Nothing changes unless every read works. An open row that
+  cannot be traded on (no id or symbol, an unknown side, a price, quantity or other number that is not
+  usable, leverage below 1, a partial target or share out of range), two open positions for one symbol,
+  or an unusable realized total raises StoreError: the desk stops rather than lose a position.
 - **Ids**: position id `f"{variant}-{symbol}-{int(opened_at * 1000)}"`; `ClosedTrade.id` = the position id
   and `piece` = 1, 2, ... in order; fill id `f"{position_id}:{seq}"` with seq 0 for the entry. Fill dict
   keys: `id, ts, variant, symbol, side, kind (entry|partial|exit|liquidation), px, qty, fee, reason`.
+  `side` is the position's side (long or short) on every fill, the entry and the exits alike; `kind` is
+  `partial` for a piece and `exit` for the rest; `fee` is that fill's own fee (the entry fee on the
+  entry fill, the exit fee on an exit, 0 on a liquidation); the entry fill's `reason` is the setup kind
+  (or `entry`).
 - Every state change is written to the store atomically (position row, fill row and trade row in one
-  transaction) when a store is attached.
+  transaction) when a store is attached. A write that fails leaves the position as it was before the
+  call and the error goes up; book-wide state (`realized`, `day_net`, the combined rows) changes only
+  after the store accepts the write.
 
 ### 6.11 book.py — the shared per-book pipeline
 
@@ -1083,10 +1354,13 @@ The engine and the backtester drive books **only** through this module; neither 
 exit manager directly.
 
 - `consider`: an id already used (and not re-armed) -> skip `used` "already traded this level". Otherwise
-  `passes_variant` -> **widen** the book's stop: `stop = risk.widen_stop(side, snap.price,
-  setup.stops[basis], setup.atr, basis, book strategy, book risk, costs, snap.spread_frac)`; when it
-  moved, re-check the room from it (`|target - price| / |price - stop| >= min_rr`, open sky passes; else
-  skip `room`) -> `plan_trade(basis=stop_basis, stop=stop, spread_frac=snap.spread_frac)` ->
+  `passes_variant` (inside an event window the setup carries the safety blocker `event`, so the Book
+  never plans an entry there: it skips with `event`) -> **widen** the book's stop: `stop =
+  risk.widen_stop(side, snap.price, setup.stops[basis], setup.atr, basis, book strategy, book risk,
+  costs, snap.spread_frac)`; None (the stop or its floor is unknown) is a skip `stop` and is never passed
+  on as a stop; when it moved, re-check the room from it (`|target - price| / |price - stop| >= min_rr`,
+  open sky passes; else skip `room`) -> `plan_trade(basis=stop_basis, stop=stop,
+  spread_frac=snap.spread_frac)` (`in_event` False: 6.8) ->
   `gate.allow(..., pending=` the book's pending **entries** only`)`; a pass queues a
   `PendingOrder(kind="entry", venue=snap.venue, ...)` and returns None; a failure returns the skip
   `Decision` with the Reject's code and sentence. The trigger id is used up either way (and saved, so a
@@ -1104,14 +1378,16 @@ exit manager directly.
   - an entry with `expires_at <= ts` is never filled (`expire_pending` journals it);
   - a **market** entry: the stop is widened to the book's floor measured from `px` (`widen_stop` with
     `setup.atr` and `spread_frac`), re-planned with `plan_trade(..., price=px, stop=widened)`, and its
-    room re-checked from the fill (`|target - fill| / |fill - stop| >= min_rr`); a failure is a skip
-    `moved` "price moved away";
+    room re-checked from the fill (`|target - fill| / |fill - stop| >= min_rr`); a failure, a `widen_stop`
+    of None included, is a skip `moved` "price moved away". The re-plan never passes `in_event=True`,
+    even when the fill falls inside a window that opened after the decision (6.8);
   - a **retest** limit fills only when a later trade or bar trades **through** it (long: `bar.l <
     limit`, or a trade below it), at the limit (at `bar.o` when the bar opened through it), with the
     maker fee and no slippage. Its stop is the wider of `setup.stops[basis]` and the retest low `- 0.25 x
     setup.atr` (long; mirror for short; the retest low is the fill bar's low in a backtest, live the
     lowest `px` seen since the order was queued, the filling trade included), then widened to the floor
-    from the fill and re-planned with `maker_entry=True`; the same room check, a failure is `moved`;
+    from the fill and re-planned with `maker_entry=True`; the same room check and the same rules (no
+    `in_event`, a `widen_stop` of None is a failure), a failure is `moved`;
   - a **close** fills at `px` moved against the position by `entry_slippage_bps` (plus half the spread
     when known) with the taker fee. A close for a symbol whose position is already gone is dropped
     without a fill or a Decision; while a close is pending for a position, a second close for it is
@@ -1156,23 +1432,28 @@ exit manager directly.
   net R, exit reason, mfe/mae, the setup's blocker codes, score, components, features, and each book's
   **verdict**: the `passes_variant` code; else the `plan_trade` Reject code for that book (with its
   widened stop, at the decision price); else `""`. Portfolio limits are not part of the verdict.
-  `features["books"]` = `{book: {"cost_r", "leverage", "cap"}}` for every book whose plan passed. Open
-  shadow trades at shutdown are dropped, never recorded (an unfinished trade has no outcome).
+  `features["books"]` = `{book: {"cost_r", "leverage", "cap", "stop_pct"}}` for every book whose plan
+  passed, where `stop_pct` is that plan's stop distance as a fraction of its fill (`|fill - stop| /
+  fill`). So the shadow run records the base book's real (widened) stop distance in
+  `features["books"]["base"]["stop_pct"]`, which the stats cost table reads first (6.13); measured from
+  the fill, it lines up with the 0.6 / 1.35 / 2.85% leverage bands (6.8). Open shadow trades at shutdown
+  are dropped, never recorded (an unfinished trade has no outcome).
 
 ### 6.12 store.py — data/perps.sqlite
 
 ```python
-class StoreError(Exception): ...           # the file is not a perps store this code may use
+from ctmc.perps.models import StoreError   # re-exported: the file is not a store this code may use
 class PerpsStore:
     def __init__(self, path: str | Path = ":memory:", readonly: bool = False)
     def open_position(self, pos: Position, fill: dict) -> None
     def update_position(self, pos: Position) -> None
-    def close_position(self, trade: ClosedTrade, fill: dict, remaining: Position | None) -> None
+    def close_position(self, trade: ClosedTrade, fill: dict, remaining: Position | None = None) -> None
     def positions(self, variant: str | None = None) -> list[Position]
     def trades(self, variant=None, since=None, until=None) -> list[ClosedTrade]      # pieces
     def update_trade_meta(self, trade_id: str, piece: int, meta: dict) -> None
     def realized(self, variant: str) -> float
-    def record_funding(self, ts, variant, position_id, symbol, rate, payment, pos: Position) -> None
+    def record_funding(self, ts, variant, position_id, symbol, rate, payment, pos: Position, *,
+                       closed: tuple[ClosedTrade, dict] | None = None) -> None
     def record_decision(self, d: Decision) -> None
     def decisions(self, since=None, variant=None, limit=500) -> list[Decision]
     def record_shadow(self, o: ShadowOutcome) -> None
@@ -1195,27 +1476,64 @@ class PerpsStore:
 ```
 
 - WAL, `synchronous=NORMAL`. **Schema version**: a new (empty) file gets the schema and `PRAGMA
-  user_version = 2`; a file at version 2 opens as it is; any other file (another version, foreign
-  tables, a `data/perps.sqlite` left by an earlier tester) raises `StoreError` naming the path and is
-  never altered. The engine stops with that message instead of trading on a store it does not
-  understand. Writer connections use `isolation_level=None` with explicit `BEGIN IMMEDIATE ... COMMIT` per state
-  change, never held across an `await`, and `busy_timeout` 250 ms. Readonly opens use
-  `Path.resolve().as_uri() + "?mode=ro"`, timeout <= 3 s, never create the file and never run writing
-  pragmas. The backtester never opens `data/perps.sqlite` for writing.
+  user_version = 2`; a file at version 2 whose tables have exactly the columns listed below opens as it
+  is; any other file (another version, foreign tables, a `data/perps.sqlite` left by an earlier tester,
+  a version-2 file whose columns differ: "says perps schema version 2 but its tables do not match")
+  raises `StoreError` naming the path and is never altered. There is no migration. The engine stops with
+  that message instead of trading on a store it does not understand. Empty means zero bytes, or a SQLite
+  file with no schema version, no application id and nothing at all in it, not even SQLite's own
+  statistics tables. Writer connections use `isolation_level=None` with explicit `BEGIN IMMEDIATE ...
+  COMMIT` per state change (ROLLBACK on any error), never held across an `await`, and `busy_timeout`
+  250 ms. Readonly opens use `Path.resolve().as_uri() + "?mode=ro"`, timeout <= 3 s, never create the
+  file and never run writing pragmas. The backtester never opens `data/perps.sqlite` for writing.
+- **The file is checked before anything can change it.** A link is followed first (SQLite opens the
+  file it points at and keeps the log beside that file). A file that is not empty but does not start
+  with SQLite's 16-byte header is refused before any connection (SQLite reads a one-byte file as an
+  empty database and would write a schema over it). With no `-wal` beside the file, it is read with
+  `?mode=ro&immutable=1`, which takes no lock and creates or deletes nothing; with a `-wal`, through a
+  plain read-only connection that reads the log too. A `-wal` beside a missing or empty file is refused
+  (SQLite would delete it on the first open: it may hold the last commits of a moved database), and
+  nothing is changed. Nothing that writes (the schema, the WAL switch) runs before the check passes, and
+  a new file's emptiness is checked again under the write lock, so two starts racing on a new file
+  cannot both create it.
+- **Read-only refusals**: a read-only `':memory:'` store raises `StoreError` (it would always be empty);
+  so does a missing file (nothing is created; the engine creates it on its first start), an empty file
+  ("the engine has not created the perps store yet") and a folder or device. Any write on a read-only
+  store raises `StoreError`.
 - Positions are stored as JSON of the dataclass; unknown keys are ignored and missing keys take the
   dataclass default (then `__post_init__` fills `qty0` and the water marks). Setups inside decisions and
   shadow rows are stored as JSON digests, not objects.
-- Tables: `positions(id PK, variant, symbol, data, updated_at)`, `trades(id, piece, variant, symbol,
-  closed_at, ..., data, PK(id, piece))`, `fills(id PK, position_id, ...)`, `decisions`, `shadow`,
-  `equity`, `funding`, `settlements`, `ctx`, `bars(symbol, tf, t, src, o, h, l, c, v, buy_v, n, PK(symbol,
-  tf, t))` (a save replaces the row), `feed_status(source, kind, PK)`, `kv`.
+- Tables (these exact columns; every table is a rowid table, so `prune` deletes in batches by rowid):
+  `positions(id PK, variant, symbol, data, updated_at)`; `trades(id, piece, variant, symbol, side,
+  opened_at, closed_at, net, reason, data, PK(id, piece))`; `fills(id PK, position_id, ts, variant,
+  symbol, side, kind, px, qty, fee, reason, data)`; `decisions(ts, variant, symbol, action, code,
+  trigger_id, data)`; `shadow(ts, trigger_id, symbol, closed_at, data)`; `equity(ts, variant, equity,
+  realized, unrealized, open_positions)`; `funding(ts, variant, position_id, symbol, rate, payment)`;
+  `settlements(symbol, ts, rate, interval_h, source, estimated, PK(symbol, ts))` (a settled rate replaces
+  an estimate for the same time, an estimate never replaces a settled rate); `ctx(symbol, minute, ts,
+  source, mark, index_px, mid, funding_rate, funding_interval_h, open_interest, day_volume_usd,
+  PK(symbol, minute))` (`MarketCtx.index` is stored as `index_px`; one sample per symbol per UTC minute,
+  and an older sample never replaces a newer one); `bars(symbol, tf, t, src, o, h, l, c, v, buy_v, n,
+  PK(symbol, tf, t))` (a save replaces the row); `feed_status(source, kind, symbol, ok, last_ts, detail,
+  PK(source, kind, symbol))` (a per-symbol feed keeps one row per symbol, a whole-source row has symbol
+  `""`); `kv(key PK, value)`.
+- `close_position(trade, fill, remaining=None)` writes the trade row, its fill and the position's new
+  state in one transaction: without `remaining`, or with no qty left in it, the position row is deleted;
+  a `remaining` with another id is a ValueError. `record_funding(..., pos)` saves the payment and the
+  position (with its new `funding_ts`) in one transaction. With `closed=(trade, fill)`, the liquidation
+  that payment caused (6.10), the same transaction writes the payment, the closed piece and its fill and
+  deletes the position, so the payment and the liquidation land together or not at all.
+  `trades(since, until)` returns pieces with `since <= closed_at < until`; `update_trade_meta` merges keys
+  into a stored piece's meta (a piece that is not stored is left alone).
 - Indexes: `trades(variant, closed_at)`, `decisions(ts)`, `decisions(variant, ts)`, `equity(variant, ts)`,
   `fills(position_id)`, `funding(position_id)`, `shadow(ts)`.
 - Retention (`prune`, in batches with the caller yielding between batches, then
   `wal_checkpoint(PASSIVE)`), from `pcfg["retention_days"]`: decisions 90 days, 1m bars and ctx samples
   120 days (enough for a parity replay), other bars, fills, equity, funding, settlements and shadow 400
-  days. Positions, trades and **1d bars** are never pruned (the weekly and monthly trends are built from
-  up to 800 daily bars).
+  days. Positions, trades, **1d bars**, `feed_status` and `kv` are never pruned (the weekly and monthly
+  trends are built from up to 800 daily bars). A row expires when it is strictly older than its kind's
+  retention, in 86400-second UTC days; a retention value that is not a number of at least 1 day keeps
+  that kind of row (with a warning): deleting nothing is the safe way to fail.
 - The engine keeps `kv perps_last_bar` = `{symbol: t of the last 1m bar every book processed}`, written
   in its own transaction after every book (and the shadow) has processed that bar. A crash between the
   books' writes and this one replays the bar on restart, and the replay changes nothing: `checked_t`
@@ -1237,19 +1555,32 @@ def slippage_stress(trades: Sequence[ClosedTrade], costs: dict,
 EXIT_BOOKS = frozenset({"stop5m", "retest", "no_be", "quick", "ride", "scale", "flat_events"})
 ```
 
-- `slippage_stress`: the net if slippage were `mult` times the model, `net - (mult - 1) x slip_usd`,
-  where each piece's modelled slippage is `qty x entry x (entry_slippage_bps + exit_bps) / 1e4` with
-  `exit_bps` = `stop_slippage_bps` for a stop reason (`STOP_REASONS`), `entry_slippage_bps` for a
-  market close (`time, event, risk_off, end_of_data`), 0 for a partial (maker) or a liquidation; the
-  entry part counts once per position, on its first piece. A pure function: no re-run needed.
+- `slippage_stress`: the net if slippage were `mult` times the model, `net - (mult - 1) x slip_usd`.
+  The entry part counts once per position, on the whole position: `notional x entry_slippage_bps / 1e4`
+  with the planned notional the broker keeps in `meta["notional"]` (the whole quantity times the entry
+  when that is missing or unusable), and none when `meta["maker"]` is True (a maker entry has no
+  slippage). Each piece adds its exit part, `qty x entry x exit_bps / 1e4`, with `exit_bps` =
+  `stop_slippage_bps` for a stop reason (`STOP_REASONS`), 0 for `partial` and `take_profit` (maker fills
+  at the target) and `liquidation`, and `entry_slippage_bps` for every other close (`time, event,
+  risk_off, end_of_data, manual`, or an unknown reason). A pure function: no re-run needed. ValueError
+  for costs without usable `entry_slippage_bps` and `stop_slippage_bps` (numbers of at least 0) or a
+  multiple that is not a finite number.
 
-- A "trade" is a position (all its pieces): `summarize` combines pieces first. Keys: `trades, wins,
-  losses, scratches, win_rate` (wins / (wins + losses)), `net, gross, fees, funding, avg_win, avg_loss,
-  profit_factor` (None without losses), `expectancy, expectancy_r, expectancy_r_se, expectancy_r_ci`
-  (bootstrap), `max_drawdown, max_drawdown_pct` (from the mark-to-market equity series when given, else
-  from closed trades with `drawdown_basis: "closed"`), `best, worst, worst_r, n_worse_1_25r,
+- A "trade" is a position (all its pieces): `summarize` combines pieces first. A position is every row
+  with one `ClosedTrade.id`, deduplicated by (id, piece); a combined row (piece 0) wins over pieces of
+  the same id; a position whose last piece is a partial is still open and is left out everywhere. R of
+  a position = net / `meta["r_usd"]` (the first usable `r_usd` in piece order); without one, a combined
+  row (piece 0) keeps its own `r_multiple` and a position built from pieces has an unknown R (None), and
+  an unknown R makes the outcome go by net. Keys: `trades, wins, losses, scratches, win_rate`
+  (wins / (wins + losses)), `net, gross, fees, funding, avg_win, avg_loss, profit_factor` (the winning
+  nets over the losing nets: 0.0 when every trade loses, None without losses), `expectancy,
+  expectancy_r, expectancy_r_se, expectancy_r_ci`
+  (bootstrap), `max_drawdown` (dollars), `max_drawdown_pct` (percent of the running peak, 4.2 = 4.2%;
+  None when no peak is above 0) and `drawdown_basis` (`"equity"` from the mark-to-market equity series
+  when given, else `"closed"` from the closed trades), `best, worst, worst_r, n_worse_1_25r,
   longest_losing_streak, avg_hold_h, liquidations, cost_r` (mean `cost_usd / r_usd` from `meta`),
-  `gross_bps, cost_bps` (per position, as a share of notional), `by_reason` `{code: {n, net, avg_r}}`
+  `gross_bps, cost_bps` (per position, as a share of notional: `meta["notional"]`, else qty x entry),
+  `by_reason` `{code: {n, net, avg_r}}`
   (each piece under its own code; `end_of_data` apart from `time`), `by_symbol, by_side, by_kind,
   by_hour` (local hour of entry), `by_weekday, weekend, by_score_bucket` (10 points wide),
   `post_exit_mfe_r` (median over stop-outs that have it), `viable` (`gross_bps >= 2 x cost_bps`: the
@@ -1257,8 +1588,17 @@ EXIT_BOOKS = frozenset({"stop5m", "retest", "no_be", "quick", "ride", "scale", "
   without trades), `concentration` (`{"symbol", "share"}`: the symbol with the largest share of the
   positive per-symbol net, None when no symbol made money) and `concentrated` (`share > 0.6`: one
   market carries the result), `verdict`. Empty input gives zeros and None ratios, never an exception.
-- `bootstrap_ci`: a block bootstrap of `expectancy_r` that resamples whole UTC days (positions cluster in
-  time and across correlated symbols), `n` resamples with a fixed seed; None below 10 positions.
+- Rows are data, not trusted blindly: a missing, non-numeric or non-finite money field counts as 0.0
+  (an unusable `net` also makes that position's R unknown), group labels are stripped of control and
+  format characters (Unicode category C) and cut to 40 characters, and nothing raises on a damaged row.
+  A number beyond 1e15 in size is damaged too (no price, size, amount, R or timestamp in seconds comes
+  near it, and two of them would overflow a sum); a share or ratio that comes out beyond it (a few
+  dollars over a dust notional or `r_usd`) is left out the same way. Wrong arguments (time zone, level,
+  costs) raise ValueError: they are the caller's mistake, not market data.
+- `bootstrap_ci`: a block bootstrap of `expectancy_r` that resamples whole UTC days of entry (positions
+  cluster in time and across correlated symbols), `n` resamples with `random.Random(seed)`; None below
+  10 positions with a known R, and None when they fall on fewer than two UTC days (a single block
+  resamples to a zero-width interval, which would claim a certainty nobody has).
 - `attribution` (from shadow outcomes) returns `{"blockers", "books", "score_buckets", "kinds",
   "features", "costs"}`:
   - `blockers`: `{code: {"removed", "removed_losses", "removed_mean_r", "kept", "kept_mean_r"}}` (removed
@@ -1271,12 +1611,20 @@ EXIT_BOOKS = frozenset({"stop5m", "retest", "no_be", "quick", "ride", "scale", "
     0.7) and `fed_cut_d24h` (below -0.05, -0.05 to 0.05, above 0.05); a None value goes to `unknown`;
   - `costs`: `{symbol: {stop_bucket: {"n", "mean_cost_r"}}}` from the base book's plan in
     `features["books"]["base"]`, by the base stop distance (below 0.6%, 0.6-1.35%, 1.35-2.85%, wider:
-    the leverage bands of 6.8).
+    the leverage bands of 6.8, measured from the fill; a distance on an edge goes to the lower band;
+    `unknown` when no distance is found). Only outcomes whose base plan passed (there is a
+    `features["books"]["base"]` with a usable `cost_r` of at least 0) are counted. The stop distance is
+    read, in order: a stop or `r_dist` on the outcome over its entry (should `ShadowOutcome` gain one),
+    the base plan's own `stop_pct` (6.11), then the setup digest's `stop_pct` for the base basis (the
+    plan's `basis` when it names one, else the default `stop_basis`): a per-basis map, a plain number,
+    or `stop_pct_<basis>`.
   The desk ranks filters only for a code or book with at least 100 removed setups including at least 30
   losses; below that it prints "too early to rank filters".
-- `compare` pairs positions by trigger id and returns `{"shared": {"n", "mean_diff_r", "mean_diff_usd",
+- `compare` pairs positions by trigger id (a trigger id re-arms, so a repeated id is matched by the
+  nearest entry time, within one `trigger_ttl_h`) and returns `{"shared": {"n", "mean_diff_r", "mean_diff_usd",
   "ci", "level"}, "base_only": {"n", "mean_r", "ci"}, "book_only": {"n", "mean_r", "ci"}}` (`ci` from
-  `bootstrap_ci`, None below 10). An exit book (`EXIT_BOOKS`: same entries, different management) is
+  the same day-block bootstrap, None below 10 or on fewer than two days). An exit book (`EXIT_BOOKS`:
+  same entries, different management) is
   judged on `shared`; a filter or sizing book (`loose, score70, score80, confirm, night, fixed10,
   conviction`) on `base_only` against `book_only`: the trades it refused versus the trades only it took.
 - `verdict`: "too early to tell" while `trades < 100` or `losses < 30` (section 7), else "judged".
@@ -1289,9 +1637,9 @@ KINDS = frozenset({"candles", "trades", "ctx", "book", "liquidations", "funding"
 EARLIEST_TS = 1_500_000_000.0; MAX_FUTURE_S = 300.0; MAX_DETAIL = 200
 OnTrade = Callable[[str, Trade], None]; OnLiquidation = Callable[[Liquidation], None]
 class FeedError(Exception)                      # a source cannot continue (the hub backs off and retries)
-class Blocked(FeedError)                        # the venue refuses this region (HTTP 451, CloudFront 403, ...)
-class RateLimited(FeedError):
-    def __init__(self, message: str, retry_after: float | None = None)
+class Blocked(FeedError)                        # HTTP 451, or a 403 whose body names a region block
+class RateLimited(FeedError):                   # HTTP 429 or 418 (and Binance's WAF 403)
+    def __init__(self, message: str, retry_after: float | None = None)   # seconds asked for, <= 3600
 def classify_http(status: int, body: str = "") -> str     # "ok" | "blocked" | "rate_limited" | "error"
 def raise_for(resp: httpx.Response, source: str) -> None  # raises Blocked / RateLimited / FeedError
 class WS(Protocol):
@@ -1302,6 +1650,7 @@ def default_connect(url: str) -> AsyncContextManager[WS]  # websockets.connect, 
 class Source(Protocol):
     name: str
     kinds: frozenset[str]                       # subset of KINDS
+    rest_reach_s: float = 0.0                   # how far back REST serves 1m bars; 0 when it serves none
     async def candles(self, symbol: str, tf: str, start: float, end: float) -> list[Bar]
     async def ctx(self, symbols: Sequence[str]) -> dict[str, MarketCtx]
     async def book(self, symbol: str) -> BookSnapshot
@@ -1310,18 +1659,19 @@ class Source(Protocol):
     async def stream_liquidations(self, symbols, on_liq: OnLiquidation) -> None
 class BaseSource:                               # venue modules subclass it
     def __init__(self, http: httpx.AsyncClient, connect: Connect | None = None, clock=time.time)
+    rest_reach_s: float = 0.0
     dropped: dict[str, int]                     # kind -> malformed rows skipped
     def drop(self, kind: str, n: int = 1) -> None
-def num(v) -> float | None; def pos(v) -> float | None; def nonneg(v) -> float | None
-def ts_seconds(v) -> float | None               # seconds or milliseconds -> seconds
+def num(value) -> float | None; def pos(value) -> float | None; def nonneg(value) -> float | None
+def ts_seconds(value) -> float | None           # s, ms, µs or ns (chosen by magnitude) -> seconds
 def sane_ts(ts: float | None, now: float) -> bool   # EARLIEST_TS <= ts <= now + MAX_FUTURE_S
-def clean_text(v, limit: int = MAX_DETAIL) -> str   # control characters stripped, length-limited
-def valid_bar(bar: Bar) -> bool
+def clean_text(value, limit: int = MAX_DETAIL) -> str   # cut to limit, control characters -> spaces
+def valid_bar(bar: Bar) -> bool                 # never raises
 def ws_error(exc: BaseException, source: str) -> FeedError
 # venue modules: hyperliquid.py, binance.py, bybit.py, okx.py
 class HyperliquidSource(BaseSource):            # likewise BinanceSource, BybitSource, OkxSource
     def __init__(self, http, connect=None, clock=time.time, *, silence_s: float = 60.0, **venue_options)
-    rest_reach_s: float                         # how far back its REST serves 1m bars
+    rest_reach_s: float                         # how far back its REST serves 1m bars (values below)
 # hub.py
 class FeedSink(Protocol):                                           # implemented by PerpsEngine
     def on_trade(self, symbol: str, trade: Trade, recv_ts: float) -> None
@@ -1348,12 +1698,40 @@ class FeedHub:
 - A kind a source does not list raises `NotImplementedError` and the hub never asks for it. Sources call
   back with canonical symbols (`BTC`, `ETH`, `SOL`). Symbols per venue: Hyperliquid `BTC`, Binance and
   Bybit `BTCUSDT`, OKX `BTC-USDT-SWAP`. The hub imports the venue classes lazily (`HyperliquidSource`,
-  `BinanceSource`, `BybitSource`, `OkxSource`), so importing the hub needs no network library.
-- Every stream sends the venue's ping on its schedule and treats `silence_s` (60 s) without any message as
-  a dead connection: `recv` is wrapped in a timeout that raises `FeedError`, and the hub reconnects.
-  Constructor options beyond `http, connect, clock` are keyword-only. `rest_reach_s`: Hyperliquid 5000
-  minutes (`candleSnapshot` serves the latest 5000 bars), Binance 30 days (the practical paging limit we
-  use), 0 for liquidation-only sources.
+  `BinanceSource`, `BybitSource`, `OkxSource`), so importing the hub loads no venue module and no
+  websocket library (`default_connect` imports `websockets` only when a stream connects).
+  `funding_history` returns `(ts, rate, interval_h)` with `ts` in `[start, end)`, oldest first: the end
+  is left out, so windows laid end to end never return a settlement twice; for an empty window (`end <=
+  start`) the hub asks the venue nothing.
+- **base.py rules.** `classify_http`: 2xx ok; 451 blocked; a 403 is blocked only when the first 4000
+  characters of its body name a region block in whole words (country, region, jurisdiction, territory,
+  restricted location, unavailable for legal reasons, geo-block or geo-restrict; a CDN's name such as
+  "cloudfront" is not one); 418 and 429 rate limited; anything else an error. `raise_for` returns on a
+  2xx before touching the body (a streamed answer need not be read), and a refusal whose body was never
+  read is judged by its status alone (the body counts as ""). `Retry-After` is delay-seconds or an
+  HTTP-date measured against the same answer's `Date` header (None without a `Date` that parses, so our
+  clock plays no part); a negative or non-finite wait is None, a longer one is cut to 3600 s. `ws_error`
+  maps a refused handshake the same way (`Blocked`, or `RateLimited` with the handshake's Retry-After),
+  turns our own HTTP proxy's refusal into a plain `FeedError` (never `Blocked` or `RateLimited`: it says
+  nothing about the venue), returns a `FeedError` as it is, and raises again whatever is not an
+  `Exception` (cancellation included). `default_connect` is `websockets.connect(url, ping_interval=None,
+  max_size=2**22, max_queue=4, open_timeout=15, close_timeout=5)`: our own pings, frames up to 4 MiB, at
+  most 4 buffered. `num`, `pos`, `nonneg` and `ts_seconds` return None for an int too big for a float.
+  `valid_bar` returns False, never raises, for a bool, text or a huge int in a field. `clean_text` cuts
+  to `limit` first (bounded work), then replaces C0 and C1 controls (DEL included), the line and
+  paragraph separators (U+2028, U+2029), the bidi controls (U+061C, U+200E, U+200F, U+202A-U+202E,
+  U+2066-U+2069) and lone surrogates with spaces, and strips whitespace from both ends.
+- Every stream keeps its connection alive the venue's way (Hyperliquid, Bybit and OKX send their ping
+  on a schedule; Binance's server pings and the websockets client answers by itself, so it sends none)
+  and treats `silence_s` (60 s) without any message as a dead connection: `recv` is wrapped in a timeout
+  that raises `FeedError`, and the hub reconnects. Constructor options beyond `http, connect, clock` are
+  keyword-only, and an unknown one raises `TypeError`. `venue_options` as built: Hyperliquid `ping_s`
+  (30) and `sleep`; Binance `rest_url` and `ws_url` (https:// and wss:// bases) and `depth_limit` (5, 10,
+  20, 50, 100, 500 or 1000; default 1000); Bybit `ping_s` (20), `sleep` and `ws_url`; OKX `ping_s` (25),
+  `sleep` and `ws_url`. The hub builds every venue with its defaults (`cls(http, connect=connect,
+  clock=clock)`). `rest_reach_s` (on the protocol and `BaseSource`, default 0): Hyperliquid 5000 minutes
+  of 1m bars (`candleSnapshot` serves the latest 5000 bars of each interval), Binance 30 days (the
+  practical paging limit we use), Bybit and OKX 0 (liquidation-only, no REST history).
 - **Venue**: `choose_venue` probes `sources.bars` in order with a small candles request; the first that
   answers becomes the bar venue for every symbol (default order binance, hyperliquid: Binance candles
   carry taker-buy volume and match the backtest data; from a US region Binance answers HTTP 451 and
@@ -1366,21 +1744,36 @@ class FeedHub:
   (entries blocked) until the new store is ready (section 5); open positions keep being managed on the
   new venue's prices and are tagged `meta.venue_switch`.
 - A source that raises `Blocked` is skipped for `blocked_retry_hours` and its status reads "blocked in
-  this region (HTTP 451)". Errors back off exponentially (1 s doubling to 60 s). Rate limits back off at
-  least 30 s.
-- **Trades and gaps**: one stream for all symbols on the bar venue. The hub tracks the last trade time per
-  symbol. On every reconnect (however short), and whenever a trade arrives one or more whole minutes after
-  the previous one, it buffers new trades, backfills 1m bars from REST from the minute of the last trade
-  it delivered (inclusive) to the current minute (exclusive), delivers them in order through
-  `sink.on_bars(symbol, "1m", bars, replayed=True)`, reports minutes the REST range covered without a bar
-  through `sink.on_empty(symbol, start, end)` (the engine calls `BarStore.clear_gap`), then releases the
-  buffered trades in order. The backfill is retried with backoff for up to `gap_buffer_s` (120 s); if it
-  still fails, the buffer is released, the gap stays recorded in the BarStore, and entries stay blocked
-  until the gap is 60 minutes old (6.6). A stream that delivers no message for `silence_s` is treated as
-  dead and reconnected. While a symbol's stream is down, `status()` reports its trades kind not ok, and
-  the engine does not flush that symbol.
+  this region (HTTP 451)" (the venue's own status: 403 when that is what it sent). Errors back off
+  exponentially (1 s doubling to 60 s). Rate limits back off at least 30 s, or the `retry_after` the
+  venue asked for when longer (at most 3600 s).
+- **Trades and gaps**: one stream for all symbols on the bar venue. The hub tracks, per symbol, the minute
+  of the last trade it delivered. On every reconnect (however short), and whenever a trade arrives after
+  one or more whole minutes without one, it holds the symbol's new trades and backfills 1m bars from REST
+  from the minute of the last trade it delivered (inclusive; the minute after it when REST already
+  delivered that minute) to the current minute (exclusive), as far as REST can serve it complete: a
+  minute is asked for only `SETTLE_S` (5 s) plus the venue's lag (below) after it closed. After a
+  reconnect the hold also waits for the minute the stream came back in to close, and backfills it: that
+  minute is the venue's (the receive time less the median skew), because a venue may resend older trades
+  on subscribe while the minute of the drop is still missing some. The bars go out first through
+  `sink.on_bars(symbol, "1m", bars, replayed=True)`, then the minutes the REST range covered without a
+  bar through `sink.on_empty(symbol, start, end)` (the engine calls `BarStore.clear_gap`), then the held
+  trades in order; a held or resent trade in a minute REST already delivered is superseded by the venue's
+  bar (counted, never delivered). An answer that lacks a minute we saw trades in, or had a row refused,
+  is incomplete and retried, never read as empty; and a backfill starts after the minutes a kept range
+  holds (below), so no minute is delivered twice. The backfill is retried with backoff for up to
+  `gap_buffer_s` (120 s) after its last minute settled; if it still fails, the held trades are released,
+  the range is kept, the gap stays recorded in the BarStore, and entries stay blocked until the gap is 60
+  minutes old (6.6). While a backfill runs, at most `HOLD_MAX` (20,000, about 5 MB) trades are held per
+  symbol; at the cap the oldest is dropped and counted (status: "N held trades dropped at the buffer
+  cap") and the range widens to cover its minute, so the venue's bar replaces it. A stream that delivers
+  no message for `silence_s` is treated as dead and reconnected. While a symbol's stream is down, its
+  trades row in `status()` is not ok, and the engine does not flush that symbol.
 - **Failed ranges are retried, and late bars still count.** The hub keeps each range it could not
-  backfill and retries it every 60 s while the range's start is within `min(rest_reach_s, 24 h)`. Bars
+  backfill (merged with overlapping ones, with the minutes it saw trades in) and retries it every 60 s
+  while REST still reaches the range's start: `min(rest_reach_s, 24 h)`. A range already outside that
+  window when it is kept (every range of a venue whose `rest_reach_s` is 0) is reported lost at once;
+  at most 48 ranges are kept, and past that the oldest is reported lost rather than forgotten. Bars
   that arrive this way are older than the last closed 1m bar: the hub delivers them through
   `sink.on_bars(symbol, "1m", bars, replayed=True)` and the engine treats every bar at or before its
   last processed minute as **late**: it saves the bar, leaves the BarStore as it is (its derived bars
@@ -1390,50 +1783,96 @@ class FeedHub:
   unfilled is reported once through `sink.on_gap_lost`; the engine closes every book's open position on
   that symbol opened before the range ended, at the worse of its stop fill and the next price (what
   happened inside the hole is unknown, so the worst case is assumed), with reason `risk_off` and
-  `meta.gap_unreplayable = True` (a paper result that can no longer be checked is not kept open), and
-  health lists the range. A venue switch reports the old venue's open ranges this way at once (the new
-  venue's bars never fill another venue's hole).
-- `sink.on_trade(symbol, trade, recv_ts)` passes the receive time so the BarStore can measure skew.
-- Polls: ctx every 15 s (one call for all symbols where the venue allows), book every 10 s.
+  `meta.gap_unreplayable = True`, passed through `close(meta=)` (6.10; a paper result that can no longer
+  be checked is not kept open), and health lists the range. A venue switch first delivers the trades the
+  old venue still held, as they came, then calls `sink.on_venue`, then reports lost at once every range
+  the old venue can no longer fill: its kept ranges, a hold still running (from its start to past the
+  last held minute) and, when its stream was down, the outage from its last delivered minute to the
+  current minute (the new venue's bars never fill another venue's hole).
+- `sink.on_trade(symbol, trade, recv_ts)` passes the receive time so the BarStore can measure skew; a
+  held trade keeps the time it was received, never the time it is released. The hub measures the venue's
+  lag itself: receive time minus trade time, clamped to +-300 s, the last 64 samples per symbol, taken
+  only from a trade newer than every trade received for that symbol (one sent again on subscribe, or
+  late, would look minutes old). The median sets when REST is asked for a minute (`SETTLE_S` plus the
+  lag when positive) and which minute the venue is in at a given receive time.
+- Polls: ctx every 15 s (one `ctx(symbols)` call for all symbols; inside it Binance asks per symbol),
+  book every 10 s per symbol.
+- `status()`: one row per (source, kind): each bar source's candles, the venue's trades as one row per
+  symbol (named in `FeedStatus.symbol`; the detail carries no symbol prefix), ctx, book and funding, then
+  each liquidation source. Every other row is a whole-source row (`symbol` ""). `last_ts` is our clock's
+  time of the last good message or answer.
 - **Seeding** (the engine, through `backfill`, which serves the venue's native intervals 1m, 5m, 15m, 30m,
-  1h, 4h and 1d only): with the seam U (6.1), 5m, 15m, 30m, 1h, 4h and 1d bars with `tf_end <= U`,
-  enough for section 5 plus 10% (5m: 7000 bars, about 24 days, so the volume baseline starts with its
-  weekday slots full and its weekend slots usable: every seeded 5m bar is added to it in order through
-  `rolling_volume`; 1d: 800 bars); the engine makes 10m with `bars.resample(5m)`, and `seed("1d")`
-  builds and closes 1w and 1M itself (6.1; 1w and 1M are never seeded directly); then the 1m bars from U
-  to now go through `on_bar_1m`, and each 5m bar they close feeds the baseline. Paging as the venue
-  requires.
+  1h, 4h and 1d only, ValueError otherwise; it rounds `start` up to the timeframe, never before
+  `EARLIEST_TS`, and serves at most 100,000 bars a call): with the seam U (6.1), 5m, 15m, 30m, 1h, 4h and
+  1d bars with `tf_end <= U`, enough for section 5 plus 10% (5m: 7000 bars, about 24 days, so the volume
+  baseline starts with its weekday slots full and its weekend slots usable: every seeded 5m bar is added
+  to it in order through `rolling_volume`; 1d: 800 bars); the engine makes 10m with
+  `resample(seeded_5m, "10m", until=U)` (6.1), and `seed("1d")` builds and closes 1w and 1M itself (6.1;
+  1w and 1M are never seeded directly); then the 1m bars from U to now go through `on_bar_1m`, and each
+  5m bar they close feeds the baseline. Paging as the venue requires. Hyperliquid serves only the latest
+  5000 bars of each interval, so there a seed that wants more starts short and fills from live bars: the
+  5m seed holds at most 5000 bars (about 17 days, less the bars after U), which still fills the weekday
+  slots, but a weekend slot can start below the 5 samples `volume_z` needs (section 5). A 1m backfill
+  whose last bar ended within the last hour anchors the gap rule until the symbol's first trade, so the
+  minutes between the start-up replay and the first trade are backfilled (`on_bars`, `replayed=True`).
 - **Liquidations**: every configured liquidation source runs at once (Binance `!forceOrder@arr`, Bybit
   `allLiquidation.<SYM>`, OKX `liquidation-orders` SWAP). Binance sends at most one liquidation per symbol
   per second, so its totals are a floor; reports say so. From a US VM none of them may connect; then `liq`
   is `{}`, the cascade guard runs on price shock alone, and health says "liquidations unavailable:
   price-shock guard only".
 - Validate every field (finite, positive prices and sizes, sane timestamps); drop bad rows and count
-  them. One bad message never kills a stream.
-- **Hyperliquid**: `POST https://api.hyperliquid.xyz/info` with `candleSnapshot` (at most 5000 bars;
-  intervals 1m 5m 15m 30m 1h 4h 1d 1w 1M; no taker-buy volume: `buy_v=None`), `metaAndAssetCtxs` (mark
-  `markPx`, oracle `oraclePx`, `midPx`, hourly `funding`, `openInterest`, `dayNtlVlm`, index-aligned with
-  `universe`), `l2Book` (with `nSigFigs` chosen so 20 levels span at least +-0.5% of price; VERIFY),
-  `fundingHistory` (`coin`, `startTime` ms). WebSocket `wss://api.hyperliquid.xyz/ws`, subscribe
+  them. One bad message never kills a stream. The hub checks again what it delivers: trades, ctx, books,
+  liquidations and funding rows need a `sane_ts` time (funding also |rate| < 1 and 0 < `interval_h` <=
+  24), and every bar passes the hub's own check before `on_bars`: a closed `Bar` of the bar venue (`src`
+  empty or the venue's; the hub stamps it), an open time on the timeframe's boundary inside the window
+  asked for (never before `EARLIEST_TS`), a period that has ended on our clock, the first copy of each
+  open time, and `valid_bar`. Sink callbacks are synchronous: one that raises is counted and logged
+  (status shows the engine errors) and never stops a feed; one that returns an awaitable is refused
+  (TypeError).
+- **Hyperliquid**: `POST https://api.hyperliquid.xyz/info` with `candleSnapshot` (the venue serves only
+  the latest 5000 bars of each interval: one request asks for at most 5000, one call pages at most 20
+  such windows and the newest win, so a range reaching further back comes back short; intervals 1m 5m
+  15m 30m 1h 4h 1d 1w 1M, `1M` calendar months; no taker-buy volume: `buy_v=None`), `metaAndAssetCtxs`
+  (mark `markPx`, oracle `oraclePx`, `midPx`, hourly `funding`, `openInterest`, `dayNtlVlm`,
+  index-aligned with `universe`; a length mismatch is refused), `l2Book` (the full-precision book first,
+  which is the answer when its 20 levels already span +-0.5% of the price; otherwise an aggregated book,
+  `nSigFigs` chosen from the mid, gives the depth and the exact best bid and ask replace its first level
+  on each side, since aggregation alone would widen a one-dollar spread to a whole step; a merge that
+  would cross keeps the full-precision book; VERIFY the rounding against live data), `fundingHistory`
+  (`coin`, `startTime` ms). WebSocket `wss://api.hyperliquid.xyz/ws`, subscribe
   `{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}`, messages
   `{"channel":"trades","data":[{"coin","side","px","sz","time",...}]}`; `side` "B" = taker bought, "A" =
   taker sold (VERIFY against live data); send `{"method":"ping"}` every 30 s. Ignore `users`, `hash` and
   `tid`.
-- **Binance USD-M**: `https://fapi.binance.com` `/fapi/v1/klines` (index 9 = taker-buy base volume),
-  `/fapi/v1/premiumIndex` (`markPrice`, `indexPrice`, `lastFundingRate` = the rate accruing now,
-  `nextFundingTime`), `/fapi/v1/openInterest`, `/fapi/v1/depth`, `/fapi/v1/fundingRate` (history),
-  `/fapi/v1/fundingInfo` (interval when not 8 h); WebSocket
+- **Binance USD-M**: `https://fapi.binance.com` `/fapi/v1/klines` (index 9 = taker-buy base volume,
+  index 8 = trade count; intervals 1m 5m 15m 30m 1h 4h 1d 1w 1M, weeks open Monday 00:00 UTC, and `1M`
+  is calendar-based, which is why it is not in `TF_SECONDS`), `/fapi/v1/premiumIndex` (`markPrice`,
+  `indexPrice`, `lastFundingRate` = the rate accruing now, `nextFundingTime`) and
+  `/fapi/v1/openInterest`, each asked once per symbol (the all-symbols answer is over 100 KB a poll);
+  the ctx has no `mid` and no `day_volume_usd` (both None), and open interest must be above 0
+  (`oi_change_1h` divides by it); `/fapi/v1/depth` (`depth_limit` levels), `/fapi/v1/fundingRate`
+  (history; each row's interval from the spacing to the settlement before it, else fundingInfo),
+  `/fapi/v1/fundingInfo` (interval when not 8 h; kept an hour, asked again sooner when
+  `nextFundingTime` does not fit, at most once a minute); WebSocket
   `wss://fstream.binance.com/stream?streams=btcusdt@aggTrade/...` (`m` true = buyer was maker = taker
-  sold), liquidations `wss://fstream.binance.com/ws/!forceOrder@arr` (`o.S == "SELL"` = a long was
-  liquidated). HTTP 451 = blocked.
+  sold; no client ping: the server pings every few minutes and the websockets client answers),
+  liquidations `wss://fstream.binance.com/ws/!forceOrder@arr` (`o.S == "SELL"` = a long was
+  liquidated). HTTP 451 = blocked, and only 451 blocks Binance: an HTTP 403, from REST or at the
+  websocket handshake (unless our own proxy sent it), is Binance's WAF limit, a `RateLimited` and never
+  `Blocked` whatever its body says, that waits the `Retry-After` it sent (delay-seconds, or an HTTP-date
+  measured against the answer's `Date`; at most 3600 s), else 120 s.
 - **Bybit v5**: `wss://stream.bybit.com/v5/public/linear`,
   `{"op":"subscribe","args":["allLiquidation.BTCUSDT"]}`; rows `{"T","s","S","v","p"}`; `S == "Buy"` = a
-  long was liquidated (VERIFY). Ping `{"op":"ping"}` every 20 s. HTTP 403 from CloudFront = blocked.
+  long was liquidated (VERIFY); `p` is the bankruptcy price, not the fill. Ping `{"op":"ping"}` every 20
+  s. HTTP 403 at the websocket handshake = blocked: the host sits behind CloudFront, which refuses a
+  blocked region that way, and the older websockets API carries no body to check. That rule is Bybit's
+  alone (elsewhere a 403 blocks only when its body names a region, and on Binance never), and a 403 from
+  our own HTTP proxy never counts.
 - **OKX v5**: `wss://ws.okx.com:8443/ws/v5/public`,
   `{"op":"subscribe","args":[{"channel":"liquidation-orders","instType":"SWAP"}]}`; keep `instId` in
   `BTC-USDT-SWAP, ETH-USDT-SWAP, SOL-USDT-SWAP`; `details[].posSide` (or `side == "sell"` in net mode)
-  gives the liquidated side; `sz` is contracts (BTC 0.01, ETH 0.1, SOL 1 per contract). Send `"ping"` text
-  every 25 s.
+  gives the liquidated side; `sz` is contracts (BTC 0.01, ETH 0.1, SOL 1 per contract); `bkPx` is the
+  bankruptcy price. Send `"ping"` text every 25 s. A refused handshake goes through `ws_error`.
 - **Funding settlement** (engine): settle at UTC multiples of the bar venue's `funding_interval_h` using
   the latest `funding_rate` seen before the settlement time; when that ctx is older than
   `stale_after_s.ctx`, the last known rate with `meta.funding_estimated`. The settled rate is stored
@@ -1447,33 +1886,62 @@ class FeedHub:
 class NewsMonitor:
     def __init__(self, ncfg: dict, http: httpx.AsyncClient | None, path: str | Path,
                  clock=time.time, sleep=asyncio.sleep)
-    async def poll_calendar(self) -> int
-    async def poll_headlines(self) -> int
+    async def poll_calendar(self) -> int                                     # events kept
+    async def poll_headlines(self) -> int                                    # new items stored
     async def run(self) -> None
     def upcoming(self, now: float, hours: float = 24) -> list[dict] | None    # None = unknown, [] = none
     def features(self, symbol: str, now: float) -> dict                       # Snapshot.news or {}
     def recent(self, n: int = 5, since: float | None = None) -> list[dict]
-    def status(self) -> list[FeedStatus]
+    def status(self) -> list[FeedStatus]                                     # forexfactory, rss
+    def close(self) -> None                                                  # safe to call twice
 class PolymarketWatch:
     def __init__(self, pmcfg: dict, http: httpx.AsyncClient | None, path: str | Path,
                  clock=time.time, sleep=asyncio.sleep)
-    async def poll(self) -> int
+    async def poll(self) -> int                                              # distinct markets kept
     async def run(self) -> None
     def features(self, now: float) -> dict                                     # Snapshot.polymarket or {}
     def top(self, now: float, n: int = 4) -> list[dict]
     def status(self) -> list[FeedStatus]
+    def close(self) -> None
 ```
 
 - The section passed in carries `stale_after_s` (and, for news, `after_min`); the engine builds it as
   `{**pcfg["news"], "stale_after_s": pcfg["stale_after_s"], "after_min": max(after minutes over
   events.windows_min)}` (90 at the defaults), and `{**pcfg["polymarket"], "stale_after_s": ...}` for
-  polymarket. `http=None` opens the file read-only and never polls (desk, `perps status`). Both classes
-  share the file in WAL mode, one connection per class, and follow the 6.12 connection rules (explicit
-  `BEGIN IMMEDIATE ... COMMIT` per write, never held across an `await`, `busy_timeout` 250 ms;
-  read-only opens by URI with `mode=ro` that never create the file or run writing pragmas; a new file
-  gets `user_version = 1`, a file at another version raises `StoreError`).
+  polymarket; a key left out keeps its shipped default. `http=None` opens the file read-only and never
+  polls (desk, `perps status`). Both classes share the file in WAL mode, one connection per class, and
+  follow the 6.12 connection rules (explicit `BEGIN IMMEDIATE ... COMMIT` per write, never held across an
+  `await`, `busy_timeout` 250 ms; read-only opens by URI with `mode=ro`, the first look with
+  `mode=ro&immutable=1` so it takes no lock and leaves no -wal or -shm file, and they never create the
+  file or run writing pragmas). A writer judges the file read-only first, then checks the version again
+  inside its first `BEGIN IMMEDIATE`; a new file (missing, or 0 bytes) gets the schema and `user_version
+  = 1`, then `journal_mode = WAL` and `synchronous = NORMAL`. `StoreError` ("the intel file ... ; it was
+  left as it is"), with the file and its folder unchanged, for: a path that is not a regular file, a
+  file under 512 bytes or without the SQLite header, a non-zero `application_id`, tables this code did
+  not make (with no schema version, or a layout that is not this code's), a schema version other than 1,
+  and a missing or empty file with a leftover -wal beside it. A reader that finds no file yet, or one
+  still being created, opens nothing and tries again at its next read; a refusal shows in its status.
+  Each class keeps a private `waits` row in its meta table (URL -> our clock time before which that URL
+  is not asked again), written with every status write, so a restart keeps a wait an answer asked for;
+  `user_version` stays 1.
+- The constructors check section 4's bounds again before touching the file (ValueError): https URLs
+  with a host only; `calendar_poll_s` >= 300; `rss_poll_s` and `poll_s` >= 30; at most 20 feeds
+  (repeats dropped); `max_items` 10..10000; `keep_per_group` 1..50; a group named `fed_cut_next` or
+  `fed_cut_d24h` (it would hide that feature), and a keyword without a letter or digit, are refused.
+- Polling: `run()` polls until cancelled; a bad poll shows in `status()` and never ends the loop. The
+  next poll comes one interval after a success, and 60 s doubling (never past the interval) after
+  failures. A restarted writer polls at once when its stored status shows a failure or no good poll,
+  else when the last good poll is one interval old (never later than now plus one interval), and keeps
+  any saved wait. A region block (HTTP 451, or a 403 naming a region) reads "blocked in this region
+  (HTTP n)" and that URL is not asked again for 3600 s; HTTP 429 or 418 waits `max(900 s, min(Retry-After,
+  3600 s))` (Retry-After in seconds). A failed poll, an empty answer (`[]` from Forex Factory or
+  Polymarket) included, keeps the old data (it ages out on its own) and the status says why; one that
+  failed on the file itself is not saved a second time (one 250 ms busy wait, not two). Answers are
+  capped: calendar 2 MB, each feed 4 MB and 200 items, Polymarket 8 MB and 1000 rows.
 - Calendar: Forex Factory weekly JSON (`title, country, date` ISO with offset, `impact, forecast,
-  previous`). Keep `country == "USD"` and `impact == "High"`; store `kind = events.classify(title)`.
+  previous`). Keep the rows whose country is `USD` and impact `High`, compared ignoring case and
+  surrounding spaces; store `kind = events.classify(title)`. A poll replaces the stored events of the New
+  York days its answer covers (every readable row counts, other countries included).
 - `upcoming(now, hours)` returns the stored events with `now - 60 x after_min <= ts <= now + 3600 x
   hours`, oldest first, as `{"title", "ts", "impact", "kind"}` (the lower bound keeps an event whose
   after-window still covers `now`, so `EventCalendar` sees that it is inside the window). It returns
@@ -1481,32 +1949,51 @@ class PolymarketWatch:
   poll is older than `stale_after_s["calendar"]` on the monitor's own clock; `[]` means fresh with
   nothing in range. `NewsMonitor` has no event state of its own: `EventCalendar.state(now,
   upcoming(now))` is the only place windows are applied (6.5).
-- `features(symbol, now)` returns `{}` when headlines are unavailable or stale, else `{"count_1h"` (headlines
-  naming the asset first seen in the last hour), `"sentiment_1h"` (their mean sentiment, None when
-  there are none), `"security_alert"` (bool, below), `"top"` (the newest of them as `{"title",
-  "first_seen", "categories"}`, or None)`}`.
+- `features(symbol, now)` returns `{}` when headlines are unavailable or stale (or the symbol is not one
+  we tag), else `{"count_1h"` (headlines naming the asset first seen in the last hour during normal
+  polling), `"sentiment_1h"` (their mean sentiment, None when there are none), `"security_alert"`
+  (bool, below), `"top"` (the newest of them as `{"title", "first_seen", "categories"}`, or None)`}`.
+  Items of unknown age never count as news here (each stored item carries a `fresh` flag): those of a
+  feed's first poll, and those first seen after the feed had no good poll for more than `max(30 min, 2 x
+  rss_poll_s)`, since a backlog would look like a burst of news. They still raise `security_alert`.
 - Headlines: the configured RSS/Atom feeds, parsed with `defusedxml.ElementTree` only. Each item's
   `first_seen` is when we first saw it (the publisher's date is kept separately and never used for
-  decisions); dedupe by a hash of guid, else link, else title. Tags: assets (`BTC|bitcoin`,
+  decisions); dedupe by a hash of guid, else link, else title. Tags: assets (`BTC|bitcoin|bitcoins`,
   `ETH|ethereum|ether`, `SOL|solana`, word-bounded, case-insensitive) and categories (`regulation, etf,
   security, macro, market, listing`); a small lexicon gives sentiment -1..1. `security_alert` = a
-  security-category headline naming the asset in the last 30 minutes.
+  security-category headline naming the asset first seen in the last 30 minutes, fresh or not.
 - Polymarket: `GET {url}?active=true&closed=false&order=volume24hr&ascending=false&limit=200`. `outcomes`
-  and `outcomePrices` arrive as JSON-encoded strings; parse defensively. Keep markets whose question
-  matches a group's keywords (case-insensitive, on the space-padded question), at most `keep_per_group`
-  per group by 24h volume; markets ending within 24 hours are excluded from the `btc`, `eth` and `sol`
-  groups (they are priced off the spot price and confirm nothing). Snapshot every poll; `d1h`/`d24h` are
-  changes of the first outcome's price. `fed_cut_next`: the price of the soonest-ending fed market whose
-  question contains "cut" or "decrease" (None if none); `fed_cut_d24h`: that market's `d24h`.
-  `features(now)` returns `{}` when stale or never polled, else one list per group (`[{"question",
-  "price", "d1h", "d24h", "volume_24h", "end_ts"}]`, at most `keep_per_group`) plus `"fed_cut_next"` and
-  `"fed_cut_d24h"`.
-- Retention: headlines at most `max_items`, calendar rows 30 days, Polymarket snapshots 7 days.
+  and `outcomePrices` arrive as JSON-encoded strings; parse defensively (equal lengths, every price
+  within 0..1, a volume finite and not negative; a closed, inactive or unreadable row is skipped, and of
+  a repeated id the first row wins). A market's id is its text id cut to 100 characters, or its integer
+  id below 99 digits, else `slug:` and its slug. Keep markets whose question matches a group's keywords:
+  case-insensitive on the space-padded question with punctuation read as spaces, each keyword matching
+  at a word start (one ending in a space must be the whole word), so "ETH," matches `eth` while "Beth",
+  "method" and "wBTC" match nothing. Per group the `keep_per_group` busiest by 24h volume (unknown
+  volume last) are kept and shown, and up to twice that many are snapshotted, so a market that climbs
+  into the top already has its history; markets that have ended are dropped, and markets ending within
+  24 hours are excluded from the `btc`, `eth` and `sol` groups (they are priced off the spot price and
+  confirm nothing). `poll()` returns the number of distinct markets kept. Snapshot every poll;
+  `d1h`/`d24h` are changes of the first outcome's price against the latest snapshot at or before `now -
+  1 h` (`now - 24 h`), None when that snapshot is older than that by more than half the horizon.
+  `fed_cut_next`: the price of the soonest-ending fed market still open whose question has a word
+  starting with "cut" or "decrease" (None if none); its candidates are every fed-group match with a
+  known end date, the 20 soonest-ending tracked and snapshotted whatever their volume; `fed_cut_d24h`:
+  that market's `d24h`. `features(now)` returns `{}` when stale or never polled, else one list per group
+  (`[{"question", "price", "d1h", "d24h", "volume_24h", "end_ts"}]`, at most `keep_per_group`, busiest
+  first, each with a snapshot at or before `now`) plus `"fed_cut_next"` and `"fed_cut_d24h"`. `top(now,
+  n=4)` lists the n most notable markets `features()` shows, as its rows plus `"group"`: the largest
+  absolute `d24h` first, then the larger 24h volume, then the question; an unknown change comes after
+  every known one, and a market kept by two groups is listed once, under the first configured group;
+  `[]` when stale.
+- Retention: headlines at most `max_items` (the newest by first sight), their dedupe keys 30 days and at
+  most 50,000, calendar rows 30 days, Polymarket snapshots 7 days.
 - Observation only: news and Polymarket go into `Decision.features` and the shadow outcomes, and
   attribution reports their buckets. `news_guard: enforce` (or any Polymarket rule) needs at least 100
   shadow trades showing a difference larger than two standard errors first.
 - All text from feeds is untrusted: length-limit it (titles and questions <= 200 characters), strip
-  control characters, and never treat it as instructions or markup.
+  control and format characters (every Unicode category C character: bidi overrides, zero-width
+  characters, lone surrogates), keep it on one line, and never treat it as instructions or markup.
 
 ### 6.16 history.py
 
@@ -1515,30 +2002,48 @@ BASE = "https://data.binance.vision/data/futures/um"
 class HistoryError(RuntimeError)                 # a download problem worth stopping for
 class DownloadResult(list):                      # the paths on disk, in request order, plus:
     fetched: list[Path]; present: list[Path]     # downloaded now / already there and verified
-    missing: list[str]; failed: list[str]        # not published yet (404) / checksum mismatch (relative paths)
+    missing: list[str]; failed: list[str]        # 404: not out yet, or before the listing / checksum mismatch
 class ReadResult(list):                          # rows sorted by time, one per time, plus:
     files: int; bad_files: int; malformed: int; duplicates: int
 def pair(symbol: str) -> str
-def kline_files(symbol, tf, start: date, end: date) -> list[tuple[str, str]]
+def kline_files(symbol, tf, start: date, end: date) -> list[tuple[str, str]]   # (url, rel) pairs
 def metrics_files(symbol, start, end) -> list[tuple[str, str]]
 def funding_files(symbol, start, end) -> list[tuple[str, str]]
 def backtest_files(symbol, start: date, end: date, warmup_days: int) -> list[tuple[str, str]]
 async def download(files, dest: Path, http, verify: bool = True) -> DownloadResult
 def read_klines(paths) -> ReadResult                          # of Bar
-def iter_klines(paths) -> Iterator[Bar]                       # streaming, time order, de-duplicated
+def iter_klines(paths) -> Iterator[Bar]                       # streaming, time order, de-duplicated, no counts
 def read_metrics(paths) -> ReadResult                         # of (known_at = row time + 300 s, open interest base)
 def read_funding(paths) -> ReadResult                         # of (ts, rate, interval_h)
 ```
 
 - Klines carry `src="binance"`.
+- Every file list is `(url, rel)` pairs: the URL under `BASE` and the relative path the file takes under
+  `dest` (the site's own layout). `kline_files` gives one monthly file per calendar month wholly inside
+  `[start, end]` (both days included) and daily files for the days left over; `metrics_files` one daily
+  file per day; `funding_files` one monthly file per month the range touches (funding is published by
+  month only). There are no 10m klines (ValueError: download 1m and resample).
 - `backtest_files`: 1m klines for `[start - 2 days, end]`; 5m, 15m, 30m, 1h and 4h klines for `[start -
-  warmup_days, start)`; 1d klines from `start - 1700 days` (or the listing date) to `end`; metrics and
-  funding for `[start - warmup_days, end]`.
+  warmup_days, start)` (none when `warmup_days` is 0; it must be a whole number of days); 1d klines for
+  `[start - 1700 days, end]`; metrics and funding for `[start - warmup_days, end]`; without repeats, in
+  that order. No listing date is guessed: files from before a symbol was listed answer 404 and come back
+  in `download()`'s `.missing`, like files not published yet.
+- `download` takes https URLs only, at most 4 requests at once, and writes atomically; with `verify`
+  each file's sha256 must match the published `.CHECKSUM` (a mismatch is deleted and listed in
+  `.failed`), and a verified file gets a `.sha256ok` marker so a later run re-hashes it without the
+  network. Any other HTTP answer or a network failure raises `HistoryError` (files finished before it
+  stay).
 - `read_metrics` returns the time each row became known: its `create_time` plus 300 seconds (one period
   later), unless a test against `/futures/data/openInterestHist` proves the stamp is the snapshot instant
-  (VERIFY).
+  (VERIFY). Open interest must be above 0.
 - `iter_klines` reads the zips one at a time and yields bars in time order across files (files sorted by
-  period), skipping duplicates; nothing larger than one file's rows is held.
+  period, a day before the month that starts on it), skipping a bar at or before the last one yielded
+  (of overlapping files the first in period order wins); nothing larger than one file's rows is held and
+  nothing is opened before the first bar is asked for. Rows are checked as `read_klines` checks them (a
+  row from outside its file's period included); names that mix symbols or timeframes raise ValueError at
+  once. It returns bars only: malformed rows and unreadable files are logged, not counted, so a caller
+  that needs the counts (to know a file was read whole) reads that file with `read_klines([path])`, and
+  missing minutes show only as missing bar times.
 
 ### 6.17 charts.py
 
@@ -1590,14 +2095,20 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
 - **Seeding without look-ahead**: the seam U is 00:00 UTC one day before the first replayed day. `seeds[tf]`
   holds only bars with `tf_end(t, tf) <= U`, for 5m, 15m, 30m, 1h, 4h and 1d from that timeframe's own
   files (there are no `1w` or `1M` keys: `seed("1d")` builds and closes them, 6.1); 10m =
-  `resample(5m)`. The Backtester asserts this and raises otherwise. Every bar after U comes from the 1m
+  `resample(seeds["5m"], "10m", until=U)` (6.1: the last 10m period before U closes even when its last
+  5m bar is missing). The Backtester asserts this and raises otherwise. Every bar after U comes from the 1m
   derivation chain. The seeded 5m bars feed the volume baseline in order (`rolling_volume`, as live,
   6.14). The 1m bars of `[U, start)` warm the BarStore and the volume baseline only: no fills, exits or
   decisions.
-- **Missing minutes**: a minute absent from a complete daily 1m file (the file exists and was verified)
-  had no trades on the venue: the backtester calls `BarStore.clear_gap` for it, as the live hub does
-  after a REST backfill. A missing or failed file leaves a real gap (and entries blocked for 60 minutes),
-  listed in `meta`.
+- **Missing minutes**: a minute absent from a complete 1m file (monthly or daily: the file exists, was
+  verified, and was read with no malformed row) had no trades on the venue: the backtester calls
+  `BarStore.clear_gap` for it, as the live hub does after a REST backfill. `iter_klines` yields bars
+  only, with no counts (6.16), so the backtester finds missing minutes from the bar times and learns that
+  a file was read whole from `read_klines([path])` on that file. A missing or failed file leaves a real
+  gap (and entries blocked for 60 minutes), listed in `meta`, except before the listing: `history`
+  guesses no listing date, so the files from before a symbol was listed (the leading run of missing
+  files, 1d included) come back missing and mean "not listed yet", not a gap; the symbol's history
+  starts at its first file that exists, and `meta` says so.
 - **Replay**, minute by minute from `start`, the symbols merged by time (`heapq.merge`); for each minute T,
   per symbol in config order:
   1. Funding settlements with time <= T apply to positions opened before them (rate from the history,
@@ -1635,7 +2146,9 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   book comparisons (6.13).
 - `parity`: replays the recorded live 1m bars, ctx samples and settlements of `data/perps.sqlite` (opened
   read-only and copied first) through the Backtester and diffs its decisions against the live journal by
-  `(book, trigger_id, action)`. It seeds from `store.bars(src=venue)` with the same seam rule as live;
+  `(book, trigger_id, action)`. It seeds from `store.bars(src=venue)` with the same seam rule as live
+  (on a Hyperliquid store those bars come from REST seeds of at most 5000 bars per interval, 6.14, plus
+  the bars saved live, so its volume baseline can start with fewer samples than a Binance backtest's);
   when the stored bars cannot make every timeframe ready at the seam, it returns `{"status":
   "insufficient_seeds", "missing": [...]}` instead of a misleading agreement rate. Target: 100% agreement
   apart from the listed live-only inputs. With `out` (the CLI passes `data/perps-parity.json`), it writes
@@ -1713,8 +2226,9 @@ def vm_stats(root: Path) -> dict          # /proc load, memory, uptime; disk of 
   4. **🐸 Memes**: watchlist movers (DexScreener 1h/24h for `report.meme_watchlist`), candidates and top
      skip reasons, paper meme cash and open positions (the old check-in lines, compacted).
   5. **🩺 Health** (last): perps engine and meme runner heartbeats, bar venue, readiness, clock skew, feed
-     status per source, VM load, memory, disk and uptime, process CPU and RSS, version (`CTMC_VERSION`),
-     restarts in 24h, the last parity agreement, and "No real orders".
+     status per source and kind (trades per symbol, named from `FeedStatus.symbol`), VM load, memory,
+     disk and uptime, process CPU and RSS, version (`CTMC_VERSION`), restarts in 24h, the last parity
+     agreement, and "No real orders".
 - Every dynamic string is HTML-escaped. Unknown values print `n/a`. Prices use thousands separators (BTC 0
   decimals, ETH and SOL 2). Fractions from health print as percents.
 - `deliver`: the same owner-only checks as before. Send the chart with `sendPhoto` (multipart, caption,
@@ -1762,8 +2276,9 @@ both.
   last 50); choose the venue; pick the seam U = 00:00 UTC yesterday, or 00:00 UTC of the day that holds
   `perps_last_bar[symbol]` when that is earlier and open positions exist; seed every timeframe up to U
   from `store.bars(src=venue)` topped up from REST (6.14), feeding the seeded 5m bars to the volume
-  baseline; then **replay** the 1m bars from U to now, the symbols merged by time, through the steps of
-  the backtest (6.18 steps 1-4) for every book and the shadow run: the BarStore and the baseline take
+  baseline (10m from `resample(seeded_5m, "10m", until=U)`); then **replay** the 1m bars from U to now,
+  the symbols merged by time, through the steps of the backtest (6.18 steps 1-4) for every book and the
+  shadow run: the BarStore and the baseline take
   every bar; funding settlements, `expire_pending`, `fill_pending` (closes queued during the replay fill
   at the next replayed open), `rearm` and the exits run only for bars with `t > perps_last_bar[symbol]`
   (worst case, `now = bar.t + 60`); the event state for bar `t` is `EventCalendar.state(t + 60,
@@ -1772,20 +2287,30 @@ both.
   bar or a settlement that was already processed before the restart a no-op (6.10). If the gap cannot be
   replayed (U is older than the bar venue's `rest_reach_s`), the seam falls back to yesterday and each
   open position closes as `risk_off` at the worse of its stop fill and the first available price, with
-  `meta.gap_unreplayable`. Journal "replayed N min after restart". Only then start the hub.
+  `meta.gap_unreplayable` (`close(..., meta={"gap_unreplayable": True})`, 6.10). Journal "replayed N min
+  after restart". Only then start the hub.
 - **Bars are saved**: every seeded and every closed 1m, 5m, 15m, 30m, 1h, 4h and 1d bar is saved
   (`store.save_bars`, `src` = the venue), so a restart and `parity` can seed from the store; 1d bars are
   never pruned (6.12).
-- **Trades**: every trade goes to the BarStore and, for every book, to pending fills and `on_tick` with the
-  running low and high since the previous check (checks are never throttled; only saving, health and
-  alerts are). Marks go to `on_mark`. Every closed 1m bar (from flush or a backfill) goes through
-  `exit_inputs` and every book's `on_bar_1m` (then the shadow's); after every book has processed it,
+- **Trades**: every trade goes to the BarStore with the hub's `recv_ts` (for a trade the hub held during
+  a backfill, the time it was received, never the time it is handled, so the skew stays true) and, for
+  every book, to pending fills and `on_tick` with the running low and high since the previous check
+  (checks are never throttled; only saving, health and alerts are). Marks go to `on_mark`. Every closed
+  1m bar (from flush or a backfill) goes through `exit_inputs` and every book's `on_bar_1m` (then the
+  shadow's); after every book has processed it,
   `perps_last_bar[symbol]` moves in its own transaction (6.12). Every closed 5m bar adds its
   `rolling_volume` sample to the baseline; every closed 15m bar calls `rearm` on every book.
 - **Late bars, empty minutes, lost gaps** (6.14): `on_bars` with 1m bars at or before the last processed
   minute saves them and passes each to every book's `on_late_bar` and the shadow's; `on_empty` calls
-  `BarStore.clear_gap`; `on_gap_lost` closes the affected positions with `risk_off`
-  (`meta.gap_unreplayable`).
+  `BarStore.clear_gap`; `on_gap_lost` closes the affected positions with `close(symbol, px, ts,
+  "risk_off", meta={"gap_unreplayable": True})` (a key the broker writes itself is dropped, 6.10). The
+  hub calls every sink method synchronously on its loop; a method that returns an awaitable is refused
+  (6.14), so the sink does its work inline or queues it.
+- **What the built modules need from the engine**: hub status rows saved with `store.set_feed_status`
+  (one row per source, kind and symbol) and shown with `FeedStatus.symbol` (the trades rows are per
+  symbol); each book's `ExitManager(exits_cfg, costs)` built with the costs section (it needs
+  `event_slip_mult`, 6.9); the book's `decision_tf` passed to `breakout_levels` and `target_levels`
+  (6.4); 10m seeds made with `until=U` (6.1).
 - **Venue switch** (`on_venue`): the contract of 6.14 (new BarStore, baseline and InputState, seeded from
   `store.bars(src=new)` plus REST to a new seam; `venue_switch` stale until ready).
 - **Decisions**: once per decision boundary, at `tf_end + grace_s` after every symbol was flushed, for the
@@ -1816,7 +2341,7 @@ both.
  "intel": {"next_event": {"title": "", "ts": 0, "kind": "CPI", "source": "forexfactory"},
            "headline": {"title": "", "first_seen": 0, "assets": ["BTC"]},
            "polymarket": [{"question": "", "price": 0, "d24h": 0}]},
- "feeds": [{"source": "hyperliquid", "kind": "trades", "ok": true, "age_s": 2, "detail": ""}],
+ "feeds": [{"source": "hyperliquid", "kind": "trades", "symbol": "BTC", "ok": true, "age_s": 2, "detail": ""}],
  "errors_1h": 0, "loop_lag_ms": 0, "decisions_1h": 0, "cpu_pct_1h": 0, "rss_mb": 0,
  "best_skip_1h": {"symbol": "SOL", "side": "long", "score": 68, "reason": "funding crowded"},
  "parity": {"ts": 0, "agreement": 0.0}}
@@ -1902,6 +2427,20 @@ both.
   without being altered; `volume_z` scores the 15 minutes that end at the decision; the signed
   extension does not penalise a long below the VWAP; `max_hold_trailing_h` applies only to proven
   positions; a close for a vanished position is dropped and a duplicate close ignored.
+- Revision 2.2 cases: a `trend_flip` stop at or beyond the entry sets `trail_active`, so the position
+  earns the proven hold (12 hours in base), while a flip that only tightens a losing stop does not (out
+  at 4 hours); funding that uses up the margin is saved with its liquidation in one transaction, so a
+  failed write saves nothing, leaves the position open and unpaid with its `funding_ts` unchanged, and the
+  replayed settlement settles once (with a fake store and with the real file); a Binance HTTP 403, from
+  REST or a handshake, is the WAF rate limit and never `Blocked`, waiting the `Retry-After` it sent
+  (delay-seconds, or an HTTP-date measured against `Date`) or else 120 s; `resample(seeded_5m, "10m",
+  until=U)` keeps the last 10m period before the seam although its last 5m bar is not out yet;
+  `target_levels` counts only bars closed by the trigger bar's open (the 15m and 1h bars that close with
+  it never lend it its own wick, and a forming bar from after now is never read); `FeedStatus.symbol`
+  survives the round trip: the store keeps one row per source, kind and symbol, the hub names each trades
+  row by its symbol with no prefix in the detail, and every other row has symbol "".
+- No test is marked `xfail`: the 41 cases once kept as strict expected failures now pass as regular
+  tests.
 
 ## 9. Deployment
 

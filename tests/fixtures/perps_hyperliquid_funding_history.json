@@ -1,0 +1,6 @@
+[
+  {"coin": "BTC", "fundingRate": "0.0000125", "premium": "-0.00011735", "time": 1797584400076},
+  {"coin": "BTC", "fundingRate": "0.0000098", "premium": "-0.00012551", "time": 1797588000002},
+  {"coin": "BTC", "fundingRate": "-0.0000031", "premium": "-0.00052196", "time": 1797591600019},
+  {"coin": "BTC", "fundingRate": "0.0000125", "premium": "0.00002214", "time": 1797595200105}
+]

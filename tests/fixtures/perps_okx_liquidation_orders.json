@@ -1,0 +1,25 @@
+{
+  "ack": {"event": "subscribe", "arg": {"channel": "liquidation-orders", "instType": "SWAP"}, "connId": "CONN_1"},
+  "pushes": [
+    {"arg": {"channel": "liquidation-orders", "instType": "SWAP"}, "data": [
+      {"details": [
+        {"bkLoss": "0", "bkPx": "100875.3", "ccy": "", "posSide": "long", "side": "sell", "sz": "37", "ts": "1893455991200"}
+      ], "instFamily": "BTC-USDT", "instId": "BTC-USDT-SWAP", "instType": "SWAP", "uly": "BTC-USDT"},
+      {"details": [
+        {"bkLoss": "0", "bkPx": "0.1712", "ccy": "", "posSide": "short", "side": "buy", "sz": "4200", "ts": "1893455991250"}
+      ], "instFamily": "DOGE-USDT", "instId": "DOGE-USDT-SWAP", "instType": "SWAP", "uly": "DOGE-USDT"}
+    ]},
+    {"arg": {"channel": "liquidation-orders", "instType": "SWAP"}, "data": [
+      {"details": [
+        {"bkLoss": "0", "bkPx": "3912.07", "ccy": "", "posSide": "net", "side": "sell", "sz": "13", "ts": "1893455993400"},
+        {"bkLoss": "0", "bkPx": "3921.5", "ccy": "", "posSide": "net", "side": "buy", "sz": "2.5", "ts": "1893455993100"}
+      ], "instFamily": "ETH-USDT", "instId": "ETH-USDT-SWAP", "instType": "SWAP", "uly": "ETH-USDT"},
+      {"details": [
+        {"bkLoss": "0", "bkPx": "100990", "ccy": "", "posSide": "long", "side": "sell", "sz": "80", "ts": "1893455993500"}
+      ], "instFamily": "BTC-USD", "instId": "BTC-USD-SWAP", "instType": "SWAP", "uly": "BTC-USD"},
+      {"details": [
+        {"bkLoss": "0", "bkPx": "202.41", "ccy": "", "posSide": "short", "side": "buy", "sz": "45", "ts": "1893455993900"}
+      ], "instFamily": "SOL-USDT", "instId": "SOL-USDT-SWAP", "instType": "SWAP", "uly": "SOL-USDT"}
+    ]}
+  ]
+}

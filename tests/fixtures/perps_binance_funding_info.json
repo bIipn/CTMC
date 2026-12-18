@@ -1,0 +1,5 @@
+[
+  {"symbol": "DOGEUSDT", "fundingIntervalHours": 4},
+  {"symbol": "SOLUSDT", "fundingIntervalHours": 4},
+  {"symbol": "1000PEPEUSDT", "fundingIntervalHours": 1}
+]
