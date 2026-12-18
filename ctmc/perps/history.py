@@ -1,0 +1,623 @@
+"""History from data.binance.vision (USD-M futures): file lists, a checksum-verified downloader
+and streaming readers for the zipped CSVs.
+
+The backtester replays these files through the live strategy code, so the readers are strict
+about what they let through: a malformed row is skipped and counted, never guessed at, and a
+missing taker-buy volume stays None (unknown), never 0. Only `download()` touches the network
+(spec rule 5); a downloaded file is untrusted until its sha256 matches the published .CHECKSUM.
+
+Layout on the site, mirrored under `dest`:
+  monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01.zip              whole calendar months
+  daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01-15.zip             the days left over
+  daily/metrics/BTCUSDT/BTCUSDT-metrics-2025-01-15.zip          5-minute open interest
+  monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2025-01.zip   funding settlements
+Each zip has a sibling "<url>.CHECKSUM" holding "<sha256 hex>  <file name>".
+
+Work already done is skipped this way: a file that passed its checksum gets a marker
+"<file>.sha256ok" holding that sha256. A later run re-hashes the file against its marker, with
+no network, so a file truncated or changed since is caught and fetched again. A file that is
+there without a marker is checked against the published checksum before anything is downloaded.
+"""
+from __future__ import annotations
+
+import asyncio
+import calendar
+import csv
+import hashlib
+import io
+import logging
+import math
+import os
+import re
+import tempfile
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from operator import attrgetter, itemgetter
+from pathlib import Path, PurePosixPath
+from typing import Callable, Iterable, Iterator
+
+import httpx
+
+from ctmc.perps.models import Bar
+
+log = logging.getLogger(__name__)
+
+BASE = "https://data.binance.vision/data/futures/um"
+MAX_CONCURRENT = 4                    # requests in flight at once: the site is a free public mirror
+MAX_FILE_BYTES = 256 * 1024 * 1024    # no published zip comes near this; a bigger answer is refused
+MAX_CHECKSUM_BYTES = 4096             # a .CHECKSUM is one short line
+MAX_CSV_BYTES = 1024 * 1024 * 1024    # one CSV inside a zip, uncompressed (a month of 1m klines is ~6 MB)
+MAX_LINE = 4096                       # characters in one CSV line (a kline row is ~130); longer is malformed
+MARKER_SUFFIX = ".sha256ok"
+MIN_TS, MAX_TS = 1_230_768_000, 4_102_444_800     # 2009-01-01 .. 2100-01-01: times outside are not real
+INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1mo")
+
+FETCHED, PRESENT, MISSING, FAILED = "fetched", "present", "missing", "failed"
+_SYMBOL = re.compile(r"[A-Z0-9]{1,20}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_HINTS = {403: " (refused: the site may block this network or region)",
+          429: " (too many requests: wait a few minutes and run the download again)",
+          451: " (blocked in this region)"}
+
+
+class HistoryError(RuntimeError):
+    """A download problem worth stopping for (a file that is simply not published yet is not one)."""
+
+
+class DownloadResult(list):
+    """The paths now on disk (fetched or already present and verified), in request order, plus
+    what is not: `missing` (not published yet, HTTP 404) and `failed` (checksum mismatch, deleted),
+    both as relative paths."""
+
+    def __init__(self, paths: Iterable[Path] = (), *, fetched=(), present=(), missing=(), failed=()):
+        super().__init__(paths)
+        self.fetched: list[Path] = list(fetched)
+        self.present: list[Path] = list(present)
+        self.missing: list[str] = list(missing)
+        self.failed: list[str] = list(failed)
+
+
+class ReadResult(list):
+    """Rows read from files, sorted by time and one per time, plus counts of what was left out,
+    so a report can say how complete its data was."""
+
+    def __init__(self, rows: Iterable = (), *, files: int = 0, bad_files: int = 0, malformed: int = 0,
+                 duplicates: int = 0):
+        super().__init__(rows)
+        self.files = files              # files read
+        self.bad_files = bad_files      # files that could not be read at all (missing, not a zip, no CSV)
+        self.malformed = malformed      # rows skipped as malformed
+        self.duplicates = duplicates    # rows replaced by a later copy with the same time
+
+
+# --- file lists -------------------------------------------------------------------------------
+
+def pair(symbol: str) -> str:
+    """"BTC" -> "BTCUSDT" (a name already ending in USDT is kept). Only letters and digits pass,
+    because the name becomes part of a URL and of a file path."""
+    name = str(symbol).strip().upper()
+    if not _SYMBOL.fullmatch(name):
+        raise ValueError(f"not a coin symbol: {symbol!r} (letters and digits only, like BTC)")
+    return name if name.endswith("USDT") and name != "USDT" else name + "USDT"
+
+
+def kline_files(symbol: str, tf: str, start, end) -> list[tuple[str, str]]:
+    """(url, relative path) for klines covering start..end, both days included: one monthly file
+    per calendar month wholly inside the range, daily files for the days left over."""
+    p, interval = pair(symbol), _interval(tf)
+    first, last = _span(start, end)
+    out, d = [], first
+    while d <= last:
+        month_end = _month_end(d)
+        if d.day == 1 and month_end <= last:
+            out.append(_file(f"monthly/klines/{p}/{interval}/{p}-{interval}-{d:%Y-%m}.zip"))
+            d = month_end + timedelta(days=1)
+        else:
+            out.append(_file(f"daily/klines/{p}/{interval}/{p}-{interval}-{d:%Y-%m-%d}.zip"))
+            d += timedelta(days=1)
+    return out
+
+
+def metrics_files(symbol: str, start, end) -> list[tuple[str, str]]:
+    """(url, relative path) for the daily metrics files (5-minute open interest), one per day."""
+    p = pair(symbol)
+    first, last = _span(start, end)
+    return [_file(f"daily/metrics/{p}/{p}-metrics-{first + timedelta(days=i):%Y-%m-%d}.zip")
+            for i in range((last - first).days + 1)]
+
+
+def funding_files(symbol: str, start, end) -> list[tuple[str, str]]:
+    """(url, relative path) for the monthly funding files of every month the range touches
+    (funding is published by month only)."""
+    p = pair(symbol)
+    first, last = _span(start, end)
+    out, d = [], first.replace(day=1)
+    while d <= last:
+        out.append(_file(f"monthly/fundingRate/{p}/{p}-fundingRate-{d:%Y-%m}.zip"))
+        d = _month_end(d) + timedelta(days=1)
+    return out
+
+
+def _file(rel: str) -> tuple[str, str]:
+    return f"{BASE}/{rel}", rel
+
+
+def _interval(tf: str) -> str:
+    name = "1mo" if tf == "1M" else str(tf)
+    if name not in INTERVALS:
+        hint = " (Binance publishes no 10m klines: download 1m and resample)" if name == "10m" else ""
+        raise ValueError(f"no Binance klines for timeframe {tf!r}{hint}")
+    return name
+
+
+def _day(value) -> date:
+    """A date from a date, a datetime or an ISO string such as "2025-01-15"."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        raise ValueError(f"not a date: {value!r} (use YYYY-MM-DD)") from None
+
+
+def _span(start, end) -> tuple[date, date]:
+    first, last = _day(start), _day(end)
+    if first > last:
+        raise ValueError(f"the start date {first} is after the end date {last}")
+    return first, last
+
+
+def _month_end(d: date) -> date:
+    return d.replace(day=calendar.monthrange(d.year, d.month)[1])
+
+
+# --- download ---------------------------------------------------------------------------------
+
+async def download(files: Iterable[tuple[str, str]], dest: Path, http: httpx.AsyncClient,
+                   verify: bool = True) -> list[Path]:
+    """Fetch (url, relative path) pairs into dest/<relative path>, at most MAX_CONCURRENT at once.
+
+    Writes are atomic (a temporary file in the same folder, renamed when complete and verified).
+    With verify, each file's sha256 must match its .CHECKSUM: a file that fails is deleted and
+    listed in `.failed` (run the download again to retry it). A file not published yet (HTTP 404)
+    is skipped, logged and listed in `.missing`. Any other HTTP answer or a network failure
+    raises HistoryError; files finished before it stay. Returns a DownloadResult (a list of the
+    paths it has, fetched or already present, in request order)."""
+    dest = Path(dest)
+    jobs: list[tuple[str, str, Path]] = []
+    seen: set[str] = set()
+    for url, rel in files:                       # check everything before the first request
+        url, rel = str(url), str(rel)
+        if not url.startswith("https://"):
+            raise ValueError(f"refusing a download that is not https: {url!r}")
+        target = _target(dest, rel)
+        if rel not in seen:
+            seen.add(rel)
+            jobs.append((url, rel, target))
+
+    status: dict[str, str] = {}
+    pending = iter(jobs)                         # shared by the workers; each takes the next job when free
+
+    async def worker() -> None:
+        for url, rel, target in pending:
+            status[rel] = await _one(http, url, rel, target, verify)
+
+    workers = [asyncio.create_task(worker()) for _ in range(min(MAX_CONCURRENT, len(jobs)))]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
+
+    result = DownloadResult()
+    for _, rel, target in jobs:
+        state = status.get(rel)
+        if state in (FETCHED, PRESENT):
+            result.append(target)
+            (result.fetched if state == FETCHED else result.present).append(target)
+        elif state == MISSING:
+            result.missing.append(rel)
+        elif state == FAILED:
+            result.failed.append(rel)
+    if result.missing or result.failed:
+        log.warning("download: %d file(s) ready, %d not published yet, %d failed their checksum",
+                    len(result), len(result.missing), len(result.failed))
+    return result
+
+
+def _target(dest: Path, rel: str) -> Path:
+    """dest/rel, refusing a relative path that could land outside dest (a drive letter too)."""
+    parts = PurePosixPath(rel).parts
+    if (not parts or rel.startswith(("/", "\\")) or "\\" in rel or "\x00" in rel or ":" in rel
+            or any(part in ("", ".", "..") for part in parts)):
+        raise ValueError(f"unsafe relative path for a download: {rel!r}")
+    return dest.joinpath(*parts)
+
+
+def _marker(target: Path) -> Path:
+    return target.with_name(target.name + MARKER_SUFFIX)
+
+
+async def _one(http: httpx.AsyncClient, url: str, rel: str, target: Path, verify: bool) -> str:
+    """Bring one file up to date; returns FETCHED, PRESENT, MISSING or FAILED."""
+    marker = _marker(target)
+    if target.is_file():
+        if not verify:
+            return PRESENT
+        known = _read_marker(marker)
+        if known and _sha256(target) == known:
+            return PRESENT                       # verified before and unchanged since: no network
+    elif marker.exists():
+        marker.unlink()                          # a marker left without its file means nothing
+    expected = None
+    if verify:
+        state, expected = await _checksum(http, url, rel)
+        if state == MISSING:
+            log.warning("not published yet (no checksum, HTTP 404), skipped: %s", rel)
+            return MISSING
+        if state == FAILED:
+            log.warning("unusable checksum for %s (%s); nothing was saved for it", rel, expected)
+            return FAILED
+        if target.is_file():
+            if _sha256(target) == expected:
+                _write_marker(marker, expected)
+                return PRESENT
+            log.warning("%s on disk does not match its checksum; fetching it again", rel)
+            target.unlink()
+            marker.unlink(missing_ok=True)
+    state = await _fetch(http, url, rel, target, expected)
+    if state == FETCHED and expected:
+        _write_marker(marker, expected)
+    elif state == MISSING:
+        log.warning("not published yet (HTTP 404), skipped: %s", rel)
+    return state
+
+
+async def _checksum(http: httpx.AsyncClient, url: str, rel: str) -> tuple[str, str | None]:
+    """("ok", sha256 hex), (MISSING, None) on a 404, or (FAILED, why) for an unusable file."""
+    what = rel + ".CHECKSUM"
+    body = bytearray()
+    try:
+        async with http.stream("GET", url + ".CHECKSUM") as resp:
+            if resp.status_code == 404:
+                return MISSING, None
+            _check_status(resp, what)
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_CHECKSUM_BYTES:
+                    return FAILED, "the checksum file is far too large"
+    except httpx.HTTPError as exc:
+        raise HistoryError(_network_message(what, exc)) from exc
+    parts = bytes(body).decode("ascii", "replace").split()
+    digest = parts[0].lower() if parts else ""
+    if not _HEX64.fullmatch(digest):
+        return FAILED, "the checksum file is unreadable"
+    if len(parts) > 1 and parts[1].lstrip("*") != PurePosixPath(rel).name:
+        return FAILED, "the checksum file names a different file"
+    return "ok", digest
+
+
+async def _fetch(http: httpx.AsyncClient, url: str, rel: str, target: Path, expected: str | None) -> str:
+    """Stream one file to a temporary file beside the target; rename it into place only when it is
+    complete (and matches `expected`). Returns FETCHED, MISSING or FAILED; never leaves a part file."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
+    tmp: Path | None = Path(name)
+    try:
+        digest, size = hashlib.sha256(), 0
+        with os.fdopen(fd, "wb") as out:
+            try:
+                async with http.stream("GET", url) as resp:
+                    if resp.status_code == 404:
+                        return MISSING
+                    _check_status(resp, rel)
+                    async for chunk in resp.aiter_bytes():
+                        size += len(chunk)
+                        if size > MAX_FILE_BYTES:
+                            raise HistoryError(f"{rel} is larger than {MAX_FILE_BYTES >> 20} MB, far more than "
+                                               "any real data file; refused")
+                        digest.update(chunk)
+                        out.write(chunk)
+            except httpx.HTTPError as exc:
+                raise HistoryError(_network_message(rel, exc)) from exc
+            out.flush()
+            os.fsync(out.fileno())
+        if expected is not None and digest.hexdigest() != expected:
+            log.warning("checksum mismatch, file deleted: %s (run the download again to retry it)", rel)
+            return FAILED
+        os.replace(tmp, target)
+        tmp = None
+        return FETCHED
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def _check_status(resp: httpx.Response, what: str) -> None:
+    code = resp.status_code
+    if 200 <= code < 300:
+        return
+    hint = _HINTS.get(code, " (a problem on the site's side: run the download again later)" if code >= 500 else "")
+    raise HistoryError(f"data.binance.vision answered HTTP {code} for {what}{hint}; nothing was saved for it")
+
+
+def _network_message(what: str, exc: Exception) -> str:
+    why = "the site did not answer in time" if isinstance(exc, httpx.TimeoutException) else "the connection failed"
+    return f"could not download {what}: {why} ({type(exc).__name__}); run the download again to resume"
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_marker(marker: Path) -> str | None:
+    try:
+        with open(marker, "rb") as f:
+            text = f.read(200).decode("ascii").strip().lower()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if _HEX64.fullmatch(text) else None
+
+
+def _write_marker(marker: Path, digest: str) -> None:
+    fd, name = tempfile.mkstemp(prefix=f".{marker.name}.", suffix=".part", dir=marker.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(digest + "\n")
+        os.replace(name, marker)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
+# --- readers ----------------------------------------------------------------------------------
+
+def read_klines(paths: Iterable[Path | str]) -> list[Bar]:
+    """Bars from zipped (or plain) kline CSVs, sorted by open time, one per open time.
+
+    The header row is optional (newer files have one); open times may be in ms or µs (above
+    1e14); t is whole epoch seconds aligned to the minute. buy_v is the taker-buy volume
+    (column 9) and n the trade count (column 8), each None when absent or invalid. Files are
+    read in the order given; of two rows with the same open time the one read last wins. A row
+    with a bad time, a non-positive or inconsistent price or a negative volume is skipped and
+    counted (`.malformed`); an unreadable file is counted in `.bad_files`. Returns a ReadResult."""
+    return _read(paths, _kline, None, attrgetter("t"), "klines")
+
+
+def read_metrics(paths: Iterable[Path | str]) -> list[tuple[float, float]]:
+    """(ts, open interest in base units) from the daily metrics CSVs, sorted, one per time.
+    create_time is UTC ("2025-01-15 00:05:00"); open interest is sum_open_interest and must be
+    a positive number. Columns follow the header when there is one. Returns a ReadResult."""
+    return _read(paths, _metric, _metric_columns, itemgetter(0), "metrics")
+
+
+def read_funding(paths: Iterable[Path | str]) -> list[tuple[float, float, float]]:
+    """(ts, rate, interval hours) from the monthly funding CSVs (calc_time in ms or µs,
+    funding_interval_hours, last_funding_rate), sorted, one per time. A rate may be negative or
+    zero; an interval must be above 0 and at most 24 hours. Returns a ReadResult."""
+    return _read(paths, _funding, _funding_columns, itemgetter(0), "funding")
+
+
+def _read(paths: Iterable[Path | str], parse: Callable, columns: Callable | None, key: Callable,
+          what: str) -> ReadResult:
+    rows: list = []
+    files = bad_files = malformed = 0
+    for raw in paths:
+        path = Path(raw)
+        try:
+            got, bad = _parse_file(path, parse, columns)
+        except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, ValueError, UnicodeError) as exc:
+            bad_files += 1
+            log.warning("could not read %s (%s); skipped", path.name, exc)
+            continue
+        files += 1
+        malformed += bad
+        rows.extend(got)
+    rows.sort(key=key)                           # stable: of equal times, the copy read last stays last
+    out: list = []
+    duplicates = 0
+    for row in rows:
+        if out and key(out[-1]) == key(row):
+            out[-1] = row
+            duplicates += 1
+        else:
+            out.append(row)
+    if malformed or bad_files:
+        log.warning("%s: skipped %d malformed row(s) and %d unreadable file(s) of %d", what, malformed,
+                    bad_files, files + bad_files)
+    return ReadResult(out, files=files, bad_files=bad_files, malformed=malformed, duplicates=duplicates)
+
+
+def _parse_file(path: Path, parse: Callable, columns: Callable | None) -> tuple[list, int]:
+    """The rows of one file and how many were malformed. A file that breaks part way (a bad CRC,
+    a truncated zip) raises, so none of its rows are used."""
+    rows: list = []
+    malformed = [0]                              # shared with the line reader, which skips overlong lines
+    for text in _texts(path):
+        first, cols = True, columns(None) if columns else None
+        for fields in _csv_rows(text, malformed):
+            if not fields or fields == [""]:
+                continue                         # a blank line is not a row
+            if first:
+                first = False
+                if _is_header(fields):
+                    cols = columns([f.strip().lower() for f in fields]) if columns else None
+                    continue
+            item = parse(fields, cols)
+            if item is None:
+                malformed[0] += 1
+            else:
+                rows.append(item)
+    return rows, malformed[0]
+
+
+def _texts(path: Path) -> Iterator[io.TextIOWrapper]:
+    """Text streams of the CSV data in path: each .csv inside a zip, or a plain .csv file."""
+    if path.suffix.lower() == ".csv":
+        if path.stat().st_size > MAX_CSV_BYTES:
+            raise ValueError("the file is too large to be real")
+        with open(path, "rb") as raw:
+            yield io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="")
+        return
+    with zipfile.ZipFile(path) as zf:
+        members = [m for m in zf.infolist() if not m.is_dir() and m.filename.lower().endswith(".csv")]
+        if not members:
+            raise ValueError("no CSV inside")
+        for member in members:
+            if member.file_size > MAX_CSV_BYTES:
+                raise ValueError(f"{member.filename} is too large to be real")
+            with zf.open(member) as raw:
+                yield io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="")
+
+
+def _csv_rows(text: io.TextIOWrapper, malformed: list[int]) -> Iterator[list[str]]:
+    """The fields of each line. A line csv cannot split is counted in malformed[0] and skipped."""
+    reader = csv.reader(_capped_lines(text, malformed), quoting=csv.QUOTE_NONE)   # these files never quote
+    while True:
+        try:
+            yield next(reader)
+        except StopIteration:
+            return
+        except csv.Error:
+            malformed[0] += 1
+
+
+def _capped_lines(text: io.TextIOWrapper, malformed: list[int]) -> Iterator[str]:
+    """Lines of at most MAX_LINE characters; a longer one is skipped and counted in malformed[0],
+    so a hostile file cannot make a single line eat the memory."""
+    while True:
+        line = text.readline(MAX_LINE)
+        if not line:
+            return
+        if len(line) >= MAX_LINE and not line.endswith(("\n", "\r")):
+            while True:                          # skip the rest of the overlong line
+                rest = text.readline(MAX_LINE)
+                if not rest or rest.endswith(("\n", "\r")):
+                    break
+            malformed[0] += 1
+            continue
+        yield line
+
+
+def _is_header(fields: list[str]) -> bool:
+    """A header names its columns: letters in the first field and no digits."""
+    first = fields[0].strip()
+    return any(ch.isalpha() for ch in first) and not any(ch.isdigit() for ch in first)
+
+
+def _field(fields: list[str], index: int | None) -> str | None:
+    if index is None or index >= len(fields):
+        return None
+    return fields[index].strip()
+
+
+def _float(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _epoch(raw: str | None) -> float | None:
+    """An integer epoch in ms (µs when above 1e14) as seconds; None if it is not a real time."""
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    if not 0 < value < 10**17:                   # beyond any real ms or µs time (and a float division)
+        return None
+    secs = value / 1_000_000 if value > 10**14 else value / 1000
+    return secs if MIN_TS <= secs < MAX_TS else None
+
+
+def _kline(fields: list[str], _cols=None) -> Bar | None:
+    if len(fields) < 6:
+        return None
+    try:
+        raw_t = int(fields[0])
+        o, h, l, c, v = (float(f) for f in fields[1:6])
+    except ValueError:
+        return None
+    secs = raw_t // 1_000_000 if raw_t > 10**14 else raw_t // 1000      # integer maths: no float rounding
+    if not MIN_TS <= secs < MAX_TS:
+        return None
+    if not all(math.isfinite(x) for x in (o, h, l, c, v)) or min(o, h, l, c) <= 0 or v < 0:
+        return None
+    if h < max(o, c, l) or l > min(o, c):
+        return None
+    n = None
+    if len(fields) > 8:
+        try:
+            n = int(fields[8])
+        except ValueError:
+            n = None
+        if n is not None and n < 0:
+            n = None
+    buy_v = _float(fields[9]) if len(fields) > 9 else None
+    if buy_v is not None and not 0 <= buy_v <= v:
+        buy_v = None                             # flow we cannot trust is unknown, not zero
+    return Bar(secs - secs % 60, o, h, l, c, v, buy_v, n, True)
+
+
+def _index(header: list[str] | None, name: str, default: int) -> int | None:
+    if header is None:
+        return default
+    return header.index(name) if name in header else None
+
+
+def _metric_columns(header: list[str] | None) -> tuple[int | None, int | None]:
+    return _index(header, "create_time", 0), _index(header, "sum_open_interest", 2)
+
+
+def _metric_time(raw: str | None) -> float | None:
+    if raw is None:
+        return None
+    if raw.isascii() and raw.isdigit():          # isdigit() alone passes "²", which int() refuses
+        value = int(raw)
+        if value >= 10**17:                      # beyond any real time, and too big for a float division
+            return None
+        secs = value if value < 10**11 else value / 1000 if value <= 10**14 else value / 1_000_000
+    else:
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        secs = dt.timestamp()
+    return float(secs) if MIN_TS <= secs < MAX_TS else None
+
+
+def _metric(fields: list[str], cols: tuple[int | None, int | None]) -> tuple[float, float] | None:
+    ts = _metric_time(_field(fields, cols[0]))
+    oi = _float(_field(fields, cols[1]))
+    if ts is None or oi is None or oi <= 0:
+        return None
+    return ts, oi
+
+
+def _funding_columns(header: list[str] | None) -> tuple[int | None, int | None, int | None]:
+    return (_index(header, "calc_time", 0), _index(header, "funding_interval_hours", 1),
+            _index(header, "last_funding_rate", 2))
+
+
+def _funding(fields: list[str], cols: tuple[int | None, int | None, int | None]) -> tuple[float, float, float] | None:
+    ts = _epoch(_field(fields, cols[0]))
+    hours = _float(_field(fields, cols[1]))
+    rate = _float(_field(fields, cols[2]))
+    if ts is None or hours is None or rate is None or not 0 < hours <= 24 or abs(rate) >= 1:
+        return None
+    return ts, rate, hours

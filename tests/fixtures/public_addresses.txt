@@ -7,6 +7,7 @@
 5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9  # Binance exchange hot wallet (ctmc/safety/clusters.py, tests/test_engine.py)
 7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr  # POPCAT token mint: the sample coin in tests/test_engine.py
 9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump  # FARTCOIN token mint: a leader coin in config.yaml
+9QvRgJU4orfQacN2jWQ9jzU4nLHWuVqi8RT1udnepump  # WIN (Born To Win) token mint: on the desk report's meme watchlist in config.yaml
 9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin  # Serum DEX v3 program id: stands in as a second coin in tests/test_engine.py
 AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2  # Bybit exchange hot wallet (ctmc/safety/clusters.py)
 ASTyfSima4LLAdDgoFGkgqoKowG1LZFDr9fAQrg7iaJZ  # MEXC exchange hot wallet (ctmc/safety/clusters.py)

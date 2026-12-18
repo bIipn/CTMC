@@ -1,0 +1,304 @@
+"""charts.py: the desk chart and the equity chart as PNG bytes (Figure + Agg canvas, never pyplot).
+
+The rendered figure is inspected through gids on its artists (panel:BTC, candles, ema20,
+entries:long, exits:win, position:stop, equity:base ...), so the tests check what is drawn,
+not only that some PNG came out.
+"""
+from __future__ import annotations
+
+import ast
+import math
+import os
+import struct
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from ctmc.perps import charts
+from ctmc.perps.models import Bar, ClosedTrade, Position
+
+ROOT = Path(__file__).parents[1]
+PNG = b"\x89PNG\r\n\x1a\n"
+TZ = "America/Los_Angeles"
+NOW = 1736971200            # 2025-01-15 20:00 UTC = 12:00 PST
+SUMMER = 1752606000         # 2025-07-15 19:00 UTC = 12:00 PDT
+DAY = 86400
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _matplotlib_cache_in_tmp(tmp_path_factory):
+    """matplotlib keeps a font cache; when these tests are the first to load it, it goes under
+    pytest's temporary folder instead of the home directory."""
+    if "matplotlib" in sys.modules:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("MPLCONFIGDIR", str(tmp_path_factory.mktemp("mplconfig")))
+        yield
+
+
+def candles(base: float, n: int, end: int = NOW, tf: int = 900) -> list[Bar]:
+    """n closed bars ending at `end`: a smooth made-up wave (deterministic, no randomness)."""
+    out = []
+    for i in range(n):
+        mid = base * (1 + 0.01 * math.sin(i / 7))
+        o, c = mid * (1 - 0.001 * math.cos(i)), mid * (1 + 0.001 * math.cos(i))
+        out.append(Bar(end - (n - i) * tf, o, max(o, c) * 1.0015, min(o, c) * 0.9985, c, 100.0 + i, 40.0, 10 + i))
+    return out
+
+
+def closed(symbol, side, opened, closed_at, entry, exit_, net, partial=False):
+    return ClosedTrade(id=f"{symbol}-{opened}", variant="base", symbol=symbol, side=side, opened_at=opened,
+                       closed_at=closed_at, entry=entry, exit=exit_, qty=0.01, leverage=10, margin=100.0,
+                       gross=net + 1.0, fees=1.0, funding=0.0, net=net, r_multiple=None,
+                       reason="stop_trail", partial=partial)
+
+
+def position(symbol, side, opened, entry, stop):
+    return Position(id=f"{symbol}-open", variant="base", symbol=symbol, side=side, opened_at=opened, entry=entry,
+                    qty=0.01, leverage=10, margin=100.0, stop=stop, initial_stop=stop, liq_price=entry * 0.9,
+                    r_usd=10.0, r_dist=abs(entry - stop))
+
+
+def equity(days: int = 8) -> dict[str, list[tuple[float, float]]]:
+    hours = days * 24
+    return {"base": [(NOW - hours * 3600 + i * 3600, 1000.0 + 5 * math.sin(i / 10) + i * 0.05) for i in range(hours + 1)],
+            "strict": [(NOW - hours * 3600 + i * 3600, 1000.0 - i * 0.02) for i in range(hours + 1)]}
+
+
+def desk_inputs():
+    bars = {"BTC": candles(97000.0, 120), "ETH": candles(3300.0, 120), "SOL": candles(187.0, 120)}
+    trades = [closed("BTC", "long", NOW - 20 * 3600, NOW - 18 * 3600, 96500.0, 97400.0, 18.4),
+              closed("ETH", "short", NOW - 10 * 3600, NOW - 9 * 3600, 3290.0, 3310.0, -9.8),
+              closed("SOL", "long", NOW - 40 * 3600, NOW - 5 * 3600, 185.0, 188.0, 4.1)]   # entered before the window
+    positions = [position("SOL", "long", NOW - 2 * 3600, 187.4, 184.9)]
+    return bars, trades, positions, equity()
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    assert isinstance(data, bytes) and data[:8] == PNG
+    return struct.unpack(">II", data[16:24])
+
+
+def x(ts: float) -> float:
+    from matplotlib import dates
+    return dates.date2num(datetime.fromtimestamp(ts, timezone.utc))
+
+
+def figure(*args, **kw):
+    fig = charts._desk_figure(*args, **kw)
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    FigureCanvasAgg(fig).draw()
+    return fig
+
+
+def panel(fig, gid):
+    return next(ax for ax in fig.axes if ax.get_gid() == gid)
+
+
+def drawn(ax, gid):
+    return [a for a in ax.get_children() if a.get_gid() == gid]
+
+
+def test_desk_chart_is_a_portrait_png():
+    data = charts.desk_chart(*desk_inputs(), NOW, TZ, "CTMC Desk · Paper")
+    assert png_size(data) == (1280, 1600)
+
+
+def test_desk_chart_with_nothing_to_draw_is_none():
+    assert charts.desk_chart({}, [], [], {}, NOW, TZ, "Desk") is None
+    assert charts.desk_chart({"BTC": []}, [], [], {"base": []}, NOW, TZ, "Desk") is None
+    stale = {"BTC": candles(97000.0, 20, end=NOW - 3 * DAY)}             # nothing inside the last 24 hours
+    assert charts.desk_chart(stale, [], [], {"base": [(NOW - 30 * DAY, 1000.0)]}, NOW, TZ, "Desk") is None
+    assert charts.desk_chart(*desk_inputs(), float("nan"), TZ, "Desk") is None
+
+
+def test_equity_chart():
+    assert png_size(charts.equity_chart(equity(), "Books", TZ))[0] == 1280
+    assert png_size(charts.equity_chart({"base": [(NOW, 1000.0)]}, "One point", TZ))[0] == 1280
+    assert charts.equity_chart({}, "Books", TZ) is None
+    assert charts.equity_chart({"base": []}, "Books", TZ) is None
+    assert charts.equity_chart({"base": [(NOW, float("nan")), (NOW + 60, float("inf")), ("x", 1.0)]}, "Books", TZ) is None
+
+
+def test_desk_panels_show_the_window_with_emas_marks_and_position_lines():
+    from matplotlib.colors import to_rgba
+    bars, trades, positions, eq = desk_inputs()
+    fig = figure(bars, trades, positions, eq, NOW, TZ, "Desk")
+    assert [ax.get_gid() for ax in fig.axes] == ["panel:BTC", "panel:ETH", "panel:SOL", "panel:equity"]
+
+    btc = panel(fig, "panel:BTC")
+    (bodies,) = drawn(btc, "candles")
+    assert len(bodies.get_paths()) == 96                     # the last 24 h of the 30 h of 15m bars given
+    lo, hi = btc.get_xlim()
+    assert lo == pytest.approx(x(NOW - DAY)) and hi == pytest.approx(x(NOW))
+    (ema20,) = drawn(btc, "ema20")
+    (ema50,) = drawn(btc, "ema50")
+    assert len(ema20.get_xdata()) == 96                      # settled on the bars before the window
+    assert len(ema50.get_xdata()) == 120 - 49                # an EMA50 needs 50 closes: none before that
+    (longs,) = drawn(btc, "entries:long")
+    (wins,) = drawn(btc, "exits:win")
+    assert len(longs.get_offsets()) == 1 and len(wins.get_offsets()) == 1
+    assert tuple(wins.get_facecolor()[0]) == pytest.approx(to_rgba(charts.UP))
+    assert not drawn(btc, "exits:loss") and not drawn(btc, "position:entry")
+
+    eth = panel(fig, "panel:ETH")
+    (shorts,) = drawn(eth, "entries:short")
+    (losses,) = drawn(eth, "exits:loss")
+    assert len(shorts.get_offsets()) == 1
+    assert tuple(losses.get_facecolor()[0]) == pytest.approx(to_rgba(charts.DOWN))
+
+    sol = panel(fig, "panel:SOL")
+    (entry_line,) = drawn(sol, "position:entry")
+    (stop_line,) = drawn(sol, "position:stop")
+    assert list(entry_line.get_ydata()) == [187.4, 187.4] and entry_line.get_linestyle() == "--"
+    assert list(stop_line.get_ydata()) == [184.9, 184.9] and stop_line.get_linestyle() == "--"
+    lo, hi = sol.get_ylim()
+    assert lo < 184.9 < 187.4 < hi                           # the stop stays in view
+    (sol_longs,) = drawn(sol, "entries:long")                # the open position, not the trade entered earlier
+    assert len(sol_longs.get_offsets()) == 1
+    texts = [t.get_text() for t in sol.texts]
+    assert any("187.40" in t for t in texts) and any("184.90" in t for t in texts)
+
+
+def test_desk_equity_panel_shows_every_book_over_seven_days():
+    bars, trades, positions, eq = desk_inputs()
+    fig = figure(bars, trades, positions, eq, NOW, TZ, "Desk")
+    ax = panel(fig, "panel:equity")
+    lines = {line.get_gid(): line for line in ax.get_lines() if (line.get_gid() or "").startswith("equity:")}
+    assert set(lines) == {"equity:base", "equity:strict"}
+    xs = lines["equity:base"].get_xdata()
+    assert min(xs) >= x(NOW - 7 * DAY) - 1e-9 and max(xs) <= x(NOW) + 1e-9
+    labels = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert labels[0].startswith("base") and labels[1].startswith("strict")
+    assert "1,0" in labels[0]                                # the last value, with a thousands separator
+
+
+@pytest.mark.parametrize("now, abbrev", [(NOW, "PST"), (SUMMER, "PDT")])
+def test_time_axis_is_in_the_given_timezone(now, abbrev):
+    from matplotlib import dates
+    fig = figure({"BTC": candles(97000.0, 120, end=now)}, [], [], {}, now, TZ, "Desk")
+    ax = panel(fig, "panel:BTC")
+    lo, hi = ax.get_xlim()
+    inside = lambda v: lo - 1e-7 <= v <= hi + 1e-7                         # noqa: E731 (a tick on the edge counts)
+    ticks = [t for t in ax.get_xticks() if inside(t)]
+    local = [dates.num2date(t, tz=ZoneInfo(TZ)) for t in ticks]
+    assert len(local) >= 6
+    assert all(d.minute == 0 and d.hour % 3 == 0 for d in local)          # whole local hours, not UTC ones
+    labels = [lab.get_text() for lab in ax.get_xticklabels() if inside(lab.get_position()[0])]
+    assert labels == [d.strftime("%H:%M") for d in local]
+    assert labels[-1] == "12:00"                                           # now is noon in Los Angeles
+    assert abbrev in ax.get_xlabel()
+
+
+def test_a_symbol_without_recent_bars_gets_a_note_not_a_blank():
+    fig = figure({"BTC": candles(97000.0, 120), "SOL": []}, [], [], {}, NOW, TZ, "Desk")
+    sol = panel(fig, "panel:SOL")
+    assert any("no" in t.get_text() and "bars" in t.get_text() for t in sol.texts)
+    assert not drawn(sol, "candles")
+    eq = panel(fig, "panel:equity")
+    assert any("no equity" in t.get_text() for t in eq.texts)
+
+
+def test_desk_chart_hours_setting_and_long_histories():
+    fig = figure({"BTC": candles(97000.0, 2000)}, [], [], {}, NOW, TZ, "Desk", hours=6)
+    (bodies,) = drawn(panel(fig, "panel:BTC"), "candles")
+    assert len(bodies.get_paths()) == 24
+
+
+def test_desk_chart_shrugs_off_bad_numbers_and_odd_text():
+    bars, trades, positions, eq = desk_inputs()
+    bars["BTC"] = bars["BTC"] + [Bar(NOW - 300, float("nan"), 1.0, 1.0, 1.0, 1.0),
+                                 Bar(NOW - 200, -5.0, 1.0, -6.0, 1.0, 1.0),
+                                 Bar(NOW + 900, 97000.0, 97100.0, 96900.0, 97050.0, 1.0)]   # from the future
+    trades = trades + [closed("BTC", "long", NOW - 3600, NOW - 1800, float("nan"), 97000.0, float("nan")),
+                       closed("BTC", "sideways", NOW - 3600, NOW - 1800, 97000.0, 97000.0, 1.0)]
+    positions = positions + [position("BTC", "long", NOW - 600, 0.0, float("inf")), position("DOGE", "long", NOW, 0.1, 0.09)]
+    eq["night"] = [(NOW - 3600, float("nan")), (NOW, 1000.0)]
+    for title, tz in (("Desk +$18.40 / -$9.80 \x07", TZ), ("Desk", "Mars/Olympus_Mons"), ("x" * 500, "")):
+        assert png_size(charts.desk_chart(bars, trades, positions, eq, NOW, tz, title)) == (1280, 1600)
+    fig = figure(bars, trades, positions, eq, NOW, "Mars/Olympus_Mons", "Desk")
+    assert "UTC" in panel(fig, "panel:SOL").get_xlabel()
+    (bodies,) = drawn(panel(fig, "panel:BTC"), "candles")
+    assert len(bodies.get_paths()) == 96
+
+
+def test_marks_for_one_panel():
+    trades = [
+        closed("BTC", "long", NOW - 5 * 3600, NOW - 4 * 3600, 97000.0, 97500.0, 12.0),
+        closed("BTC", "short", NOW - 3 * 3600, NOW - 2 * 3600, 97600.0, 97700.0, -8.0),
+        closed("BTC", "long", NOW - 30 * 3600, NOW - 3600, 96000.0, 97100.0, 30.0),          # entered before the window
+        closed("BTC", "long", NOW - 6 * 3600, NOW - 5.5 * 3600, 97100.0, 97300.0, 2.0, partial=True),
+        closed("BTC", "long", NOW - 6 * 3600, NOW - 5 * 3600, 97100.0, 97400.0, 3.0),        # same position: one entry
+        closed("BTC", "long", NOW - 7 * 3600, NOW - 6.5 * 3600, 97200.0, 97000.0, float("nan")),   # net unknown
+        closed("BTC", "long", NOW - 1800, NOW + 1800, 97000.0, 97100.0, 1.0),                # closes after now
+        closed("ETH", "long", NOW - 3600, NOW - 1800, 3300.0, 3310.0, 1.0),                  # another symbol
+    ]
+    positions = [position("BTC", "short", NOW - 1800, 97200.0, 97900.0),
+                 position("BTC", "long", NOW - 40 * 3600, 95000.0, 94000.0),                 # opened before the window
+                 position("ETH", "long", NOW - 1800, 3300.0, 3250.0)]
+    m = charts.marks("BTC", trades, positions, NOW - DAY, NOW)
+    assert m["entries"] == [(NOW - 7 * 3600, 97200.0, "long"), (NOW - 6 * 3600, 97100.0, "long"),
+                            (NOW - 5 * 3600, 97000.0, "long"), (NOW - 3 * 3600, 97600.0, "short"),
+                            (NOW - 1800, 97000.0, "long"), (NOW - 1800, 97200.0, "short")]
+    assert m["exits"] == [(NOW - 6.5 * 3600, 97000.0, "unknown"), (NOW - 5.5 * 3600, 97300.0, "win"),
+                          (NOW - 5 * 3600, 97400.0, "win"), (NOW - 4 * 3600, 97500.0, "win"),
+                          (NOW - 2 * 3600, 97700.0, "loss"), (NOW - 3600, 97100.0, "win")]
+    assert m["lines"] == [("short", 97200.0, 97900.0), ("long", 95000.0, 94000.0)]
+    assert charts.marks("SOL", trades, positions, NOW - DAY, NOW) == {"entries": [], "exits": [], "lines": []}
+
+
+def test_price_labels_use_thousands_separators():
+    assert charts.price_label("BTC", 97450.4) == "97,450"
+    assert charts.price_label("ETH", 3512.456) == "3,512.46"
+    assert charts.price_label("SOL", 187.4) == "187.40"
+    assert charts.price_label("WIF", 1234.5) == "1,234"
+    assert charts.price_label("WIF", 2.345678) == "2.35"
+    assert charts.price_label("BONK", 0.00002345) == "0.00002345"
+    assert charts.price_label("BTC", float("nan")) == "n/a" and charts.price_label("BTC", None) == "n/a"
+
+
+def test_same_inputs_give_the_same_png():
+    assert charts.desk_chart(*desk_inputs(), NOW, TZ, "Desk") == charts.desk_chart(*desk_inputs(), NOW, TZ, "Desk")
+
+
+def test_without_matplotlib_there_is_no_chart(monkeypatch):
+    for name in ("matplotlib", "matplotlib.figure", "matplotlib.dates", "matplotlib.backends",
+                 "matplotlib.backends.backend_agg", "matplotlib.collections", "matplotlib.lines", "matplotlib.ticker"):
+        monkeypatch.setitem(sys.modules, name, None)
+    assert charts.desk_chart(*desk_inputs(), NOW, TZ, "Desk") is None
+    assert charts.equity_chart(equity(), "Books", TZ) is None
+
+
+def test_charts_never_imports_pyplot(tmp_path):
+    tree = ast.parse((ROOT / "ctmc" / "perps" / "charts.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert not any("pyplot" in a.name or "pylab" in a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert "pyplot" not in (node.module or "") and "pylab" not in (node.module or "")
+            assert not any(a.name in ("pyplot", "pylab") for a in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            assert "matplotlib.pyplot" not in node.value                   # no import_module("matplotlib.pyplot")
+    # and in a fresh interpreter, rendering both charts leaves pyplot unloaded
+    code = (
+        "import sys\n"
+        "from ctmc.perps import charts\n"
+        "from ctmc.perps.models import Bar\n"
+        f"now = {NOW}\n"
+        "bars = {'BTC': [Bar(now - 900 * (60 - i), 100.0 + i, 101.0 + i, 99.0 + i, 100.5 + i, 1.0) for i in range(60)]}\n"
+        "eq = {'base': [(now - 3600, 1000.0), (now, 1001.0)]}\n"
+        "a = charts.desk_chart(bars, [], [], eq, now, 'UTC', 'x')\n"
+        "b = charts.equity_chart(eq, 'x', 'UTC')\n"
+        "print(a[:4] == b'\\x89PNG', b[:4] == b'\\x89PNG', 'matplotlib.pyplot' in sys.modules)\n"
+    )
+    env = dict(os.environ, MPLCONFIGDIR=str(tmp_path / "mpl"),
+               PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]))
+    env.pop("MPLBACKEND", None)
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["True", "True", "False"]

@@ -3,5 +3,8 @@ websockets>=13
 PyYAML>=6.0
 rich>=13.0
 pytest>=8.0
+matplotlib>=3.8      # desk report charts (Agg, no display)
+tzdata>=2024.1       # Pacific-time days on slim images
+defusedxml>=0.7      # safe RSS parsing for the news monitor
 # live trading only:
 # solders>=0.21

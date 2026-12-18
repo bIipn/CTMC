@@ -18,6 +18,12 @@ COPY ctmc ./ctmc
 COPY config.yaml celebrities.yaml ./
 RUN mkdir -p data && chown ctmc:ctmc data
 
+# The commit this image was built from, shown in the desk report's health section.
+ARG GIT_SHA=unknown
+ENV CTMC_VERSION=$GIT_SHA \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib
+
 USER ctmc
 # Everything the bot remembers (paper cash, positions, journal, check-in log) lives here.
 VOLUME ["/app/data"]
