@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ctmc.perps.bars import BarStore
+from ctmc.perps.bars import BarStore, tf_end
 from ctmc.perps.config import PERPS_DEFAULTS
 from ctmc.perps.levels import (Level, asia_range, breakout_levels, period_open, prior_day, prior_week,
                                round_tick, target_levels, unmitigated_pivots)
@@ -65,24 +65,36 @@ def kinds_px(levels) -> list[tuple[float, str]]:
     return [(lv.px, lv.kind) for lv in levels]
 
 
+def _closes_by(b, tf: str, until) -> bool:
+    try:
+        return tf_end(b.t, tf) <= until
+    except (TypeError, ValueError, OverflowError):     # a bar no real store would hold
+        return False
+
+
 class FakeStore:
-    """Stands in for BarStore: closed(symbol, tf, n) and series(symbol, tf).current. It logs every
-    read, so a test can check that only bounded tails are asked for (rule 8)."""
+    """Stands in for BarStore: closed(symbol, tf, n, until=) and series(symbol, tf).current. It logs
+    every read, so a test can check that only bounded tails are asked for (rule 8), each cut at a time
+    (`until`, as the real store does: the bars closed by then, and the tail of those)."""
 
     def __init__(self, data, forming=None, symbol="BTC"):
         self.data = {tf: list(bars) for tf, bars in data.items()}
         self.forming = dict(forming or {})
         self.symbol = symbol
         self.reads: list[tuple[str, int | None]] = []
+        self.untils: list[float | None] = []
 
     def _check(self, symbol):
         if symbol != self.symbol:
             raise KeyError(f"unknown symbol {symbol!r}")
 
-    def closed(self, symbol, tf, n=None):
+    def closed(self, symbol, tf, n=None, *, until=None):
         self._check(symbol)
         self.reads.append((tf, n))
+        self.untils.append(until)
         bars = self.data.get(tf, [])
+        if until is not None:
+            bars = [b for b in bars if _closes_by(b, tf, until)]
         if n is None:
             return list(bars)
         return list(bars[-n:]) if n > 0 else []
@@ -671,6 +683,69 @@ def test_target_levels_never_read_a_forming_bar_from_after_now():
     assert "week_open" not in {lv.kind for lv in levels}
 
 
+@pytest.mark.parametrize("day", [MON, SEP1], ids=["monday", "monday-the-1st"])
+def test_target_levels_at_midnight_never_read_the_day_that_opens_then(day):
+    # a decision at 00:00 computed once the day's first minute closed: the store's forming 1d bar
+    # opened exactly at now, so its open is a trade from after now, as a forming 1m bar's would be
+    forming = mk(day, o=98.0, h=99.0, l=97.0, c=98.5, closed=False)
+    for side in ("long", "short"):
+        on_time = target_levels(quiet_store(day), "BTC", day, side)
+        late = target_levels(quiet_store(day, forming_1d=forming), "BTC", day, side)
+        assert on_time is not None and late == on_time
+        assert not {lv.kind for lv in late} & {"week_open", "month_open"}
+
+
+@pytest.mark.parametrize("day", [MON, SEP1], ids=["monday", "monday-the-1st"])
+def test_target_opens_of_nows_day_are_read_after_that_day_closed(day):
+    # a decision at 23:55 computed after midnight: the day's bar closed after now and the next day's
+    # is forming; the day's open was fixed at 00:00, before now, so it is read as it was on time
+    now = day + D - 5 * 60
+    today = mk(day, o=98.0, h=101.0, l=97.0, c=100.0)
+    later = quiet_store(now, forming_1d=mk(day + D, o=97.0, h=99.0, l=96.0, c=98.0, closed=False))
+    later.data["1d"] = [today]                      # it closed at 00:00, after now: no closed read sees it
+    kinds = {"week_open", "month_open"} if day == SEP1 else {"week_open"}
+    for side in ("long", "short"):
+        on_time = target_levels(quiet_store(now, forming_1d=dataclasses.replace(today, closed=False)),
+                                "BTC", now, side)
+        assert {(98.0, kind) for kind in kinds} <= set(kinds_px(on_time))
+        assert target_levels(later, "BTC", now, side) == on_time
+
+
+def test_target_opens_are_the_same_when_a_decision_is_computed_late_across_midnight():
+    """A decision is made as of the end of its bar whenever it is computed (6.7). Monday Sep 1 is a
+    Monday and the 1st, in a real store fed minute by minute: at 00:00 neither open is known, also
+    once the day's first minutes are in the store; at 23:55 both are the forming day's open, also
+    once that bar closed at midnight and the next day's began."""
+    store = BarStore(["BTC"], venue="binance")
+    history = {"5m": flat(SEP1 - 4 * H, 48, M5), "15m": flat(SEP1 - D, 96, M15),
+               "1h": flat(SEP1 - 300 * H, 300, H), "4h": flat(SEP1 - 120 * H4, 120, H4),
+               "1d": flat(SEP1 - 60 * D, 60, D)}
+    for tf, bars in history.items():
+        assert store.seed("BTC", tf, bars, until=SEP1) == len(bars)
+
+    def feed(start: int, end: int) -> None:
+        for t in range(start, end, 60):
+            o = 97.0 if t == SEP1 else 100.0
+            store.on_bar_1m("BTC", Bar(t, o, 100.5, 96.5, 100.0, 1.0, None, None, True, "binance"))
+
+    def levels(now: int) -> dict:
+        return {side: target_levels(store, "BTC", now, side) for side in ("long", "short")}
+
+    on_time = levels(SEP1)                          # nothing of Monday is in the store yet
+    feed(SEP1, SEP1 + 2 * 60)
+    assert store.series("BTC", "1d").current.t == SEP1
+    assert levels(SEP1) == on_time
+    assert all(lv.kind not in ("week_open", "month_open") for side in on_time.values() for lv in side)
+    late = SEP1 + D - 5 * 60
+    feed(SEP1 + 2 * 60, late)
+    on_time = levels(late)
+    for side in on_time.values():
+        assert {(97.0, "week_open"), (97.0, "month_open")} <= set(kinds_px(side))
+    feed(late, SEP1 + D + 2 * 60)
+    assert store.series("BTC", "1d").current.t == SEP1 + D        # Monday closed at midnight
+    assert levels(late) == on_time
+
+
 def test_target_levels_skip_unknown_levels():
     data = scenario()
     for tf in ("1d", "1w", "15m"):
@@ -691,6 +766,43 @@ def test_levels_read_only_bounded_tails():
         breakout_levels(store, "BTC", NOW, side, SCFG)
         target_levels(store, "BTC", NOW, side)
     assert store.reads and all(isinstance(n, int) and 0 < n <= 300 for _, n in store.reads)
+    # every read is cut at a time no later than now: the tail is taken of the bars closed by then
+    assert all(until is not None and until <= NOW for until in store.untils)
+
+
+def later_bars(data: dict, k: int = 10) -> dict:
+    """data plus k wild bars after the last one of every timeframe: bars that closed after NOW, as a
+    replayed store, or one read by a decision computed late, holds them."""
+    steps = {"5m": M5, "15m": M15, "1h": H, "4h": H4, "1d": D, "1w": 7 * D}
+    out = {}
+    for tf, bars in data.items():
+        last = bars[-1].t
+        out[tf] = list(bars) + [mk(last + (i + 1) * steps[tf], o=300.0, h=500.0, l=1.0, c=2.0) for i in range(k)]
+        assert all(tf_end(b.t, tf) > NOW for b in out[tf][len(bars):])
+    return out
+
+
+def test_bars_stored_after_now_never_shorten_a_window():
+    # the reads filter by close time first and take their tail after, so ten bars that closed after
+    # NOW in every timeframe change no level (a fixed extra read would have lost the oldest bars)
+    data = scenario()
+    ahead = later_bars(data)
+    for side in ("long", "short"):
+        assert breakout_levels(FakeStore(ahead), "BTC", NOW, side, SCFG) == breakout_levels(
+            FakeStore(data), "BTC", NOW, side, SCFG)
+        for tf in ("5m", "15m"):
+            expected = target_levels(FakeStore(data), "BTC", NOW, side, decision_tf=tf)
+            assert expected is not None
+            assert target_levels(FakeStore(ahead), "BTC", NOW, side, decision_tf=tf) == expected
+    # the same with a real store that holds them
+    real, later = BarStore(["BTC"], venue="binance"), BarStore(["BTC"], venue="binance")
+    for tf in ("5m", "15m", "1h", "4h", "1d"):
+        real.seed("BTC", tf, data[tf], until=NOW)
+        later.seed("BTC", tf, ahead[tf], until=NOW + 70 * D)
+    assert len(later.closed("BTC", "1h")) == len(real.closed("BTC", "1h")) + 10
+    for side in ("long", "short"):
+        assert breakout_levels(later, "BTC", NOW, side, SCFG) == breakout_levels(real, "BTC", NOW, side, SCFG)
+        assert target_levels(later, "BTC", NOW, side) == target_levels(real, "BTC", NOW, side) is not None
 
 
 def test_levels_only_use_the_spec_kinds():

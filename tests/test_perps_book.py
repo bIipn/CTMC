@@ -14,7 +14,7 @@ import pytest
 
 from ctmc.perps.book import Book, FillResult, ShadowBook, decide_all
 from ctmc.perps.config import perps_section_config, variant_config
-from ctmc.perps.models import Bar, ExitInputs, PendingOrder, Plan, Setup, Snapshot
+from ctmc.perps.models import Bar, ExitInputs, PendingOrder, Plan, Reject, Setup, Snapshot
 from ctmc.perps.store import PerpsStore
 
 PCFG = perps_section_config({})
@@ -22,7 +22,7 @@ COSTS = PCFG["costs"]
 SLIP = COSTS["entry_slippage_bps"] / 1e4
 STOP_SLIP = COSTS["stop_slippage_bps"] / 1e4
 T0 = 1767225600                 # 2026-01-01 00:00 UTC
-NOW = T0 + 15 * 60              # a decision boundary
+NOW = T0 + 15 * 60              # a decision boundary (16:15 on 31 December in Los Angeles, the desk's zone)
 ATR = 400.0
 XIN = ExitInputs(atr={"15m": ATR, "5m": 200.0, "1h": 800.0})
 
@@ -159,19 +159,94 @@ def test_a_pass_queues_a_market_entry_and_writes_no_decision_yet():
     assert po.setup is setup and isinstance(po.plan, Plan)
     assert po.plan.stop == setup.stops["15m"]            # 600 is wider than the 540.6 floor: unchanged
     assert store.decisions == []                         # the outcome is not final yet
-    assert store.kv["trigger_ids:base"] == {setup.trigger_id: NOW}
+    assert store.kv["trigger_ids:base"] == {setup.trigger_id: {"ts": NOW, "outcome": "enter"}}
 
 
 def test_an_id_already_used_is_skipped_as_used():
+    # the entry was queued, then dropped at a shutdown: the id stays used and says so
     store = FakeStore()
     b = mk_book(store=store)
     setup = mk_setup()
     b.consider(setup, mk_snap(), NOW)
     b.drop_pending(NOW + 1)
     d = b.consider(mk_setup(), mk_snap(), NOW + 900)
-    assert (d.action, d.code, d.reason) == ("skip", "used", "already traded this level")
+    assert (d.action, d.code, d.reason) == ("skip", "used", "already skipped this level at 16:15 (shutdown)")
     assert d.trigger_id == setup.trigger_id and d.side == "long" and d.kind == "breakout"
     assert store.decisions[-1] == d
+
+
+def test_a_used_id_whose_entry_filled_reads_already_traded():
+    b = mk_book()
+    open_long(b)
+    d = b.consider(mk_setup(), mk_snap(), NOW + 300)
+    assert (d.code, d.reason) == ("used", "already traded this level")
+
+
+def test_a_used_id_names_the_earlier_skip_and_its_local_time():
+    store = FakeStore()
+    b = mk_book(store=store)
+    setup = mk_setup(score=50.0)
+    assert b.consider(setup, mk_snap(), NOW).code == "score"
+    assert store.kv["trigger_ids:base"] == {setup.trigger_id: {"ts": NOW, "outcome": "score"}}
+    d = b.consider(mk_setup(), mk_snap(), NOW + 300)     # 00:15 UTC is 16:15 in Los Angeles
+    assert (d.code, d.reason) == ("used", "already skipped this level at 16:15 (score)")
+
+
+def test_the_used_sentence_tells_the_time_in_the_desk_timezone():
+    pcfg = copy.deepcopy(PCFG)
+    pcfg["timezone"] = "UTC"
+    b = Book(vcfg(), pcfg, store=FakeStore(), clock=lambda: 0.0)
+    b.consider(mk_setup(score=50.0), mk_snap(), NOW)
+    assert b.consider(mk_setup(), mk_snap(), NOW + 300).reason == "already skipped this level at 00:15 (score)"
+
+
+@pytest.mark.parametrize("blockers,price,room,code", [
+    ({"event": "CPI release in 10 minutes"}, 100_000.0, None, "event"),
+    ({"stale": "prices are 3 minutes old"}, 100_000.0, None, "stale"),
+    ({"no_stop": "no stop could be placed"}, 100_000.0, None, "no_stop"),
+    ({"cascade": "liquidation cascade in progress: wait for it to settle"}, 100_000.0, None, "cascade"),
+    ({}, None, None, "price_unknown"),
+    ({}, 100_000.0, {"15m": None}, "room_unknown"),
+])
+def test_a_safety_skip_is_journaled_but_leaves_the_level_free(blockers, price, room, code):
+    store = FakeStore()
+    b = mk_book(store=store)
+    setup = mk_setup(blockers=blockers, room=room)
+    d = b.consider(setup, mk_snap(price=price), NOW)
+    assert (d.action, d.code, d.plan, d.trigger_id) == ("skip", code, None, setup.trigger_id)
+    assert store.decisions == [d]
+    assert not b.used(setup.trigger_id, NOW) and "trigger_ids:base" not in store.kv
+    assert b.consider(mk_setup(), mk_snap(), NOW + 300) is None      # once it clears, the level can trade
+
+
+@pytest.mark.parametrize("end,code", [("expire", "expired"), ("move", "moved"), ("drop", "shutdown"),
+                                      ("margin", "margin")])
+def test_an_entry_that_never_fills_keeps_its_id_used_and_its_row_names_the_skip(end, code):
+    store = FakeStore()
+    b = mk_book(store=store, risk={"starting_equity": 50.0} if end == "margin" else {})
+    setup = mk_setup()
+    assert b.consider(setup, mk_snap(), NOW) is None
+    if end == "expire":
+        (d,) = b.expire_pending(NOW + 60)
+    elif end == "move":
+        (d,) = b.fill_pending("BTC", 100_700.0, NOW + 1).decisions
+    elif end == "drop":
+        (d,) = b.drop_pending(NOW + 1)
+    else:
+        (d,) = b.fill_pending("BTC", 100_000.0, NOW + 1).decisions
+    assert d.code == code
+    assert store.kv["trigger_ids:base"] == {setup.trigger_id: {"ts": NOW, "outcome": code}}
+    again = b.consider(mk_setup(), mk_snap(), NOW + 300)
+    assert (again.code, again.reason) == ("used", f"already skipped this level at 16:15 ({code})")
+
+
+def test_the_decision_plan_is_sized_from_the_snapshot_price():
+    # plan_trade is given price=snap.price, so a setup whose entry is another price never sizes from it
+    b = mk_book()
+    assert b.consider(mk_setup(price=100_000.0), mk_snap(price=100_050.0), NOW) is None
+    plan = b.pending["BTC"].plan
+    assert plan.fill == pytest.approx(100_050.0 * (1 + SLIP))
+    assert plan.stop == 99_400.0                          # 650 from the price: wider than the floor, unchanged
 
 
 def test_a_filter_failure_skips_with_its_code_and_uses_up_the_id():
@@ -185,20 +260,26 @@ def test_a_filter_failure_skips_with_its_code_and_uses_up_the_id():
 
 def test_an_event_window_setup_is_never_planned():
     b = mk_book()
-    d = b.consider(mk_setup(blockers={"event": "CPI release in 10 minutes"}), mk_snap(), NOW)
+    setup = mk_setup(blockers={"event": "CPI release in 10 minutes"})
+    d = b.consider(setup, mk_snap(), NOW)
     assert (d.code, d.reason, d.plan) == ("event", "CPI release in 10 minutes", None)
     assert b.pending == {}
+    assert not b.used(setup.trigger_id, NOW)              # a safety skip: the level stays free
 
 
 def test_an_unknown_stop_floor_is_a_stop_skip():
-    d = mk_book().consider(mk_setup(atr=None), mk_snap(), NOW)     # the 15m floor needs ATR(15m)
+    b = mk_book()
+    d = b.consider(mk_setup(atr=None), mk_snap(), NOW)    # the 15m floor needs ATR(15m)
     assert d.code == "stop"
     assert d.plan is None
+    assert b.used(mk_setup().trigger_id, NOW)             # not a safety blocker: the id is used up
 
 
 def test_an_unknown_price_is_a_price_skip():
-    d = mk_book().consider(mk_setup(), mk_snap(price=None), NOW)
+    b = mk_book()
+    d = b.consider(mk_setup(), mk_snap(price=None), NOW)
     assert d.code == "price_unknown"
+    assert not b.used(mk_setup().trigger_id, NOW)
 
 
 def test_a_widened_stop_rechecks_the_room_from_the_widened_stop():
@@ -361,6 +442,44 @@ def test_the_broker_refusing_the_margin_is_the_skip_decision():
     b.consider(mk_setup(), mk_snap(), NOW)
     (d,) = b.fill_pending("BTC", 100_000.0, NOW + 1).decisions
     assert d.code == "margin" and "free margin" in d.reason
+
+
+def test_a_fill_runs_the_risk_gate_again_with_the_books_other_waiting_entries():
+    store = FakeStore()
+    b = mk_book(store=store)
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0)
+    assert b.consider(mk_setup(), mk_snap(), NOW) is None
+    assert b.consider(eth, mk_snap("ETH", 3_000.0), NOW) is None
+    calls = []
+
+    def allow(broker, setup, plan, now, pending):
+        calls.append((setup.symbol, plan, now, sorted(pending)))
+        return Reject("daily_loss", "daily loss limit: the day is already too far down")
+
+    b.gate.allow = allow
+    res = b.fill_pending("BTC", 100_010.0, NOW + 2)
+    ((symbol, plan, now, pending),) = calls
+    assert (symbol, now, pending) == ("BTC", NOW + 2, ["ETH"])     # its own order is out, the other counts
+    assert plan.fill == pytest.approx(100_010.0 * (1 + SLIP))      # the plan re-made at the fill price
+    (d,) = res.decisions
+    assert (d.action, d.code, d.reason) == ("skip", "daily_loss", "daily loss limit: the day is already too far down")
+    assert res.opened == [] and "BTC" not in b.broker.positions and "BTC" not in b.pending
+    assert store.decisions == [d] and b.pending["ETH"].kind == "entry"
+    assert store.kv["trigger_ids:base"][mk_setup().trigger_id] == {"ts": NOW, "outcome": "daily_loss"}
+
+
+def test_a_loss_between_the_decision_and_the_fill_can_stop_the_entry():
+    # the gate passed at the decision; an ETH liquidation before the BTC fill takes the day past the limit
+    b = mk_book()
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0)
+    assert b.consider(eth, mk_snap("ETH", 3_000.0), NOW) is None
+    (held,) = b.fill_pending("ETH", 3_000.0, NOW).opened
+    assert b.consider(mk_setup(), mk_snap(), NOW) is None
+    (liq,) = b.on_mark("ETH", held.liq_price - 1.0, NOW + 10)
+    assert liq.reason == "liquidation" and liq.net < -45.0
+    (d,) = b.fill_pending("BTC", 100_000.0, NOW + 20).decisions
+    assert d.code == "daily_loss" and d.reason.startswith("daily loss limit")
+    assert b.broker.positions == {} and b.pending == {}
 
 
 def test_an_unusable_price_fills_nothing_and_keeps_the_order():
@@ -536,6 +655,136 @@ def test_a_second_close_while_one_is_pending_is_ignored():
     assert po.created_at == first.t + 60 and po.reason == "time"
 
 
+def test_a_close_filling_inside_an_event_window_pays_the_event_slippage():
+    mult = COSTS["event_slip_mult"]
+    b = mk_book()
+    pos = open_long(b)
+    b.on_bar_1m("BTC", time_bar(pos), XIN)
+    end = pos.opened_at + 4 * 3600
+    (trade,) = b.fill_pending("BTC", 100_200.0, end + 1, spread_frac=0.0004, in_event=True).closed
+    assert trade.exit == pytest.approx(100_200.0 * (1 - SLIP * mult - 0.0002))   # half the spread is not scaled
+    short = mk_book()
+    short.consider(mk_setup(side="short"), mk_snap(), NOW)
+    (held,) = short.fill_pending("BTC", 100_000.0, NOW).opened
+    short.on_bar_1m("BTC", time_bar(held, 99_900.0), XIN)
+    (trade,) = short.fill_pending("BTC", 99_800.0, held.opened_at + 4 * 3600 + 1, in_event=True).closed
+    assert trade.exit == pytest.approx(99_800.0 * (1 + SLIP * mult))
+
+
+# ------------------------------------------------------------------------------------------------ close now
+
+def test_close_now_fills_at_the_price_moved_against_the_position_with_the_taker_fee():
+    store = FakeStore()
+    b = mk_book(store=store)
+    pos = open_long(b)
+    qty, entry_fees, before = pos.qty, pos.fees_paid, len(store.decisions)
+    (trade,) = b.close("BTC", 100_200.0, NOW + 120, "manual", spread_frac=0.0004)
+    exit_px = 100_200.0 * (1 - SLIP - 0.0002)
+    assert (trade.reason, trade.closed_at, trade.qty, trade.partial) == ("manual", NOW + 120, qty, False)
+    assert trade.exit == pytest.approx(exit_px)
+    assert trade.fees == pytest.approx(entry_fees + qty * exit_px * COSTS["taker_fee"])
+    assert b.broker.positions == {} and store.writes[-1] == ("close", "BTC")
+    assert len(store.decisions) == before                 # a close is a trade, not a Decision
+
+
+def test_close_now_moves_a_short_fill_up():
+    b = mk_book()
+    b.consider(mk_setup(side="short"), mk_snap(), NOW)
+    b.fill_pending("BTC", 100_000.0, NOW)
+    (trade,) = b.close("BTC", 99_800.0, NOW + 120, "end_of_data")
+    assert trade.reason == "end_of_data" and trade.exit == pytest.approx(99_800.0 * (1 + SLIP))
+
+
+def test_a_gap_that_cannot_be_replayed_closes_risk_off_with_its_meta():
+    b = mk_book()
+    open_long(b)
+    (trade,) = b.close("BTC", 99_000.0, NOW + 600, "risk_off", meta={"gap_unreplayable": True})
+    assert trade.reason == "risk_off" and trade.meta["gap_unreplayable"] is True
+    assert trade.exit == pytest.approx(99_000.0 * (1 - SLIP))
+
+
+def test_close_now_without_a_position_does_nothing():
+    store = FakeStore()
+    b = mk_book(store=store)
+    assert b.close("BTC", 100_000.0, NOW, "manual") == []
+    assert b.close("BTC", None, NOW, "end_of_data") == []          # no position: the price is not needed
+    assert store.decisions == [] and store.writes == [] and store.kv == {}
+
+
+def test_close_now_drops_the_waiting_close_and_leaves_waiting_entries():
+    b = mk_book()
+    pos = open_long(b)
+    b.on_bar_1m("BTC", time_bar(pos), XIN)
+    assert b.pending["BTC"].kind == "close"
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0)
+    assert b.consider(eth, mk_snap("ETH", 3_000.0), NOW) is None
+    end = pos.opened_at + 4 * 3600
+    (trade,) = b.close("BTC", 100_200.0, end + 5, "manual")
+    assert trade.reason == "manual"
+    assert set(b.pending) == {"ETH"} and b.pending["ETH"].kind == "entry"
+    assert b.fill_pending("BTC", 100_300.0, end + 6) == FillResult([], [], [])   # nothing left to fill
+
+
+def test_close_now_drops_a_close_left_waiting_for_a_vanished_position():
+    b = mk_book()
+    pos = open_long(b)
+    b.on_bar_1m("BTC", time_bar(pos), XIN)
+    end = pos.opened_at + 4 * 3600
+    b.on_mark("BTC", pos.liq_price - 1.0, end + 1)
+    assert b.close("BTC", 95_000.0, end + 2, "end_of_data") == [] and b.pending == {}
+
+
+@pytest.mark.parametrize("reason", ["time", "event", "stop_initial", "liquidation", "partial", "nonsense"])
+def test_close_now_takes_only_its_three_reasons(reason):
+    b = mk_book()
+    open_long(b)
+    with pytest.raises(ValueError):
+        b.close("BTC", 100_000.0, NOW + 60, reason)
+    assert "BTC" in b.broker.positions
+
+
+@pytest.mark.parametrize("px,ts", [(None, NOW + 60), (-1.0, NOW + 60), (float("nan"), NOW + 60),
+                                   (100_000.0, float("nan")), (100_000.0, None)])
+def test_close_now_refuses_an_unusable_price_or_time(px, ts):
+    b = mk_book()
+    open_long(b)
+    with pytest.raises(ValueError):
+        b.close("BTC", px, ts, "manual")
+    assert "BTC" in b.broker.positions
+
+
+def test_close_now_refuses_meta_that_is_not_a_mapping_and_keeps_the_waiting_close():
+    b = mk_book()
+    pos = open_long(b)
+    b.on_bar_1m("BTC", time_bar(pos), XIN)
+    with pytest.raises(ValueError):
+        b.close("BTC", 100_000.0, pos.opened_at + 4 * 3600 + 1, "risk_off", meta=["gap_unreplayable"])
+    assert "BTC" in b.broker.positions and b.pending["BTC"].kind == "close"
+
+
+def test_close_now_keeps_the_position_and_its_waiting_close_when_the_store_fails():
+    class Failing(FakeStore):
+        def close_position(self, trade, fill, remaining=None):
+            raise OSError("disk full")
+
+    b = mk_book(store=Failing())
+    pos = open_long(b)
+    qty, end = pos.qty, pos.opened_at + 4 * 3600
+    b.on_bar_1m("BTC", time_bar(pos), XIN)
+    with pytest.raises(OSError):
+        b.close("BTC", 100_000.0, end + 1, "manual")
+    assert b.broker.positions["BTC"].qty == qty and b.pending["BTC"].kind == "close"
+
+
+def test_a_close_now_is_not_followed_after_the_exit():
+    store = FakeStore()
+    b = mk_book(store=store)
+    open_long(b)
+    (trade,) = b.close("BTC", 100_000.0, NOW + 120, "risk_off", meta={"gap_unreplayable": True})
+    b.on_bar_1m("BTC", mk_bar(NOW + 120, 100_000, 101_000, 99_900, 100_900), XIN)
+    assert "post_exit_mfe_r" not in trade.meta and store.meta == []
+
+
 # ------------------------------------------------------------------------------------------------ expiry, drop, note
 
 def test_a_market_entry_expires_after_exactly_60_seconds():
@@ -578,6 +827,65 @@ def test_note_skip_journals_without_using_the_id():
 def test_note_skip_refuses_an_unknown_code():
     with pytest.raises(ValueError):
         mk_book().note_skip("BTC", NOW, "whatever", "nope")
+
+
+def test_cancel_entries_journals_each_waiting_entry_and_keeps_the_waiting_closes():
+    store = FakeStore()
+    b = mk_book("retest", store=store)
+    pos = open_long(b, mk_setup(kind="pullback"))         # a pullback enters at market in the retest book
+    end = pos.opened_at + 4 * 3600
+    b.on_bar_1m("BTC", time_bar(pos), XIN)                # a close waits for BTC from `end`
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0, ts=end)
+    sol = mk_setup("SOL", side="short", kind="pullback", price=150.0, stop_d=1.5, target_d=4.5, atr=0.6,
+                   level_d=0.3, ts=end)
+    assert b.consider(eth, mk_snap("ETH", 3_000.0, ts=end), end) is None     # a retest limit at 2,994
+    assert b.consider(sol, mk_snap("SOL", 150.0, ts=end), end) is None       # a market entry
+    assert b.fill_pending("ETH", 2_999.0, end + 30).opened == []             # not through the limit
+    before = len(store.decisions)
+    got = b.cancel_entries(end + 40)
+    assert [(d.symbol, d.action, d.code, d.reason, d.ts) for d in got] == [
+        ("ETH", "skip", "event", "event window opened: entry cancelled", end + 40),
+        ("SOL", "skip", "event", "event window opened: entry cancelled", end + 40)]
+    assert (got[0].trigger_id, got[0].side, got[0].kind, got[0].score) == (eth.trigger_id, "long", "breakout", 70.0)
+    assert store.decisions[before:] == got
+    assert set(b.pending) == {"BTC"} and b.pending["BTC"].kind == "close"
+    assert b.cancel_entries(end + 41) == []
+    assert store.kv["trigger_ids:retest"][eth.trigger_id] == {"ts": end, "outcome": "event"}
+
+
+def test_cancel_entries_keeps_the_ids_used_and_the_level_names_the_cancel():
+    b = mk_book()
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0)
+    assert b.consider(eth, mk_snap("ETH", 3_000.0), NOW) is None
+    (d,) = b.cancel_entries(NOW + 30)
+    assert d.code == "event" and b.pending == {}
+    again = b.consider(eth, mk_snap("ETH", 3_000.0), NOW + 300)
+    assert (again.code, again.reason) == ("used", "already skipped this level at 16:15 (event)")
+
+
+def test_cancel_entries_takes_another_code_and_sentence_and_refuses_unknown_codes():
+    b = mk_book()
+    b.consider(mk_setup(), mk_snap(), NOW)
+    with pytest.raises(ValueError):
+        b.cancel_entries(NOW + 1, code="whatever")
+    with pytest.raises(ValueError):
+        b.cancel_entries(float("nan"))
+    assert "BTC" in b.pending
+    (d,) = b.cancel_entries(NOW + 1, code="shutdown", reason="the desk was paused")
+    assert (d.code, d.reason) == ("shutdown", "the desk was paused") and b.pending == {}
+
+
+def test_a_cancelled_retest_leaves_no_retest_low_behind():
+    b = mk_book("retest")
+    assert b.consider(mk_setup(level_d=600.0, stop_d=1_000.0), mk_snap(), NOW) is None    # a limit at 99,400
+    assert b.fill_pending("BTC", 99_500.0, NOW + 5).opened == []                       # its retest low: 99,500
+    b.cancel_entries(NOW + 10)
+    fresh = mk_setup(price=100_050.0, level_d=50.0, stop_d=600.0)                       # a limit at 100,000
+    assert b.consider(fresh, mk_snap(price=100_050.0), NOW + 300) is None
+    (pos,) = b.fill_pending("BTC", 99_990.0, NOW + 305).opened
+    # its own retest low (99,990 - 100) is tighter than the setup's 99,450, which stands; the cancelled
+    # order's 99,500 would have pulled the stop out to 99,400
+    assert pos.entry == 100_000.0 and pos.stop == pytest.approx(99_450.0)
 
 
 # ------------------------------------------------------------------------------------------------ decide_all
@@ -880,10 +1188,50 @@ def test_used_ids_are_pruned_after_48_hours():
 
 
 def test_used_ids_load_from_the_store_at_start_and_bad_rows_are_ignored():
-    store = FakeStore({"trigger_ids:base": {"BTC:long:breakout:99800.0": NOW, "bad": "x", "nan": float("nan")}})
+    store = FakeStore({"trigger_ids:base": {
+        "BTC:long:breakout:99800.0": NOW,                                     # an old row: the time only
+        "BTC:short:breakout:100200.0": {"ts": NOW, "outcome": "score"},
+        "ETH:long:breakout:2994.0": {"ts": NOW, "outcome": "whatever"},         # an outcome no code knows
+        "bad": "x", "nan": float("nan"), "no_ts": {"outcome": "enter"}, "bad_ts": {"ts": "x", "outcome": "enter"},
+        "list": [NOW, "enter"]}})
     b = mk_book(store=store)
-    assert b.used("BTC:long:breakout:99800.0", NOW + 10)
-    assert not b.used("bad", NOW + 10) and not b.used("nan", NOW + 10)
+    for tid in ("BTC:long:breakout:99800.0", "BTC:short:breakout:100200.0", "ETH:long:breakout:2994.0"):
+        assert b.used(tid, NOW + 10)
+    for tid in ("bad", "nan", "no_ts", "bad_ts", "list"):
+        assert not b.used(tid, NOW + 10)
+    assert b.consider(mk_setup(), mk_snap(), NOW + 10).reason == "already decided this level"
+    assert b.consider(mk_setup(side="short"), mk_snap(), NOW + 10).reason == \
+        "already skipped this level at 16:15 (score)"
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0)
+    assert b.consider(eth, mk_snap("ETH", 3_000.0), NOW + 10).reason == "already decided this level"
+
+
+def test_an_id_stamped_more_than_300_s_ahead_is_corrupt_and_pruned():
+    store = FakeStore({"trigger_ids:base": {
+        "BTC:long:breakout:99800.0": {"ts": NOW + 301, "outcome": "score"},
+        "BTC:short:breakout:100200.0": {"ts": NOW + 300, "outcome": "score"}}})
+    b = mk_book(store=store)
+    assert not b.used("BTC:long:breakout:99800.0", NOW)
+    assert b.used("BTC:short:breakout:100200.0", NOW)          # a few minutes of clock skew is tolerated
+    b.rearm("ETH", 3_000.0, 12.0, NOW)                         # a rearm (or a use) prunes the corrupt row
+    assert set(store.kv["trigger_ids:base"]) == {"BTC:short:breakout:100200.0"}
+    assert b.consider(mk_setup(), mk_snap(), NOW) is None      # and the level trades again
+    assert store.kv["trigger_ids:base"]["BTC:long:breakout:99800.0"] == {"ts": NOW, "outcome": "enter"}
+
+
+def test_a_decision_that_sees_a_corrupt_id_prunes_it_so_it_never_blocks_the_level_later():
+    # a safety skip uses nothing, yet the decision has seen rows stamped 400 s ahead of it: they go now, or
+    # once the clock passes their stamp they would read as a skip that never happened
+    store = FakeStore({"trigger_ids:base": {
+        "BTC:long:breakout:99800.0": {"ts": NOW + 400, "outcome": "score"},
+        "ETH:long:breakout:2994.0": {"ts": NOW + 400, "outcome": "enter"}}})
+    b = mk_book(store=store)
+    d = b.consider(mk_setup(blockers={"event": "CPI release in 10 minutes"}), mk_snap(), NOW)
+    assert d.code == "event" and store.kv["trigger_ids:base"] == {}
+    later = NOW + 900
+    assert b.consider(mk_setup(ts=later), mk_snap(ts=later), later) is None
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0, ts=later)
+    assert b.consider(eth, mk_snap("ETH", 3_000.0, ts=later), later) is None
 
 
 # ------------------------------------------------------------------------------------------------ the shadow run
@@ -961,18 +1309,17 @@ def test_a_setup_without_a_default_basis_stop_is_not_shadowed():
     assert open_shadows(sb) == []
 
 
-def test_a_shadow_time_exit_fills_at_the_next_price_and_is_returned_with_the_next_bar():
+def test_a_shadow_time_exit_fills_at_the_next_price_and_that_fill_returns_it():
     store = FakeStore()
     sb = ShadowBook(PCFG, [mk_book()], store=store)
     sb.consider(mk_setup(), mk_snap(), NOW)
-    sb.fill_pending("BTC", 100_000.0, NOW)
+    assert sb.fill_pending("BTC", 100_000.0, NOW) == []          # an entry finishes nothing
     t = NOW + 4 * 3600 - 60
     assert sb.on_bar_1m("BTC", flat_bar(t), XIN) == []
-    assert sb.fill_pending("BTC", 100_200.0, t + 61) is None
-    assert len(store.shadows) == 1 and store.shadows[0].reason == "time"
-    assert store.shadows[0].exit == pytest.approx(100_200.0 * (1 - SLIP))
-    (o,) = sb.on_bar_1m("BTC", flat_bar(t + 60), XIN)
-    assert o == store.shadows[0]
+    (o,) = sb.fill_pending("BTC", 100_200.0, t + 61)
+    assert store.shadows == [o] and o.reason == "time"
+    assert o.exit == pytest.approx(100_200.0 * (1 - SLIP))
+    assert sb.on_bar_1m("BTC", flat_bar(t + 60), XIN) == []     # returned once, by the call that finished it
     assert sb.on_bar_1m("BTC", flat_bar(t + 120), XIN) == []
 
 
@@ -1015,12 +1362,12 @@ def test_shadow_funding_is_settled_and_can_liquidate():
     sb = ShadowBook(PCFG, [mk_book()], store=store)
     sb.consider(mk_setup(), mk_snap(), NOW)
     sb.fill_pending("BTC", 100_000.0, NOW)
-    assert sb.settle_funding("BTC", 0.0001, 8.0, 100_000.0, NOW + 3600) is None
+    assert sb.settle_funding("BTC", 0.0001, 8.0, 100_000.0, NOW + 3600) == []
     (pos,) = open_shadows(sb)
     assert pos.funding_paid == pytest.approx(pos.qty * 100_000.0 * 0.0001)
-    sb.settle_funding("BTC", 2.0, 8.0, 100_000.0, NOW + 7200)
-    assert [o.reason for o in store.shadows] == ["liquidation"]
-    assert [o.reason for o in sb.on_bar_1m("BTC", flat_bar(NOW + 7200), XIN)] == ["liquidation"]
+    (o,) = sb.settle_funding("BTC", 2.0, 8.0, 100_000.0, NOW + 7200)
+    assert o.reason == "liquidation" and store.shadows == [o]
+    assert sb.on_bar_1m("BTC", flat_bar(NOW + 7200), XIN) == []
 
 
 def test_open_shadows_are_never_recorded():
@@ -1118,7 +1465,8 @@ def test_numbers_too_large_for_a_float_are_unknown_not_a_crash():
     assert b.on_bar_1m("BTC", mk_bar(60 * huge, 1, 1, 1, 1), XIN) == []
     sb = ShadowBook(PCFG, [mk_book()], store=FakeStore())
     sb.consider(mk_setup(), mk_snap(), NOW)
-    assert sb.fill_pending("BTC", huge, NOW) is None
+    assert sb.fill_pending("BTC", huge, NOW) == []
+    assert sb.fill_pending("BTC", 100_000.0, huge) == []
     assert sb.on_bar_1m("BTC", mk_bar(60 * huge, 1, 1, 1, 1), XIN) == []
     assert open_shadows(sb) == []
     odd = mk_setup(score=huge, room={"15m": huge}, tid="BTC:long:breakout:99000.0")
@@ -1183,6 +1531,26 @@ def test_a_restart_keeps_ids_and_positions_and_a_replay_changes_nothing(tmp_path
         (stored,) = store.positions("base")
         assert (stored.margin, stored.funding_paid, stored.checked_t) == (pos.margin, pos.funding_paid,
                                                                           pos.checked_t)
-        assert again.consider(mk_setup(), mk_snap(), NOW + 600).code == "used"
+        d = again.consider(mk_setup(), mk_snap(), NOW + 600)
+        assert (d.code, d.reason) == ("used", "already traded this level")
+    finally:
+        store.close()
+
+
+def test_a_restart_keeps_what_happened_to_each_id(tmp_path):
+    path = tmp_path / "perps.sqlite"
+    store = PerpsStore(path)
+    b = Book(vcfg(), PCFG, store=store, clock=lambda: 0.0)
+    b.consider(mk_setup(score=50.0), mk_snap(), NOW)                          # a filter skip
+    eth = mk_setup("ETH", price=3_000.0, stop_d=30.0, target_d=90.0, atr=12.0, level_d=6.0)
+    b.consider(eth, mk_snap("ETH", 3_000.0), NOW)                             # queued, then it lapses
+    b.expire_pending(NOW + 60)
+    store.close()
+    store = PerpsStore(path)
+    try:
+        again = Book(vcfg(), PCFG, store=store, clock=lambda: 0.0)
+        assert again.consider(mk_setup(), mk_snap(), NOW + 600).reason == "already skipped this level at 16:15 (score)"
+        assert again.consider(eth, mk_snap("ETH", 3_000.0), NOW + 600).reason == \
+            "already skipped this level at 16:15 (expired)"
     finally:
         store.close()

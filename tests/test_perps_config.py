@@ -190,6 +190,14 @@ def test_unknown_setting_names_are_rejected(section, setting):
     rejected(section, f"perps setting {setting} is unknown")
 
 
+def test_stale_after_s_lists_only_the_limits_something_reads():
+    """Liquidation freshness comes from how long each source has been connected (liq_since), never
+    from an age limit, so a liquidations limit would be a setting that changes nothing."""
+    assert set(PERPS_DEFAULTS["stale_after_s"]) == {"trades", "ctx", "book", "bar_1m", "calendar",
+                                                    "headlines", "polymarket"}
+    rejected({"stale_after_s": {"liquidations": 900}}, "perps setting stale_after_s.liquidations is unknown")
+
+
 @pytest.mark.parametrize("section, setting", [
     ({"variants": {"no_be": {"exits": {"breakeven_at": None}}}}, "exits.breakeven_at"),
     ({"variants": {"quick": {"exits": {"max_hold_trail_h": 4}}}}, "exits.max_hold_trail_h"),

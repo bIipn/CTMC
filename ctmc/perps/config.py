@@ -38,8 +38,9 @@ PERPS_DEFAULTS: dict = {
     "venue_failover_s": 300,                    # stream and REST both down this long: move to the next venue
     "gap_buffer_s": 120,                        # retry a gap backfill this long before releasing buffered trades
     "blocked_retry_hours": 6,                   # a source refused for the region is retried this late
+    # age limits per feed; liquidations have none: a source counts after 6 h connected (liq_since)
     "stale_after_s": {"trades": 30, "ctx": 60, "book": 45, "bar_1m": 150,
-                      "liquidations": 900, "calendar": 86400, "headlines": 1800, "polymarket": 900},
+                      "calendar": 86400, "headlines": 1800, "polymarket": 900},
     "max_leverage": {"BTC": 40, "ETH": 25, "SOL": 20},          # venue ceilings (Hyperliquid)
     "maintenance_margin": {"BTC": 0.0125, "ETH": 0.02, "SOL": 0.025},
     "costs": {

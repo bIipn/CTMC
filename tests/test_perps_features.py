@@ -948,6 +948,25 @@ def test_readiness_is_the_snapshot_readiness():
     assert build_snapshot(SYM, SEAM, st, PCFG, bl).readiness == readiness(st, SYM, PCFG, bl)
 
 
+def test_readiness_as_of_now_judges_only_the_bars_closed_by_then():
+    st, bl = full_store({"1m": 1429}), baseline_for(SEAM, SEAM + 600)
+    assert readiness(st, SYM, PCFG, bl) == ["24h VWAP 1429/1430 bars"]
+    for b in walk(SEAM, 60, 10, seed=15):                    # ten minutes stored after SEAM
+        st.on_bar_1m(SYM, b)
+    assert readiness(st, SYM, PCFG, bl) == []                # no now: as of the newest close
+    assert readiness(st, SYM, PCFG, bl, now=SEAM) == ["24h VWAP 1429/1430 bars"]
+    assert readiness(st, SYM, PCFG, bl, now=SEAM + 59.5) == ["24h VWAP 1429/1430 bars"]
+    assert readiness(st, SYM, PCFG, bl, now=SEAM + 60) == []   # the SEAM minute closed at SEAM + 60
+    for now in (SEAM, SEAM + 300, SEAM + 600):               # build_snapshot passes its own now
+        assert build_snapshot(SYM, now, st, PCFG, bl).readiness == readiness(st, SYM, PCFG, bl, now=now)
+    assert readiness(BarStore([SYM], venue="binance"), SYM, PCFG, None, now=SEAM) == EMPTY_READINESS
+    for bad in (math.nan, math.inf, "now", True):
+        with pytest.raises(ValueError):
+            readiness(st, SYM, PCFG, bl, now=bad)
+    with pytest.raises(TypeError):
+        readiness(st, SYM, PCFG, bl, SEAM)                   # keyword-only
+
+
 # --- exit_inputs --------------------------------------------------------------------------------------
 
 def swing_store() -> BarStore:
@@ -987,6 +1006,41 @@ def test_exit_inputs_on_full_history_match_the_indicators():
 def test_exit_inputs_empty_store():
     assert exit_inputs(BarStore([SYM], venue="binance"), SYM) == ExitInputs(
         atr={"5m": None, "15m": None, "1h": None})
+
+
+def turn_store() -> BarStore:
+    """300 closed 1h bars: a long slide from 200, then eight hours up. EMA 5/12 already calls it up;
+    EMA 20/50 does not yet."""
+    closes = [200.0 - 0.4 * i for i in range(292)]
+    closes += [closes[-1] + 1.5 * i for i in range(1, 9)]
+    bars, prev = [], closes[0]
+    for i, c in enumerate(closes):
+        bars.append(Bar(SEAM - (300 - i) * 3600, prev, max(prev, c) * 1.001, min(prev, c) * 0.999, c, 5.0, 2.5))
+        prev = c
+    st = BarStore([SYM], venue="binance")
+    st.seed(SYM, "1h", bars, until=SEAM)
+    return st
+
+
+def test_exit_inputs_read_the_1h_trend_with_the_settings_ema_pair():
+    st = turn_store()
+    h1 = st.closed(SYM, "1h")
+    assert trend_state(h1, "1h", 5, 12).direction == 1 and trend_state(h1, "1h", 20, 50).direction == 0
+    fast = with_cfg(strategy={"ema_fast": 5, "ema_slow": 12})
+    assert exit_inputs(st, SYM, pcfg=fast).trend_1h == 1
+    assert exit_inputs(st, SYM).trend_1h == 0                # no settings: the default EMA 20/50
+    assert exit_inputs(st, SYM, pcfg=PCFG).trend_1h == 0
+    assert exit_inputs(st, SYM, EV_FF, pcfg=fast) == replace(exit_inputs(st, SYM, EV_FF), trend_1h=1)
+    with pytest.raises(TypeError):
+        exit_inputs(st, SYM, None, fast)                     # keyword-only
+
+
+def test_exit_inputs_trend_is_the_snapshot_1h_trend_under_the_same_settings():
+    st = turn_store()
+    for cfg in (PCFG, with_cfg(strategy={"ema_fast": 5, "ema_slow": 12}),
+                with_cfg(strategy={"trend_ema": {"1w": [10, 20], "1h": [5, 12]}})):
+        snap = build_snapshot(SYM, SEAM, st, cfg, None)
+        assert exit_inputs(st, SYM, pcfg=cfg).trend_1h == snap.trends["1h"].direction, cfg["strategy"]
 
 
 @pytest.mark.parametrize("source", sorted(REAL_SOURCES))

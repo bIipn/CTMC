@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ctmc.perps.bars import BarStore, align, tf_end
 from ctmc.perps.indicators import adx, buy_ratio, cvd_divergence, ema_last, swing_points, wick_profile
-from ctmc.perps.levels import Level, breakout_levels, round_tick, target_levels
+from ctmc.perps.levels import Level, asia_range, breakout_levels, prior_day, round_tick, target_levels
 from ctmc.perps.models import (FILTER_BLOCKERS, SAFETY_BLOCKERS, SETUP_KINDS, SIDES, STOP_BASES, TF_SECONDS,
                                Reject, Setup, Snapshot, TrendState, sign)
 from ctmc.perps.regime import recent_failed_breakout
@@ -43,7 +43,6 @@ _EVENT_UNKNOWN = "event calendar unknown: no new entries until it is known"
 _EVENT_TAIL = "no new entries around high-impact releases"
 
 _QUARTER = 900                  # one 15m bar
-_SLACK = 4                      # extra bars read, so bars stored after `now` cannot shorten a window
 _FAILED_LOOKBACK, _FAILED_N = 24, 12     # regime.recent_failed_breakout defaults: 36 bars in all
 _CVD_BARS = 12                  # indicators.cvd_divergence default window
 _VOLUME_BARS = 20               # "the mean volume of the 20 bars before" b
@@ -51,12 +50,15 @@ _DIP_BARS, _PRE_DIP_BARS = 3, 12
 _EMA_FAST, _EMA_SLOW = 20, 50
 _EMA_BARS = 5 * _EMA_SLOW       # ema_last reads exactly 5 x period closes
 _SWING_BARS, _SWING_SIDE = 192, 2        # the latest confirmed 15m swing, as exit_inputs finds it (6.6)
+_ASIA_BARS = 96                 # a day of 15m bars holds today's Asia session (00:00-08:00 UTC)
 _ADX_PERIOD = 14
 _ADX_BARS = 11 * _ADX_PERIOD + 1
 _FLAT_OI = 0.003                # |oi_change_1h| under this is neutral
 _FLAT_FUNDING = 0.0001          # |funding_8h| at or under this is not crowded at all
 _WIDEN_STEPS = 64               # float steps a floored stop may take to land on or beyond the floor
 _TITLE_LIMIT = 80
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_PACIFIC = "America/Los_Angeles"         # named "PT", as the owner reads Pacific time
 
 
 # --- small helpers --------------------------------------------------------------------------------
@@ -166,6 +168,33 @@ def _cfg_num(cfg, key: str, default: float) -> float:
     return v
 
 
+def _zone(tz) -> ZoneInfo | None:
+    """The volume baseline's zone, or None. A name the calendar cannot read is refused when the strategy
+    is built, not at the first setup hours later."""
+    if tz is None:
+        return None
+    if not isinstance(tz, str) or not tz:
+        raise ValueError(f"tz must be an IANA time zone name, got {tz!r}")
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise ValueError(f"unknown time zone {tz!r}") from exc
+
+
+def _slot_name(end: int, zone: ZoneInfo, tz: str) -> str | None:
+    """'a Tuesday 09:00 PT': the volume baseline's slot of the 15 minutes that end at `end`, named by the
+    day of their last second (the baseline sorts weekdays from weekends by it) and the local time they
+    end, which reads 24:00 at the end of that day. None when the calendar cannot place the time."""
+    try:
+        local = datetime.fromtimestamp(end, zone)
+        day = datetime.fromtimestamp(end - 1, zone)
+    except (OverflowError, OSError, ValueError):
+        return None
+    clock = "24:00" if local.date() != day.date() else f"{local.hour:02d}:{local.minute:02d}"
+    abbr = "PT" if tz == _PACIFIC else (local.tzname() or tz)
+    return f"a {_DAYS[day.weekday()]} {clock} {abbr}"
+
+
 def _or(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
 
@@ -248,7 +277,9 @@ class _Ctx:
         self.bt = ts - strat.step                   # open of b, the last decision bar closed by ts
         self.ts_setup = tf_end(self.bt, self.D)
         self.dmap: dict[int, object] = {}
-        for b in bars.closed(self.symbol, self.D, strat.need + _SLACK):
+        # every read takes the bars closed by ts first and its tail after, so bars the store holds
+        # from after ts (a replay, or a decision computed late) never shorten a window
+        for b in bars.closed(self.symbol, self.D, strat.need, until=ts):
             t = _bar_time(b)
             if t is not None and t <= self.bt and align(t, self.D) == t and _bar_ok(b):
                 self.dmap[t] = b
@@ -282,7 +313,7 @@ class _Ctx:
         indicators.structure does)."""
         def make():
             rows = []
-            for b in self.bars.closed(self.symbol, "15m", _EMA_BARS + _SLACK):
+            for b in self.bars.closed(self.symbol, "15m", _EMA_BARS, until=self.ts):
                 t = _bar_time(b)
                 if t is not None and t % _QUARTER == 0 and t + _QUARTER <= self.ts and _bar_ok(b):
                     rows.append(b)
@@ -308,7 +339,7 @@ class _Ctx:
     @property
     def adx_1h(self) -> float | None:
         def make():
-            rows = [b for b in self.bars.closed(self.symbol, "1h", _ADX_BARS + _SLACK)
+            rows = [b for b in self.bars.closed(self.symbol, "1h", _ADX_BARS, until=self.ts)
                     if _bar_time(b) is not None and tf_end(_bar_time(b), "1h") <= self.ts and _bar_ok(b)]
             return adx(rows, _ADX_PERIOD)
         return self._cached("adx", make)
@@ -322,17 +353,25 @@ class _Ctx:
         return self._cached("mean20", lambda: _mean_v(self.window(self.bt - self.step, _VOLUME_BARS) or []))
 
     def reclaim_levels(self, side: str) -> list[Level]:
-        """The prior day's and today's Asia low (high for a short) as they stood when b opened, which
-        breakout_levels lists for the opposite side, then the latest confirmed 15m swing before b. The
-        order is the levels tie order, so equal prices keep the named level."""
-        long = side == "long"
-        kinds = ("prior_day_low", "asia_low") if long else ("prior_day_high", "asia_high")
-        opposite = self.blevels("short" if long else "long")
-        out = [lv for kind in kinds for lv in opposite if lv.kind == kind]
-        swing = self.swing(side, self.bt)
-        if swing is not None and swing > 0:
-            out.append(Level(swing, "swing_15m_low" if long else "swing_15m_high"))
-        return out
+        """Exactly the spec's three, as they stood when b opened: the prior UTC day's low
+        (levels.prior_day), today's Asia low once the session is over (levels.asia_range) and the latest
+        confirmed 15m swing low (2/2) closed by b's open; the highs for a short. Never a Donchian or
+        pivot level. The order is the levels tie order, so equal prices keep the named level."""
+        def make():
+            long = side == "long"
+            k = 1 if long else 0
+            out: list[Level] = []
+            day = prior_day(self.bars.closed(self.symbol, "1d", 1, until=self.bt), self.bt)
+            if day is not None and day[k] > 0:
+                out.append(Level(day[k], "prior_day_low" if long else "prior_day_high"))
+            asia = asia_range(self.bars.closed(self.symbol, "15m", _ASIA_BARS, until=self.bt), self.bt)
+            if asia is not None and asia[k] > 0:
+                out.append(Level(asia[k], "asia_low" if long else "asia_high"))
+            swing = self.swing(side, self.bt)
+            if swing is not None and swing > 0:
+                out.append(Level(swing, "swing_15m_low" if long else "swing_15m_high"))
+            return out
+        return self._cached(("reclaim_levels", side), make)
 
     def pullback_extreme(self, side: str) -> float | None:
         """The pullback low (high for a short): the last 4 closed 15m bars and the decision bars since,
@@ -383,12 +422,19 @@ class _Ctx:
 
 class Strategy:
     """Finds setups on the last closed decision bar (spec 6.7). It holds the base strategy and risk
-    sections and the costs, and keeps no state between calls."""
+    sections and the costs, and keeps no state between calls.
 
-    def __init__(self, strategy_cfg: dict, risk_cfg: dict, costs: dict, decision_tf: str = "5m") -> None:
+    `tz` is the zone of the volume baseline's slots (volume_baseline.tz, else the top-level timezone):
+    with it, the volume reason names the slot the volume was compared in ("Volume +1.8σ for a Tuesday
+    09:00 PT"); without it, the reason says "vs the same 15 minutes on earlier days"."""
+
+    def __init__(self, strategy_cfg: dict, risk_cfg: dict, costs: dict, decision_tf: str = "5m", *,
+                 tz: str | None = None) -> None:
         if not isinstance(decision_tf, str) or decision_tf not in TF_SECONDS:
             raise ValueError(f"decision_tf must be a fixed-length timeframe {tuple(TF_SECONDS)}, "
                              f"got {decision_tf!r}")
+        self._zone = _zone(tz)
+        self.tz = tz
         self.strategy_cfg = strategy_cfg
         self.risk_cfg = risk_cfg
         self.costs = costs
@@ -752,12 +798,23 @@ class Strategy:
             return 0.5, f"{lead[0].upper()}{lead[1:]}; the liquidation spike confirms"
         return 0.0, lead
 
+    def _volume_slot(self, c: _Ctx) -> str | None:
+        """The baseline slot volume_z was read in: the 15 minutes that end at the snapshot's 5-minute
+        boundary (features.build_snapshot), named in the baseline's zone. None without a zone."""
+        now = _num(getattr(c.snap, "ts", None))
+        if self._zone is None or now is None:
+            return None
+        return _slot_name(align(now, "5m"), self._zone, self.tz)
+
     def _participation(self, c: _Ctx, side: str, trig: _Trigger) -> tuple[float, str]:
         b, D = c.b, self.decision_tf
         vz = _num(c.snap.volume_z)
         vz_part = _clamp((vz + 0.5) / 2.5) if vz is not None else 0.0
-        vz_text = (f"Volume {vz:+.1f}σ vs the same 15 minutes on earlier days" if vz is not None
-                   else "Volume vs earlier days unknown")
+        if vz is None:
+            vz_text = "Volume vs earlier days unknown"
+        else:
+            slot = self._volume_slot(c)
+            vz_text = f"Volume {vz:+.1f}σ " + (f"for {slot}" if slot else "vs the same 15 minutes on earlier days")
         mean = c.mean20
         if trig.kind in _BREAKOUT_KINDS:
             loud = mean is not None and b.v >= 1.5 * mean

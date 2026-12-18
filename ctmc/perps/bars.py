@@ -6,6 +6,7 @@ are recorded as gaps and never filled, and a partial first period never enters h
 """
 from __future__ import annotations
 
+import bisect
 import math
 import statistics
 from collections import deque
@@ -354,9 +355,28 @@ class BarStore:
         except (KeyError, TypeError):
             raise KeyError(f"unknown timeframe {tf!r}") from None
 
-    def closed(self, symbol: str, tf: str, n: int | None = None) -> list[Bar]:
+    def closed(self, symbol: str, tf: str, n: int | None = None, *, until: float | None = None) -> list[Bar]:
+        """The last n closed bars (all when n is None), oldest first. With `until`, the last n of the bars
+        that had closed by then: the close-time filter comes first and the tail after it, so bars stored
+        after `until` (a replay, or a decision computed late) never shorten the window. A bisect on the
+        bars' open times finds the cut, so a read stays cheap however much history is kept."""
         s = self.series(symbol, tf)
-        return list(s.closed) if n is None else s.last(n)
+        if until is None:
+            return list(s.closed) if n is None else s.last(n)
+        if not _num(until):
+            raise ValueError(f"until must be a finite time, got {until!r}")
+        rows = s.closed
+        if tf == "1M":
+            hi = bisect.bisect_right(rows, until, key=lambda b: tf_end(b.t, tf))
+        else:
+            hi = bisect.bisect_right(rows, until - TF_SECONDS[tf], key=lambda b: b.t)
+        k = hi if n is None else min(n, hi)
+        if k <= 0:
+            return []
+        skip = len(rows) - hi                   # walk in from the newer end: the cut is usually near it
+        out = list(islice(reversed(rows), skip, skip + k))
+        out.reverse()
+        return out
 
     def gaps(self, symbol: str, since: float) -> list[tuple[int, int]]:
         """Unfilled 1m ranges [start, end) that reach past `since` (an unreadable `since` lists all)."""
@@ -521,20 +541,40 @@ class BarStore:
         self._sync(st)
         return len(accepted)
 
-    def clear_gap(self, symbol: str, start: int, end: int) -> None:
+    def clear_gap(self, symbol: str, start: int, end: int) -> dict[str, list[Bar]]:
         """The venue confirmed the whole minutes in [start, end) had no trades: they stop being a gap
-        (now or when the next bar arrives) and no bar is created for them."""
+        (now or when the next bar arrives) and no bar is created for them.
+
+        A derived period (5m and up) whose last minute this confirms is complete once every minute
+        after its newest bar is known to be empty, so it closes now instead of when a later minute
+        begins: a decision bar whose last minute had no trades closes at its boundary, live and in a
+        backtest. The bars closed here are returned like on_bar_1m's ({} when none). A period with a
+        minute that is neither in a bar nor confirmed empty, or whose minute is still forming, waits
+        for a later minute as before: closing it now would hide that minute, whose gap is recorded
+        only when a later minute begins."""
         st = self._sym(symbol)
         if not (_num(start) and _num(end)):
-            return None
+            return {}
         a = -(-math.ceil(start) // 60) * 60
         b = math.floor(end) // 60 * 60
         if b <= a:
-            return None
+            return {}
         st.gaps = _subtract(st.gaps, a, b)
         st.empties = _add_range(st.empties, a, b)
         self._forget(st)
-        return None
+        out: dict[str, list[Bar]] = {}
+        if st.forming is None:
+            for tf in _FROM_1M + _FROM_1D:              # 1d first: a day it closes may complete a week
+                acc = st.accs[tf]
+                if acc.cur is None or not a < acc.cur_end <= b:
+                    continue
+                covered = self._covered_until(st, tf)
+                if covered is None or (covered < acc.cur_end and self._minus_empties(st, covered, acc.cur_end)):
+                    continue
+                for done in acc.advance(acc.cur_end):
+                    self._commit(st, tf, done, out)
+        self._sync(st)
+        return self._result(out)
 
     # -- internals --
 
@@ -573,6 +613,15 @@ class BarStore:
         for tf in _FROM_1M + _FROM_1D:
             for done in st.accs[tf].advance(m):
                 self._commit(st, tf, done, out)
+
+    @staticmethod
+    def _covered_until(st: _SymbolState, tf: str) -> int | None:
+        """Where the newest child of `tf`'s open period ends (the newest 1m bar, or the newest day for
+        weeks and months): no bar covers the minutes from there to the end of the period."""
+        if tf in _FROM_1D:
+            days = st.series["1d"].closed
+            return days[-1].t + 86400 if days else None
+        return None if st.last_closed is None else st.last_closed + 60
 
     @staticmethod
     def _minus_empties(st: _SymbolState, a: int, b: int) -> list[tuple[int, int]]:

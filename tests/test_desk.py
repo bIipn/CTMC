@@ -1269,6 +1269,20 @@ def test_readiness_names_from_the_heartbeat_are_escaped(tmp_path):
     assert "BTC waiting: <b>, a&b" in r.plain                   # shown as text, not as markup
 
 
+def test_readiness_names_are_shown_up_to_32_characters(tmp_path):
+    """The owner reads which history is still short: 'volume baseline 3/5 days', not 'volume b'."""
+    d = Desk(tmp_path)
+    h = health()
+    h["market"]["SOL"]["readiness"] = ["volume baseline 3/5 days", "room check 180/200 1h bars",
+                                       "x" * 40, "liquidations", "fifth item is not shown"]
+    d.store.put("perps_health", h)
+    d.done()
+    r = build(tmp_path, NOW, settings(), movers=MOVERS, vm=VM)
+    (line,) = [x for x in r.plain.splitlines() if x.startswith("Ready · ")]
+    assert line.endswith("SOL waiting: volume baseline 3/5 days, room check 180/200 1h bars, "
+                         + "x" * 32 + ", liquidations")                   # four names, each cut at 32
+
+
 # --- packing ---------------------------------------------------------------------------------------
 
 def test_parts_split_between_blocks_and_never_cut_a_table_open():

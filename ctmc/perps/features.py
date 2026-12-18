@@ -615,7 +615,7 @@ def build_snapshot(symbol: str, now: float, bars: BarStore, pcfg: dict, baseline
         bias=bias, coverage=coverage,
         structure_15m=structure(tails["15m"], *plan.pairs["15m"]),
         events=events_out, news=news_out, polymarket=polymarket_out,
-        stale=_stale_list(names), readiness=_readiness(plan, tails, baseline, now))
+        stale=_stale_list(names), readiness=_readiness(plan, tails, baseline, now))   # readiness(now=now)
 
 
 def htf_bias(trends: dict[str, TrendState], weights: dict[str, float]) -> tuple[float | None, float]:
@@ -642,14 +642,17 @@ def htf_bias(trends: dict[str, TrendState], weights: dict[str, float]) -> tuple[
     return math.fsum(parts) / all_weight, known_weight / all_weight
 
 
-def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None) -> ExitInputs:
+def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None, *,
+                pcfg: dict | None = None) -> ExitInputs:
     """What the exit manager reads, from closed bars only (6.6): ATR(14) of 5m, 15m and 1h, the latest
     confirmed 15m swing (left = right = 2), the 1h trend direction, and the next event only from a real
     calendar. The caller computes it after the 1m bar is in the store, with the event state for
-    bar.t + 60, so live and backtest read the same bars."""
+    bar.t + 60, so live and backtest read the same bars. The 1h trend uses the settings' EMA pair
+    (strategy.ema_fast / ema_slow, or a trend_ema pair for 1h), the same pair as the snapshot's 1h
+    trend, so an exit never reads a different trend than the entry did; without pcfg, the defaults."""
     atrs = {tf: atr(bars.closed(symbol, tf, _ATR_BARS), _ATR_PERIOD) for tf in _EXIT_ATR_TFS}
     highs, lows = swing_points(bars.closed(symbol, "15m", _SWING_BARS), _SWING_SIDE, _SWING_SIDE)
-    fast, slow = _plan(PERPS_DEFAULTS).pairs["1h"]
+    fast, slow = _plan(PERPS_DEFAULTS if pcfg is None else pcfg).pairs["1h"]
     trend = trend_state(bars.closed(symbol, "1h", 5 * slow + 5), "1h", fast, slow)
     minutes, kind = _event_fields(event)
     return ExitInputs(atr=atrs, swing_low_15m=lows[-1][1] if lows else None,
@@ -658,9 +661,12 @@ def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None) -> ExitI
                       minutes_to_event=minutes, event_kind=kind)
 
 
-def readiness(bars: BarStore, symbol: str, pcfg: dict, baseline: VolumeBaseline | None) -> list[str]:
-    """Section 5's unmet history requirements for `symbol` ([] when ready), as of the newest closed bar
-    in the store; build_snapshot gives the same list as of its `now`."""
+def readiness(bars: BarStore, symbol: str, pcfg: dict, baseline: VolumeBaseline | None, *,
+              now: float | None = None) -> list[str]:
+    """Section 5's unmet history requirements for `symbol` ([] when ready). With `now`, only bars closed
+    by `now` count, exactly as in build_snapshot (whose readiness is this list for its own `now`), so a
+    store filled further ahead never changes an earlier answer; without it, as of the newest closed bar
+    in the store."""
     plan = _plan(pcfg)
-    now = _newest_close(bars, symbol)
-    return _readiness(plan, _tails(bars, symbol, now, plan), baseline, now)
+    when = _newest_close(bars, symbol) if now is None else _time(now)
+    return _readiness(plan, _tails(bars, symbol, when, plan), baseline, when)

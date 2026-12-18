@@ -1530,7 +1530,7 @@ def _engine_block(ctx: SimpleNamespace) -> str:
     for sym in _symbols(ctx):
         waiting = _market_row(ctx, sym).get("readiness")
         if isinstance(waiting, list):
-            items = [x for x in (_ascii(w, 8) for w in waiting[:4]) if x]       # a database row: untrusted
+            items = [x for x in (_ascii(w, 32) for w in waiting[:4]) if x]      # a database row: untrusted
             ready.append(f"{_esc(sym, 8)} ✓" if not waiting
                          else f"{_esc(sym, 8)} waiting: {html.escape(', '.join(items), quote=False) or 'n/a'}")
         else:

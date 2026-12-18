@@ -483,6 +483,36 @@ def test_reclaim_of_the_latest_confirmed_15m_swing_low():
     assert s.trigger_id == f"SOL:long:reclaim:{round_tick(99.6875, SYM, SCFG)}"
 
 
+def test_reclaim_of_the_prior_days_low():
+    w = World().put("1d", YESTERDAY, l=99.0)
+    w.p(o=99.5, h=99.5625, l=98.875, c=98.9375)        # 0.2 x ATR(15m) under 99.0 (and under Asia's 99.5)
+    w.b(o=98.9375, h=99.3125, l=98.9375, c=99.25)      # back above 99.0, still under 99.5
+    s = one(run(w, snap(price=99.25, liq=LIQ_LONG)), "long", "reclaim")
+    assert (s.level, s.level_kind) == (99.0, "prior_day_low")
+
+
+def test_donchian_and_pivot_levels_are_never_reclaim_levels():
+    # the spec's three reclaim levels are the 15m swing, the prior day's and today's Asia extreme; a
+    # Donchian low or a 1h pivot low swept and closed back above gives no reclaim
+    w = World().d(20, l=99.375)                        # the lowest low of the 48 bars before b
+    w.b(o=99.5, h=99.5, l=99.25, c=99.4375)            # b sweeps it by 0.2 x ATR(15m), closes back above
+    setups = run(w, snap(price=99.4375, liq=LIQ_LONG))
+    assert one(setups, "long", "reclaim") is None
+    w = World()                                        # the unmitigated 1h pivot low at 97.5
+    w.b(o=97.75, h=97.875, l=97.375, c=97.625)
+    assert one(run(w, snap(price=97.625, liq=LIQ_LONG)), "long", "reclaim") is None
+
+
+def test_reclaim_reads_the_asia_low_as_it_stood_when_b_opened():
+    # b = [07:55, 08:00): the Asia session was not over when b opened, so its low is no level yet
+    early = WED + 8 * 3600
+    s = snap(ts=float(early), price=99.625, liq=LIQ_LONG)
+    assert one(run(reclaim_long(World(ts=early)), s), "long", "reclaim") is None
+    late = early + 300                                 # b = [08:00, 08:05)
+    s = one(run(reclaim_long(World(ts=late)), snap(ts=float(late), price=99.625, liq=LIQ_LONG)), "long", "reclaim")
+    assert (s.level, s.level_kind) == (99.5, "asia_low")
+
+
 def test_reclaim_short_fires_at_the_sweep_and_spike_boundaries():
     setups = run(reclaim_short(), snap_short(price=100.125, liq=LIQ_SHORT))
     s = one(setups, "short", "reclaim")
@@ -490,6 +520,26 @@ def test_reclaim_short_fires_at_the_sweep_and_spike_boundaries():
     assert (s.level, s.level_kind) == (100.25, "asia_high")
     assert s.trigger_id == "SOL:short:reclaim:100.25"
     assert [(x.side, x.kind) for x in setups] == [("short", "reclaim")]
+
+
+def test_reclaim_short_of_the_prior_days_high():
+    # the mirror of the prior day's low: the day's high swept and closed back under, the Asia high not
+    w = World().put("1d", YESTERDAY, h=101.0)
+    w.p(o=100.5, h=101.125, l=100.4375, c=101.0625)      # 0.2 x ATR(15m) over 101.0 (and over Asia's 100.25)
+    w.b(o=101.0625, h=101.0625, l=100.6875, c=100.75)    # back under 101.0, still over 100.25
+    s = one(run(w, snap_short(price=100.75, liq=LIQ_SHORT)), "short", "reclaim")
+    assert (s.level, s.level_kind) == (101.0, "prior_day_high")
+
+
+def test_reclaim_short_of_the_latest_confirmed_15m_swing_high():
+    w = World()
+    for t, high in zip((TS - 5400, TS - 4500, TS - 3600, TS - 2700, TS - 1800),
+                       (100.125, 100.1875, 100.3125, 100.1875, 100.125)):
+        w.put("15m", t, o=100.0625, h=high)               # a swing high at 11:00, confirmed by 11:30's close
+    reclaim_short(w, sweep=100.4375, close=100.25)        # closes on the Asia high: that one is not reclaimed
+    s = one(run(w, snap_short(price=100.25, liq=LIQ_SHORT)), "short", "reclaim")
+    assert (s.level, s.level_kind) == (100.3125, "swing_15m_high")
+    assert s.trigger_id == f"SOL:short:reclaim:{round_tick(100.3125, SYM, SCFG)}"
 
 
 def test_reclaim_short_needs_its_own_side_of_the_liquidations():
@@ -589,6 +639,40 @@ def test_decision_timeframe_15m_reads_15m_bars():
     s = one(run(w, decision_tf="15m"), "long", "breakout")
     assert s is not None and s.ts == TS and s.level == 100.5
     assert s.stops["5m"] == 99.5 - 0.2 * 0.625         # the decision timeframe's ATR is ATR(15m)
+
+
+def store_with_later_bars(w: World, k: int = 10) -> BarStore:
+    """w's store plus k wild bars after the last one of every timeframe: bars that closed after the
+    decision, as a replayed store, or one read by a decision computed late, holds them."""
+    st = BarStore([w.symbol])
+    m = w.scale
+    for tf in ("1d", "4h", "1h", "15m", "5m"):
+        rows = [Bar(t, r["o"] * m, r["h"] * m, r["l"] * m, r["c"] * m, r["v"], r["buy_v"])
+                for t, r in sorted(w.rows[tf].items())]
+        last = rows[-1].t
+        rows += [Bar(last + (i + 1) * STEPS[tf], 300.0, 500.0, 1.0, 2.0, 1000.0, 999.0) for i in range(k)]
+        assert st.seed(w.symbol, tf, rows, until=w.ts + 40 * DAY) == len(rows)
+    return st
+
+
+@pytest.mark.parametrize("make, s, tf", [
+    pytest.param(breakout_long, snap(), "5m", id="breakout-long"),
+    pytest.param(breakout_short, snap_short(), "5m", id="breakout-short"),
+    pytest.param(based, snap(price=100.625), "5m", id="donchian-base"),
+    pytest.param(pullback_long, snap(price=100.125, vwap_24h=99.0), "5m", id="pullback"),
+    pytest.param(reclaim_long, snap(price=99.625, liq=LIQ_LONG), "5m", id="reclaim"),
+    pytest.param(donchian_long, snap(price=100.3125), "5m", id="donchian"),
+    pytest.param(lambda: World().put("1d", YESTERDAY, h=100.5)
+                 .put("15m", TS - 1800, o=100.0, h=100.5, l=99.875, c=100.5)
+                 .put("15m", TS - 900, o=100.5, h=101.0, l=100.4375, c=100.875), snap(), "15m", id="15m"),
+])
+def test_bars_stored_after_the_decision_never_shorten_a_window(make, s, tf):
+    # every read filters by close time first and takes its tail after, so ten bars that closed after
+    # snap.ts in every timeframe change nothing (a fixed extra read would have lost the oldest bars)
+    w = make()
+    expected = run(w, s, decision_tf=tf)
+    assert expected                                    # something fired: every window was read
+    assert Strategy(SCFG, RCFG, COSTS, tf).evaluate(s, store_with_later_bars(w)) == expected
 
 
 # --- stops --------------------------------------------------------------------------------------------
@@ -1143,6 +1227,51 @@ def test_reasons_are_one_plain_line_per_component():
     assert s.reasons[5] == "Funding +0.004%/8h: not crowded"
     assert re.fullmatch(r"Trending \(ADX \d+\)", s.reasons[6])
     assert s.reasons[7] == "2.3R of room to 102.50"
+
+
+def breakout_at(ts: int) -> World:
+    """breakout_long at another decision time: b breaks the prior UTC day's high 100.5 (price 100.875)."""
+    w = World(ts=ts)
+    w.put("1d", align(ts, "1d") - DAY, h=100.5)
+    w.p(o=100.0, h=100.5, l=99.875, c=100.5)
+    w.b(o=100.5, h=101.0, l=100.4375, c=100.875, v=17.0, buy=10.0)
+    return w
+
+
+def volume_reason(tz, ts: int = TS, volume_z: float | None = 1.5) -> str:
+    setups = Strategy(SCFG, RCFG, COSTS, tz=tz).evaluate(snap(ts=float(ts), volume_z=volume_z),
+                                                         breakout_at(ts).store())
+    return one(setups, "long", "breakout").reasons[3]
+
+
+def test_volume_reason_names_the_day_and_local_time_of_the_baseline_slot():
+    # given the zone of the volume baseline's slots, the reason names the slot the volume was compared
+    # in, as the spec's "Volume +1.8σ for a Tuesday 09:00 PT". TS is Wednesday 12:00 UTC.
+    tail = "; 5m bar 1.7x the 20-bar average"
+    assert volume_reason(TZ) == "Volume +1.5σ for a Wednesday 04:00 PT" + tail
+    assert volume_reason(None) == "Volume +1.5σ vs the same 15 minutes on earlier days" + tail
+    assert volume_reason("America/New_York") == "Volume +1.5σ for a Wednesday 07:00 EST" + tail
+    assert volume_reason("Europe/Berlin") == "Volume +1.5σ for a Wednesday 13:00 CET" + tail
+    assert volume_reason("UTC") == "Volume +1.5σ for a Wednesday 12:00 UTC" + tail
+    # Los Angeles reads PT in summer too; a Saturday is named as the weekend day it is
+    assert volume_reason(TZ, utc(2025, 7, 16, 16)) == "Volume +1.5σ for a Wednesday 09:00 PT" + tail
+    assert volume_reason("America/New_York", utc(2025, 7, 16, 16)) == "Volume +1.5σ for a Wednesday 12:00 EDT" + tail
+    assert volume_reason(TZ, utc(2025, 1, 18, 17)) == "Volume +1.5σ for a Saturday 09:00 PT" + tail
+    # the 15 minutes that end at local midnight belong to the day they close (the baseline sorts a
+    # sample by its last second): Friday's last slot, compared with weekdays, is "Friday 24:00"
+    assert volume_reason(TZ, utc(2025, 1, 18, 8)) == "Volume +1.5σ for a Friday 24:00 PT" + tail
+    assert volume_reason(TZ, utc(2025, 1, 18, 8, 5)) == "Volume +1.5σ for a Saturday 00:05 PT" + tail
+    # with no z there is no slot to name
+    assert volume_reason(TZ, volume_z=None) == "Volume vs earlier days unknown" + tail
+
+
+def test_strategy_refuses_a_zone_it_cannot_read():
+    for tz in ("Not/AZone", "", 5, True):
+        with pytest.raises(ValueError):
+            Strategy(SCFG, RCFG, COSTS, tz=tz)
+    with pytest.raises(TypeError):
+        Strategy(SCFG, RCFG, COSTS, "5m", TZ)                # tz is keyword-only
+    assert Strategy(SCFG, RCFG, COSTS, tz=TZ).tz == TZ and Strategy(SCFG, RCFG, COSTS).tz is None
 
 
 def test_reasons_for_a_short_and_unknown_timeframes():

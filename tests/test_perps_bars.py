@@ -299,6 +299,34 @@ def test_closed_returns_the_last_n_oldest_first():
     assert len(store.closed("BTC", "1m")) == 5 and store.closed("BTC", "1m", 0) == []
 
 
+def test_closed_until_takes_the_tail_of_the_bars_closed_by_then():
+    # the close-time filter comes first and the tail after it, so bars stored after `until` (a replay,
+    # or a decision computed late) never shorten the window
+    store = BarStore(["BTC"], venue=V)
+    feed(store, [bar(T0 + i * MIN) for i in range(30)])
+    cut = T0 + 20 * MIN                                       # minutes 0-19 had closed by then
+    assert [b.t for b in store.closed("BTC", "1m", 5, until=cut)] == [T0 + k * MIN for k in range(15, 20)]
+    assert store.closed("BTC", "1m", 5, until=cut + 59.5) == store.closed("BTC", "1m", 5, until=cut)
+    assert [b.t for b in store.closed("BTC", "1m", until=cut)] == [T0 + k * MIN for k in range(20)]
+    assert store.closed("BTC", "1m", 50, until=cut) == store.closed("BTC", "1m", until=cut)
+    assert store.closed("BTC", "1m", 0, until=cut) == [] and store.closed("BTC", "1m", 3, until=T0) == []
+    assert store.closed("BTC", "1m", 3, until=T0 + 10 * DAY) == store.closed("BTC", "1m", 3)
+    # a derived bar counts from its end: [00:15, 00:20) had closed at 00:24, [00:20, 00:25) had not
+    assert [b.t for b in store.closed("BTC", "5m", 2, until=cut + 4 * MIN)] == [T0 + 10 * MIN, T0 + 15 * MIN]
+    # a month ends on the 1st of the next month by the calendar
+    months = BarStore(["BTC"], venue=V)
+    jan1, mar1, apr1 = utc("2025-01-01"), utc("2025-03-01"), utc("2025-04-01")
+    months.seed("BTC", "1d", [bar(jan1 + k * DAY) for k in range(90)], until=apr1)
+    assert [b.t for b in months.closed("BTC", "1M")] == [jan1, utc("2025-02-01"), mar1]
+    assert [b.t for b in months.closed("BTC", "1M", until=mar1)] == [jan1, utc("2025-02-01")]
+    assert [b.t for b in months.closed("BTC", "1M", 5, until=mar1 - 1)] == [jan1]
+    for bad in (math.nan, math.inf, "soon", True):
+        with pytest.raises(ValueError):
+            store.closed("BTC", "1m", 5, until=bad)
+    with pytest.raises(TypeError):
+        store.closed("BTC", "1m", 5, cut)                     # until is keyword-only
+
+
 # --- BarStore: trades and the forming bar -------------------------------------------------------
 
 def test_trades_build_the_forming_1m_bar():
@@ -623,7 +651,8 @@ def test_clear_gap_removes_minutes_without_inventing_bars():
     store.clear_gap("BTC", T0, T0 + 10 * MIN)
     assert store.gaps("BTC", 0) == []
     assert [b.t for b in store.closed("BTC", "1m")] == [T0, T0 + 6 * MIN]
-    assert store.clear_gap("BTC", T0 + 100, T0 + 50) is None  # an empty range changes nothing
+    assert store.clear_gap("BTC", T0 + 100, T0 + 50) == {}    # an empty range changes and closes nothing
+    assert store.clear_gap("BTC", math.nan, T0 + 50) == {}
 
 
 def test_minutes_cleared_before_the_next_trade_never_become_a_gap():
@@ -635,6 +664,82 @@ def test_minutes_cleared_before_the_next_trade_never_become_a_gap():
     assert store.gaps("BTC", 0) == []
     store.on_bar_1m("BTC", bar(T0 + 5 * MIN))                 # 00:04 was not cleared: a real gap
     assert store.gaps("BTC", 0) == [(T0 + 4 * MIN, T0 + 5 * MIN)]
+
+
+def test_clear_gap_closes_the_period_whose_last_minute_it_confirms_empty():
+    # the period's missing minutes are known to be empty, so it is complete now, not when a later
+    # minute begins: a decision bar whose last minute had no trades closes at its boundary
+    store = BarStore(["BTC"], venue=V)
+    kids = [bar(T0 + i * MIN, o=100.0 + i, c=100.5 + i, v=1.0 + i) for i in range(4)]   # 00:00 .. 00:03
+    feed(store, kids)
+    out = store.clear_gap("BTC", T0 + 4 * MIN, T0 + 5 * MIN)                          # 00:04 had no trades
+    assert list(out) == ["5m"]
+    assert rows(out["5m"]) == rows(resample(kids, "5m", until=T0 + 5 * MIN))
+    assert (out["5m"][0].t, out["5m"][0].v, out["5m"][0].c) == (T0, 10.0, 103.5)
+    assert rows(store.closed("BTC", "5m")) == rows(out["5m"]) and store.series("BTC", "5m").current is None
+    later = store.on_bar_1m("BTC", bar(T0 + 5 * MIN))
+    assert list(later) == ["1m"] and store.gaps("BTC", 0) == []                         # nothing closes twice
+    assert [b.t for b in store.closed("BTC", "1m")] == [k.t for k in kids] + [T0 + 5 * MIN]   # no bar invented
+
+
+def test_clear_gap_closes_every_timeframe_that_ends_with_the_cleared_range():
+    store = BarStore(["BTC"], venue=V, maxlen=BIG)
+    hour = walk(T0, range(55))                                                        # 00:00 .. 00:54
+    feed(store, hour)
+    out = store.clear_gap("BTC", T0 + 55 * MIN, T0 + HOUR)                            # 00:55 .. 00:59 empty
+    assert list(out) == ["10m", "15m", "30m", "1h"]           # 5m closed with 00:54; 4h and 1d run on
+    for tf, closed in out.items():
+        assert rows(closed) == rows(resample(hour, tf, until=T0 + HOUR)[-1:]), tf
+        assert store.series("BTC", tf).current is None
+    assert store.series("BTC", "4h").current is not None and store.series("BTC", "1d").current is not None
+    assert store.on_bar_1m("BTC", bar(T0 + HOUR)).keys() == {"1m"}
+
+
+def test_clear_gap_keeps_a_period_open_while_one_of_its_minutes_is_unaccounted_for():
+    # a period whose last minute is missing and not cleared still closes when a later minute begins
+    store = BarStore(["BTC"], venue=V)
+    feed(store, [bar(T0 + i * MIN) for i in range(3)])                               # 00:00 .. 00:02
+    assert store.clear_gap("BTC", T0 + 3 * MIN, T0 + 4 * MIN) == {}                  # 00:04 still unknown
+    assert store.series("BTC", "5m").current is not None
+    out = store.clear_gap("BTC", T0 + 4 * MIN, T0 + 5 * MIN)                          # now every minute is known
+    assert [(b.t, b.v) for b in out["5m"]] == [(T0, 3.0)]
+    # 00:03 is neither a bar nor confirmed empty: closing at 00:04's confirmation would hide that minute,
+    # whose gap is only recorded when a later minute begins, so the period waits for that minute
+    held = BarStore(["BTC"], venue=V)
+    feed(held, [bar(T0 + i * MIN) for i in range(3)])
+    assert held.clear_gap("BTC", T0 + 4 * MIN, T0 + 5 * MIN) == {}
+    out = held.on_bar_1m("BTC", bar(T0 + 5 * MIN))
+    assert [(b.t, b.v) for b in out["5m"]] == [(T0, 3.0)]
+    assert held.gaps("BTC", 0) == [(T0 + 3 * MIN, T0 + 4 * MIN)]
+
+
+def test_clear_gap_never_closes_the_period_of_the_minute_still_forming():
+    store = BarStore(["BTC"], venue=V)
+    feed(store, [bar(T0 + i * MIN) for i in range(4)])
+    store.on_trade("BTC", trade(T0 + 4 * MIN + 5))                                   # 00:04 is forming
+    assert store.clear_gap("BTC", T0 + 4 * MIN, T0 + 5 * MIN) == {}                  # the trade wins
+    assert store.series("BTC", "5m").current is not None
+    out = store.flush("BTC", T0 + 5 * MIN + 2.0)
+    assert [(b.t, b.v) for b in out["5m"]] == [(T0, 5.0)]
+
+
+def test_clear_gap_that_ends_a_day_closes_the_day_and_the_week_it_completes():
+    U = utc("2025-03-26T00:00")                               # a Wednesday; March 2025 ends on a Monday
+    first = utc("2025-03-01T00:00")
+    store = BarStore(["BTC"], venue=V)
+    store.seed("BTC", "1d", [bar(first + i * DAY) for i in range((U - first) // DAY)], U)
+    for day in range(4):                                      # Wednesday .. Saturday, two minutes a day
+        store.on_bar_1m("BTC", bar(U + day * DAY))
+        store.on_bar_1m("BTC", bar(U + (day + 1) * DAY - MIN))
+    sunday = U + 4 * DAY
+    store.on_bar_1m("BTC", bar(sunday, v=3.0))                # Sunday traded once, at 00:00
+    out = store.clear_gap("BTC", sunday + MIN, sunday + DAY)  # and never again
+    assert list(out) == ["5m", "10m", "15m", "30m", "1h", "4h", "1d", "1w"]
+    for tf in ("5m", "10m", "15m", "30m", "1h", "4h", "1d"):   # each built from that one minute
+        assert rows(out[tf]) == rows([bar(sunday, v=3.0)]), tf
+    assert (out["1d"][0].t, out["1d"][0].v) == (sunday, 3.0)
+    assert (out["1w"][0].t, out["1w"][0].v) == (utc("2025-03-24T00:00"), 2.0 + 4 * 2.0 + 3.0)
+    assert store.series("BTC", "1M").current.t == first      # March ends on Monday the 31st
 
 
 def test_gaps_older_than_two_days_are_forgotten():

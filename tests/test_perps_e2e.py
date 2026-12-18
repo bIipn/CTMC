@@ -2,19 +2,22 @@
 
 One deterministic replay of BTC, ETH and SOL drives the real pipeline the way the backtest does (6.18):
 InputState and snapshot_inputs -> build_snapshot -> Strategy.evaluate -> decide_all over every book in the
-default config (base and its 14 variants) plus a ShadowBook -> fill_pending at the next 1m open ->
-on_bar_1m exits -> closes -> stats.summarize. Two copies of the 15 books see exactly the same inputs: a
-"main" desk on a SQLite store that is restarted half way (new Books on the same file) and a store-less
-"reference" desk that never stops, so any state a restart loses shows up as a difference.
+default config (base and its 14 variants) plus a ShadowBook -> cancel_entries in every blackout minute ->
+fill_pending at the next 1m open -> on_bar_1m exits -> closes -> stats.summarize. Two copies of the 15
+books see exactly the same inputs: a "main" desk on a SQLite store that is restarted half way (new Books
+on the same file) and a store-less "reference" desk that never stops, so any state a restart loses shows
+up as a difference.
 
 The market is a seeded random walk per coin (the seeds were picked once so that the setups below
 happen; nothing is fitted to the code under test), and the event calendar is scripted around it:
 
   12:30 UTC  decisions start (Wednesday 10 December 2025, so New York is on standard time)
   13:15      SOL breakout passes most books: positions open into the fixed window; the retest book's
-             limit at the broken level is never traded back through and lapses at 13:45
+             limit at the broken level is never traded back through and is cancelled at 13:25, when the
+             fixed window opens (it would have lapsed at 13:45)
   13:20-13:50 the calendar is unknown, so the fixed window 08:25-08:50 New York (13:25-13:50) applies:
-             ETH and BTC setups that the loose book would take are blocked, open positions are left alone
+             ETH and BTC setups that the loose book would take are blocked, open positions are left alone;
+             the BTC reclaim first seen at 13:50 keeps its level free and the loose book takes it at 13:55
   13:51      the live calendar is back with CPI at 14:30 (window 14:00-15:00): flat_events flattens
   14:00-15:00 the real CPI window: entries blocked
   15:15-15:20 no event state at all: entries fail closed
@@ -33,6 +36,8 @@ import math
 import random
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -42,7 +47,7 @@ from ctmc.perps.config import perps_section_config, variant_config
 from ctmc.perps.events import REAL_SOURCES, EventCalendar
 from ctmc.perps.features import InputState, build_snapshot, exit_inputs, snapshot_inputs
 from ctmc.perps.indicators import VolumeBaseline, atr, rolling_volume
-from ctmc.perps.models import STOP_REASONS, TF_SECONDS, Bar, MarketCtx, Plan, Reject, sign
+from ctmc.perps.models import SAFETY_BLOCKERS, STOP_REASONS, TF_SECONDS, Bar, MarketCtx, Plan, Reject, sign
 from ctmc.perps.risk import plan_trade, stop_floor, widen_stop
 from ctmc.perps.signals import Strategy, passes_variant
 from ctmc.perps.stats import summarize
@@ -98,6 +103,7 @@ OPEN_INTEREST = {"BTC": 80000.0, "ETH": 900000.0, "SOL": 4000000.0}
 GATE_CODES = frozenset({"symbol_open", "max_open", "same_direction", "cluster", "daily_loss", "cooldown",
                         "streak", "margin"})
 RETEST_ATR = 0.25          # 6.11: a retest stop sits 0.25 x ATR(15m) beyond the retest low (high: short)
+CANCELLED = "event window opened: entry cancelled"      # Book.cancel_entries' default sentence
 EXT_PENALTY_ATR = 1.5      # 6.7: the setup score's extension penalty starts above 1.5 hourly ATRs
 
 
@@ -200,6 +206,7 @@ def _desk(store: PerpsStore | None, clock) -> list[Book]:
 @dataclasses.dataclass
 class _Run:
     path: str
+    shadow_path: str               # the ShadowBook's own store: every outcome it recorded
     tapes: dict
     log: list                      # ("rearm", sym, close, atr, now) | ("decide", now) in time order
     boundaries: dict               # now -> (setups, snaps, events)
@@ -217,6 +224,8 @@ class _Run:
     seen_ids: set
     volume: dict                   # (now, symbol) -> (snapshot volume_z, z of the 15 tape minutes ending at
                                    # now, z of the 15 minutes ending one 5m bar earlier)
+    blackout: dict                 # t -> the event state's blackout at the start of each trading minute
+    marks: dict                    # (desk, now) -> {book: journal length before decide_all's Decisions}
 
 
 def _replay(path: str) -> _Run:
@@ -240,13 +249,15 @@ def _replay(path: str) -> _Run:
 
     store = PerpsStore(path)
     desks = {"main": _desk(store, clock), "ref": _desk(None, clock)}
-    shadow = ShadowBook(PCFG, desks["ref"])
-    run = _Run(path=path, tapes=tapes, log=[], boundaries={}, immediate={}, queued={},
+    shadow_path = str(Path(path).with_name("shadow.db"))
+    shadow_store = PerpsStore(shadow_path)
+    shadow = ShadowBook(PCFG, desks["ref"], store=shadow_store)
+    run = _Run(path=path, shadow_path=shadow_path, tapes=tapes, log=[], boundaries={}, immediate={}, queued={},
                journal={"main": defaultdict(list), "ref": defaultdict(list), "twins": defaultdict(list)},
                closes={"main": defaultdict(list), "ref": defaultdict(list), "twins": defaultdict(list)},
                outcomes=[], books={},
                restart={}, replays={"bars": 0, "with_positions": 0, "failures": []}, funding={}, gap={},
-               twins={}, seen_ids=set(), volume={})
+               twins={}, seen_ids=set(), volume={}, blackout={}, marks={})
 
     def record(desk: str, decisions=(), closed=()) -> None:
         for d in decisions:
@@ -270,9 +281,13 @@ def _replay(path: str) -> _Run:
             for sym in SYMBOLS:
                 state.settled[sym] = (float(t), FUNDING_RATE, 8.0)
         if trading:
+            ev_t = _events_at(cal, t)
+            run.blackout[t] = ev_t is None or ev_t.get("blackout") is True     # no state at all fails closed
             for desk, books in desks.items():
                 for b in books:
                     record(desk, b.expire_pending(t))
+                    if run.blackout[t]:                # an event window opened since the decision
+                        record(desk, b.cancel_entries(t))
         for sym in SYMBOLS:
             bar = tapes[sym][t]
             if trading:
@@ -280,10 +295,11 @@ def _replay(path: str) -> _Run:
                     run.gap["before"] = {desk: {b.name: copy.deepcopy(b.broker.positions.get(sym))
                                                 for b in books} for desk, books in desks.items()}
                 for desk, books in desks.items():
+                    real = desk != "twins" and _in_event(ev_t)    # a queued close pays the event slippage
                     for b in books:
-                        r = b.fill_pending(sym, bar.o, t, bar=bar)
+                        r = b.fill_pending(sym, bar.o, t, bar=bar, in_event=real)
                         record(desk, r.decisions, r.closed)
-                shadow.fill_pending(sym, bar.o, t, bar=bar)
+                run.outcomes.extend(shadow.fill_pending(sym, bar.o, t, bar=bar))
                 if sym == GAP_SYMBOL and t == GAP_T:
                     run.gap["after_fills"] = {desk: {b.name: copy.deepcopy(b.broker.positions.get(sym))
                                                      for b in books} for desk, books in desks.items()}
@@ -339,6 +355,7 @@ def _replay(path: str) -> _Run:
             run.seen_ids.update(st.trigger_id for st in setups)
             for desk, books in desks.items():
                 made = decide_all(books, setups, snaps, now, SYMBOLS)
+                run.marks[(desk, now)] = {b.name: len(run.journal[desk][b.name]) for b in books}
                 record(desk, made)
                 by_book = defaultdict(list)
                 for d in made:
@@ -363,6 +380,7 @@ def _replay(path: str) -> _Run:
         for b in books:
             record(desk, b.expire_pending(E + 24 * H))
     store.close()
+    shadow_store.close()
     run.books = desks
     return run
 
@@ -420,7 +438,7 @@ def _settle(run: _Run, desks: dict, shadow: ShadowBook, bars: BarStore, t: int) 
                 run.funding["held"] += desk == "main"
                 run.funding["closed"].extend(b.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t)))
     for sym in SYMBOLS:
-        shadow.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t))
+        run.outcomes.extend(shadow.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t)))
     paid = {desk: {b.name: _positions(b) for b in books} for desk, books in desks.items()}
     realized = {desk: {b.name: b.broker.realized for b in books} for desk, books in desks.items()}
     for desk, books in desks.items():
@@ -463,7 +481,8 @@ def _setup(run: _Run, now: float, trigger_id: str):
 
 def _verdict(name: str, st, snap) -> tuple[str, Plan | None]:
     """A book's verdict rebuilt from the public pieces (6.11): passes_variant, the stop widened from the
-    decision price (unknown: "stop"), the signed room from a widened stop, then plan_trade."""
+    decision price (unknown: "stop"), the signed room from a widened stop, then plan_trade sized from that
+    same decision price."""
     v = VCFG[name]
     basis = v["strategy"].get("stop_basis", "15m")
     refused = passes_variant(st, snap, v["strategy"], PCFG["timezone"])
@@ -478,7 +497,8 @@ def _verdict(name: str, st, snap) -> tuple[str, Plan | None]:
         if not room >= v["strategy"]["min_rr"]:
             refused = Reject("room", "")
     plan = plan_trade(st, v["risk"], PCFG["costs"], PCFG["maintenance_margin"][st.symbol],
-                      PCFG["max_leverage"][st.symbol], basis=basis, spread_frac=snap.spread_frac, stop=stop)
+                      PCFG["max_leverage"][st.symbol], basis=basis, spread_frac=snap.spread_frac, price=snap.price,
+                      stop=stop)
     if refused is None and isinstance(plan, Reject):
         refused = plan
     return (refused.code if refused else ""), (plan if isinstance(plan, Plan) else None)
@@ -593,10 +613,17 @@ def test_no_entry_is_planned_inside_an_event_window_and_a_missing_state_fails_cl
 
 
 def test_one_decision_per_trigger_id_until_its_ttl_or_the_rearm_rule_frees_it(run):
+    """Every outcome uses the id up except a safety skip, which leaves the level free; a used id is skipped
+    as `used` with what happened at the level: traded, or the skip that ended it with its local time and
+    code (a queued entry that never filled names the code that ended it)."""
     ttl = float(PCFG["strategy"]["trigger_ttl_h"]) * 3600.0
+    zone = ZoneInfo(PCFG["timezone"])
+    left_free = Counter()
     for desk in ("main", "ref"):
         for name in BOOKS:
-            used_at: dict[str, float] = {}
+            journal = run.journal[desk][name]
+            at = {id(d): i for i, d in enumerate(journal)}
+            used_at: dict[str, tuple[float, object]] = {}    # id -> (time used, skip code or the queue's index)
             fresh = Counter()
             for entry in run.log:
                 if entry[0] == "rearm":
@@ -614,18 +641,57 @@ def test_one_decision_per_trigger_id_until_its_ttl_or_the_rearm_rule_frees_it(ru
                 queued = set(run.queued[(desk, now)][name].values())
                 for st in run.boundaries[now][0]:
                     tid = st.trigger_id
-                    t0 = used_at.get(tid)
                     d = decided.get(tid)
-                    if t0 is not None and now - t0 < ttl:
-                        assert d is not None and d.code == "used" and d.reason == "already traded this level"
+                    row = used_at.get(tid)
+                    if row is not None and now - row[0] < ttl:
+                        t0, outcome = row
+                        if isinstance(outcome, int):         # a queued entry: what has ended it so far
+                            ended = next((x for x in journal[outcome:at[id(d)]]
+                                          if x.trigger_id == tid and x.code != "used"), None)
+                            outcome = ended.code if ended is not None and ended.action == "skip" else "enter"
+                        local = datetime.fromtimestamp(t0, zone).strftime("%H:%M")
+                        want = ("already traded this level" if outcome == "enter"
+                                else f"already skipped this level at {local} ({outcome})")
+                        assert d is not None and (d.code, d.reason) == ("used", want), (desk, name, now, tid)
+                        continue
+                    assert (d is not None and d.code != "used") or (d is None and tid in queued), \
+                        (desk, name, now, tid)
+                    fresh[tid] += 1
+                    if d is None:
+                        used_at[tid] = (now, run.marks[(desk, now)][name])
+                    elif d.code in SAFETY_BLOCKERS:
+                        left_free[d.code] += 1               # nothing decided on the merits: still free
                     else:
-                        assert (d is not None and d.code != "used") or (d is None and tid in queued), \
-                            (desk, name, now, tid)
-                        used_at[tid] = now
-                        fresh[tid] += 1
-            enters = Counter(d.trigger_id for d in run.journal[desk][name] if d.action == "enter")
+                        used_at[tid] = (now, d.code)
+            enters = Counter(d.trigger_id for d in journal if d.action == "enter")
             assert all(n <= fresh[tid] for tid, n in enters.items()), (desk, name)
             assert all(n == 1 for n in enters.values())
+    assert left_free["event"] >= 100 and len(left_free) >= 2, left_free
+    # a level first seen inside an event window gets a real decision once the window is over (the BTC
+    # reclaims first seen at 13:50 in the fixed window and at 15:20 with no event state): never "used"
+    windows = (WINDOW, CPI_WINDOW, BLIND)
+
+    def inside(t: float) -> bool:
+        return any(lo <= t <= hi for lo, hi in windows)
+
+    seen: dict[str, list] = defaultdict(list)
+    for now in sorted(run.boundaries):
+        for st in run.boundaries[now][0]:
+            seen[st.trigger_id].append(now)
+    freed = {tid: next(t for t in times if not inside(t)) for tid, times in seen.items()
+             if inside(times[0]) and not all(inside(t) for t in times)}
+    assert len(freed) >= 2, freed
+    for tid, later in freed.items():
+        for desk in ("main", "ref"):
+            for name in BOOKS:
+                for now in seen[tid]:
+                    if now > later:
+                        break
+                    d = {x.trigger_id: x for x in run.immediate[(desk, now)].get(name, [])}.get(tid)
+                    if now < later:
+                        assert d is not None and d.code in SAFETY_BLOCKERS, (desk, name, tid, now)
+                    else:
+                        assert d is None or d.code != "used", (desk, name, tid, now)
     # the TTL and the rearm rule on the ids base traded (the reference books, after the replay)
     base = {b.name: b for b in run.books["ref"]}["base"]
     entered = {d.symbol: d for d in run.journal["ref"]["base"] if d.action == "enter"}
@@ -658,6 +724,12 @@ def test_one_decision_per_trigger_id_until_its_ttl_or_the_rearm_rule_frees_it(ru
 
 def test_shadow_verdicts_agree_with_passes_variant_and_plan_trade(run):
     assert len(run.outcomes) >= 10
+    store = PerpsStore(run.shadow_path)          # every outcome recorded came back from the call that ended it
+    try:
+        recorded = Counter((o.trigger_id, o.opened_at, o.closed_at, o.reason, o.net_r) for o in store.shadow())
+    finally:
+        store.close()
+    assert recorded == Counter((o.trigger_id, o.opened_at, o.closed_at, o.reason, o.net_r) for o in run.outcomes)
     checked = Counter()
     for o in run.outcomes:
         st, snap = _setup(run, o.ts, o.trigger_id)
@@ -771,23 +843,35 @@ def test_fixed_windows_block_entries_but_never_move_or_close_a_position(run):
 
 
 def test_a_retest_limit_fills_before_its_expiry_or_lapses_exactly_at_it(run):
+    """In the run the retest book's limits either fill before their expiry or, the SOL one queued at 13:15,
+    are cancelled in the first minute of the fixed window (13:25), well before the 13:45 expiry. The same
+    order on fresh books outside any window fills on a bar one minute before the expiry, never on the
+    expiry minute itself, and expire_pending then ends it."""
     retest_min = int(VCFG["retest"]["strategy"].get("retest_minutes", 30))
     queues = _new_queues(run, "ref")
     outcomes = Counter()
     for d in run.journal["ref"]["retest"]:
-        if d.code != "expired" and d.action != "enter":
+        cancelled = d.code == "event" and d.reason == CANCELLED
+        if d.code != "expired" and d.action != "enter" and not cancelled:
             continue
-        expires = _queued_at(queues, "retest", d) + retest_min * 60
+        q = _queued_at(queues, "retest", d)
+        expires = q + retest_min * 60
         if d.code == "expired":
             assert d.ts == expires and d.reason == f"no retest within {retest_min} min"
             outcomes["expired"] += 1
-        elif d.action == "enter":
+        elif cancelled:                          # the first blackout minute after the decision
+            assert q < d.ts < expires and run.blackout[d.ts], d
+            assert not any(run.blackout[t] for t in range(q, int(d.ts), 60)), d
+            outcomes["cancelled"] += 1
+        else:
             assert d.ts < expires and d.plan.maker is True
             outcomes["filled"] += 1
-    assert outcomes["expired"] >= 1 and outcomes["filled"] >= 1, outcomes
-    # the lapsed order again on fresh books: a bar through the limit one minute before the expiry fills it,
-    # the same bar at the expiry minute itself never does (expires_at <= T), and expire_pending ends it
-    lapsed = next(d for d in run.journal["ref"]["retest"] if d.code == "expired")
+    assert outcomes["cancelled"] >= 1 and outcomes["filled"] >= 1, outcomes
+    # the order that never filled again on fresh books: a bar through the limit one minute before the
+    # expiry fills it, the same bar at the expiry minute itself never does (expires_at <= T), and
+    # expire_pending ends it
+    lapsed = next(d for d in run.journal["ref"]["retest"]
+                  if d.code == "expired" or (d.code == "event" and d.reason == CANCELLED))
     q = _queued_at(queues, "retest", lapsed)
     st, snap = _setup(run, q, lapsed.trigger_id)
     s, tick, expiry = sign(st.side), TICK[st.symbol], q + retest_min * 60
@@ -805,6 +889,37 @@ def test_a_retest_limit_fills_before_its_expiry_or_lapses_exactly_at_it(run):
             assert (r.decisions, r.opened, r.closed) == ([], [], []) and st.symbol in twin.pending
             (d,) = twin.expire_pending(at)
             assert (d.code, d.reason) == ("expired", f"no retest within {retest_min} min")
+
+
+def test_an_event_window_that_opens_after_the_decision_cancels_the_waiting_entries(run):
+    """Each minute the event state is in blackout (any source, and no state at all) every waiting entry
+    is journaled as a final `event` skip before the fills, so no entry ever opens in a blackout minute;
+    open positions are left alone, and the cancelled order's id stays used."""
+    cancels = Counter()
+    for desk in ("main", "ref"):
+        for name in BOOKS:
+            for d in run.journal[desk][name]:
+                if d.code == "event" and d.reason == CANCELLED:
+                    assert d.action == "skip" and run.blackout[d.ts] is True, (desk, name, d)
+                    made = run.immediate.get((desk, d.ts), {}).get(name, [])
+                    assert all(x is not d for x in made), (desk, name, d)      # not a decision on a setup
+                    cancels[(desk, name)] += 1
+                elif d.action == "enter":
+                    assert run.blackout[d.ts] is False, (desk, name, d)
+    assert cancels == {("main", "retest"): 1, ("ref", "retest"): 1}, cancels
+    assert sum(run.blackout.values()) >= 60 and not all(run.blackout.values())
+    # the cancelled order on a fresh book: cancel_entries ends it at once, keeps a waiting close, and the
+    # level then reads as skipped at the decision's local time
+    d = next(x for x in run.journal["ref"]["retest"] if x.reason == CANCELLED)
+    q = _queued_at(_new_queues(run, "ref"), "retest", d)
+    st, snap = _setup(run, q, d.trigger_id)
+    twin = Book(VCFG["retest"], PCFG, clock=lambda: float(q))
+    assert twin.consider(st, snap, q) is None
+    (c,) = twin.cancel_entries(d.ts)
+    assert (c.code, c.reason, c.trigger_id, twin.pending) == ("event", CANCELLED, st.trigger_id, {})
+    local = datetime.fromtimestamp(q, ZoneInfo(PCFG["timezone"])).strftime("%H:%M")
+    again = twin.consider(st, snap, d.ts + 240)
+    assert (again.code, again.reason) == ("used", f"already skipped this level at {local} (event)")
 
 
 def test_every_entry_is_planned_again_at_its_fill_price(run):

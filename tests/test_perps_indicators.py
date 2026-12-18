@@ -512,6 +512,27 @@ def test_z_needs_min_samples_and_ignores_bad_volumes():
     assert base.samples(q) == 5
 
 
+def test_todays_sample_never_takes_an_earlier_days_place():
+    # the engine adds today's sample when the 5m bar closes, before the decision reads the baseline:
+    # z must still see weekday_samples earlier days, and min_samples counts earlier days only
+    base = VolumeBaseline(LA, weekday_samples=5, weekend_samples=5, min_samples=5)
+    for end, vol in zip(weekday_ends("09:30", [6, 7, 8, 9, 10]), [10.0, 12.0, 14.0, 16.0, 18.0]):
+        base.add(end, vol)
+    monday = weekday_ends("09:30", [13])[0]
+    base.add(monday, 50.0)
+    assert base.samples(monday) == 5
+    assert base.z(monday, 20.0) == pytest.approx((20.0 - 14.0) / (1.4826 * 2.0))     # Jan 6 .. Jan 10
+    tuesday = weekday_ends("09:30", [14])[0]
+    assert base.samples(tuesday) == 5                          # still five: Jan 6 has dropped out
+    assert base.z(tuesday, 20.0) == pytest.approx((20.0 - 16.0) / (1.4826 * 2.0))    # Jan 7 .. Jan 13
+    weekend = VolumeBaseline(LA, weekday_samples=6, weekend_samples=4, min_samples=4)
+    for d, vol in zip([4, 5, 11, 12], [10.0, 12.0, 14.0, 16.0]):                       # Sat, Sun, Sat, Sun
+        weekend.add(weekday_ends("12:00", [d])[0], vol)
+    saturday = weekday_ends("12:00", [18])[0]
+    weekend.add(saturday, 99.0)
+    assert weekend.samples(saturday) == 4 and weekend.z(saturday, 13.0) is not None
+
+
 def test_each_slot_keeps_a_bounded_number_of_samples():
     base = VolumeBaseline(LA, weekday_samples=10, weekend_samples=8)
     days = [d for d in range(1, 32) if datetime(2025, 1, d).weekday() < 5][:12]    # twelve weekdays

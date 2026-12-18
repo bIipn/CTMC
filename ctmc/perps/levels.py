@@ -34,7 +34,6 @@ _RECENT_1H = 24             # recent_high / recent_low: the last 24 closed 1h ba
 _ASIA_END = 8 * 3600        # the Asia session is 00:00-08:00 UTC: 32 quarters
 _ASIA_MIN_BARS = 30         # up to two missing quarters are a feed hiccup; more would make it a guess
 _MONTH_DAYS = 31            # the 1st of the month is at most 30 closed days back
-_SLACK = 4                  # extra bars read, so a bar that closed after `now` cannot shorten a window
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +121,13 @@ def _is_long(side) -> bool:
 def _closed_by(rows, tf: str, s: int) -> list:
     """The usable bars that had closed by `s`, in stored order (no look-ahead)."""
     return [b for b in _seq(rows) if _usable(b) and tf_end(_start(b), tf) <= s]
+
+
+def _tail(bars, symbol: str, tf: str, n: int, s: int) -> list:
+    """The usable bars among the last n that had closed by `s`. The store cuts at `s` before it takes
+    the tail, so bars it holds from after `s` (a replay, or a decision computed late) never shorten a
+    window."""
+    return _closed_by(bars.closed(symbol, tf, n, until=s), tf, s)
 
 
 def _closed_hl(bars, t: int) -> tuple[float, float] | None:
@@ -290,29 +296,44 @@ def breakout_levels(bars: BarStore, symbol: str, now: float, side: str, scfg: di
     ref = align(s, decision_tf) - step
     out: list[Level] = []
     if n >= 1:
-        box = _donchian_before(bars.closed(symbol, decision_tf, n + 1 + _SLACK), ref, step, n)
+        box = _donchian_before(bars.closed(symbol, decision_tf, n, until=ref), ref, step, n)
         if box is not None:
             _add(out, box[0] if long else box[1], "donchian")
-    day = prior_day(bars.closed(symbol, "1d", 1 + _SLACK), ref)
+    day = prior_day(bars.closed(symbol, "1d", 1, until=ref), ref)
     if day is not None:
         _add(out, day[0] if long else day[1], "prior_day_high" if long else "prior_day_low")
-    asia = asia_range(bars.closed(symbol, "15m", _DAY // _QUARTER + _SLACK), ref)
+    asia = asia_range(bars.closed(symbol, "15m", _DAY // _QUARTER, until=ref), ref)
     if asia is not None:
         _add(out, asia[0] if long else asia[1], "asia_high" if long else "asia_low")
-    h1 = _closed_by(bars.closed(symbol, "1h", _PIVOTS_1H + _SLACK), "1h", ref)[-_PIVOTS_1H:]
+    h1 = _tail(bars, symbol, "1h", _PIVOTS_1H, ref)
     for px in unmitigated_pivots(h1, _PIVOT_SIDE, _PIVOT_SIDE, "high" if long else "low"):
         _add(out, px, "pivot_1h")
     return _ordered(out, long)
 
 
-def _forming(bars, symbol: str, tf: str, s: int):
-    """The store's forming bar of `tf` when it opened by `s` (only its open is read), else None."""
+def _forming_at(bars, symbol: str, s: int) -> list:
+    """The 1d bars that were forming at `s`: opened before `s` and not closed by then. That is the
+    store's forming bar or, for a decision computed after midnight, the day's bar that has closed
+    since. Only their opens are read (week_open, month_open), and an open is fixed when its bar begins,
+    so a late computation reads what an on-time one did. A bar that opens at `s` is the future even
+    once it is in the store: at 00:00 the day's first trade has not happened yet."""
     try:
-        cur = bars.series(symbol, tf).current
+        series = bars.series(symbol, "1d")
     except (AttributeError, KeyError, TypeError):
-        return None
+        return []
+    out = []
+    for b in reversed(_seq(getattr(series, "closed", ()))):    # newest first: days from after s come first
+        t = _start(b)
+        if t is None or t >= s:
+            continue
+        if tf_end(t, "1d") > s:
+            out.append(b)                   # s's own day, closed after s
+        break
+    cur = getattr(series, "current", None)
     t = None if cur is None else _start(cur)
-    return cur if t is not None and t <= s else None
+    if t is not None and t < s:
+        out.append(cur)
+    return out
 
 
 def _add_extreme(out: list[Level], hls, long: bool) -> None:
@@ -330,11 +351,11 @@ def _intraday(bars, symbol: str, ref: int, decision_tf: str, step: int) -> list:
     of those quarters (the quarter still open when b opened). On consistent bars that is every decision
     bar of the day before b, read from a bounded tail."""
     day0 = align(ref, "1d")
-    m15 = _closed_by(bars.closed(symbol, "15m", _DAY // _QUARTER + _SLACK), "15m", ref)
+    m15 = _tail(bars, symbol, "15m", _DAY // _QUARTER, ref)
     hls = [_hl(b) for b in m15 if _start(b) >= day0 and _start(b) % _QUARTER == 0]
     if step < _QUARTER:
         quarter = align(ref, "15m")
-        rows = _closed_by(bars.closed(symbol, decision_tf, _QUARTER // step + 1 + _SLACK), decision_tf, ref)
+        rows = _tail(bars, symbol, decision_tf, _QUARTER // step + 1, ref)
         hls += [_hl(b) for b in rows
                 if _start(b) >= day0 and _start(b) % step == 0 and tf_end(_start(b), decision_tf) > quarter]
     return hls
@@ -342,14 +363,14 @@ def _intraday(bars, symbol: str, ref: int, decision_tf: str, step: int) -> list:
 
 def target_levels(bars: BarStore, symbol: str, now: float, side: str, *,
                   decision_tf: str = "5m") -> list[Level] | None:
-    """The levels that can cap a trade's room, from the bars closed by `now` (and the forming 1d bar's
-    open). Long: unmitigated pivot highs (3/3) of the last 200 closed 1h and the last 100 closed 4h
-    bars, the prior day's and week's highs, the week and month opens (listed for both sides), and two
-    recent highs as they stood when the trigger bar b opened (the last `decision_tf` bar closed by
-    `now`, so b's own wick never caps its room): the highest high of the last 24 1h bars closed by b's
-    open, and of the day's bars before b (the 15m bars closed by b's open since 00:00 UTC of b's day,
-    plus the decision bars of the quarter still open; none until a decision bar of the day closed
-    before b). Short: the mirror lows and recent_low.
+    """The levels that can cap a trade's room, from the bars closed by `now` (and the open of the 1d bar
+    forming at `now`, even when it has closed since). Long: unmitigated pivot highs (3/3) of the last
+    200 closed 1h and the last 100 closed 4h bars, the prior day's and week's highs, the week and month
+    opens (listed for both sides), and two recent highs as they stood when the trigger bar b opened
+    (the last `decision_tf` bar closed by `now`, so b's own wick never caps its room): the highest high
+    of the last 24 1h bars closed by b's open, and of the day's bars before b (the 15m bars closed by
+    b's open since 00:00 UTC of b's day, plus the decision bars of the quarter still open; none until a
+    decision bar of the day closed before b). Short: the mirror lows and recent_low.
 
     None when fewer than 200 closed 1h or 100 closed 4h bars exist (room unknown); any other unknown
     level is skipped. Sorted like breakout_levels: ascending for a long, descending for a short."""
@@ -359,8 +380,8 @@ def target_levels(bars: BarStore, symbol: str, now: float, side: str, *,
     if s is None:
         return None
     ref = align(s, decision_tf) - step
-    h1 = _closed_by(bars.closed(symbol, "1h", _PIVOTS_1H + _SLACK), "1h", s)[-_PIVOTS_1H:]
-    h4 = _closed_by(bars.closed(symbol, "4h", _PIVOTS_4H + _SLACK), "4h", s)[-_PIVOTS_4H:]
+    h1 = _tail(bars, symbol, "1h", _PIVOTS_1H, s)
+    h4 = _tail(bars, symbol, "4h", _PIVOTS_4H, s)
     if len(h1) < _PIVOTS_1H or len(h4) < _PIVOTS_4H:
         return None
     pivot = "high" if long else "low"
@@ -369,15 +390,14 @@ def target_levels(bars: BarStore, symbol: str, now: float, side: str, *,
         _add(out, px, "pivot_1h")
     for px in unmitigated_pivots(h4, _PIVOT_SIDE, _PIVOT_SIDE, pivot):
         _add(out, px, "pivot_4h")
-    days = _closed_by(bars.closed(symbol, "1d", _MONTH_DAYS + _SLACK), "1d", s)
+    days = _tail(bars, symbol, "1d", _MONTH_DAYS, s)
     day = prior_day(days, s)
     if day is not None:
         _add(out, day[0] if long else day[1], "prior_day_high" if long else "prior_day_low")
-    week = prior_week(bars.closed(symbol, "1w", 1 + _SLACK), s)
+    week = prior_week(bars.closed(symbol, "1w", 1, until=s), s)
     if week is not None:
         _add(out, week[0] if long else week[1], "prior_week_high" if long else "prior_week_low")
-    today = _forming(bars, symbol, "1d", s)
-    opens = days if today is None else days + [today]
+    opens = days + _forming_at(bars, symbol, s)
     for tf, kind in (("1w", "week_open"), ("1M", "month_open")):
         _add(out, period_open(opens, s, tf), kind)
     recent = [b for b in h1 if tf_end(_start(b), "1h") <= ref][-_RECENT_1H:]

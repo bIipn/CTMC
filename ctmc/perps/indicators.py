@@ -450,10 +450,11 @@ def rolling_volume(bars_5m) -> tuple[int, float] | None:
 
 class VolumeBaseline:
     """Rolling 15-minute volumes per local 5-minute slot of the day (288 slots) and day type, so a
-    volume is compared with the same 15 minutes on earlier days. A sample's day is a weekend day when
-    the local date one second before its end is a Saturday or Sunday. On the fall-back DST day the
-    repeated hour keeps only its first pass (fold 0); a slot missing on the spring-forward day is
-    simply missing."""
+    volume is compared with the same 15 minutes on up to weekday_samples (weekend_samples) earlier
+    days. A slot keeps one sample more than that, so today's own sample, stored before the decision
+    reads the baseline, never pushes out an earlier day. A sample's day is a weekend day when the local
+    date one second before its end is a Saturday or Sunday. On the fall-back DST day the repeated hour
+    keeps only its first pass (fold 0); a slot missing on the spring-forward day is simply missing."""
 
     def __init__(self, tz: str, weekday_samples: int = 10, weekend_samples: int = 8,
                  min_samples: int = 5) -> None:
@@ -491,15 +492,19 @@ class VolumeBaseline:
         weekend, slot, _ = key
         dq = self._slots.get((weekend, slot))
         if dq is None:
-            dq = deque(maxlen=self.weekend_samples if weekend else self.weekday_samples)
+            dq = deque(maxlen=self._want(weekend) + 1)     # + today's own sample
             self._slots[(weekend, slot)] = dq
         if dq and end_ts <= dq[-1][0]:
             return
         dq.append((float(end_ts), float(volume)))
 
+    def _want(self, weekend: bool) -> int:
+        return self.weekend_samples if weekend else self.weekday_samples
+
     def _earlier(self, end_ts: float) -> list[float]:
-        """Volumes of the same slot and day type from earlier days: never the sample at end_ts itself,
-        nothing from later, and not the first pass of a repeated fall-back hour on the same day."""
+        """Volumes of the same slot and day type from up to weekday_samples (weekend_samples) earlier
+        days, the newest ones: never the sample at end_ts itself, nothing from later, and not the first
+        pass of a repeated fall-back hour on the same day."""
         if not _num(end_ts):
             return []
         key = self._key(end_ts)
@@ -509,10 +514,10 @@ class VolumeBaseline:
         if not dq:
             return []
         cutoff = end_ts - _EARLIER_DAY_S
-        return [v for t, v in dq if t <= cutoff]
+        return [v for t, v in dq if t <= cutoff][-self._want(key[0]):]
 
     def samples(self, end_ts: float) -> int:
-        """How many earlier samples z(end_ts, ...) would use."""
+        """How many earlier days z(end_ts, ...) would use (min_samples counts these only)."""
         return len(self._earlier(end_ts))
 
     def z(self, end_ts: float, volume: float) -> float | None:
