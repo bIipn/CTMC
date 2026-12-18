@@ -24,6 +24,34 @@ TIMEFRAMES: tuple[str, ...] = ("1m", "5m", "10m", "15m", "30m", "1h", "4h", "1d"
 TF_SECONDS: dict[str, int] = {"1m": 60, "5m": 300, "10m": 600, "15m": 900, "30m": 1800,
                               "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
 
+INSUFFICIENT = "insufficient history"   # TrendState.note when there were too few bars
+
+SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian")   # also the tiebreak order
+STOP_BASES: tuple[str, ...] = ("15m", "5m")
+REGIMES: tuple[str, ...] = ("trend", "range", "chop", "unknown")
+ENTRY_MODES: tuple[str, ...] = ("market", "retest")
+EVENT_KINDS: tuple[str, ...] = ("FOMC", "CPI", "NFP", "PCE", "PPI", "other")
+
+# Setup blockers. Safety blockers apply to every book; a book may ignore filter blockers
+# (strategy.ignore_blockers).
+SAFETY_BLOCKERS: frozenset[str] = frozenset({
+    "price_unknown", "stale", "not_ready", "coverage", "room_unknown", "event", "cascade",
+    "security", "no_stop"})
+FILTER_BLOCKERS: frozenset[str] = frozenset({
+    "bias", "structure", "daily", "regime", "extension", "chase", "funding"})
+
+# Every code a skip Decision (Decision.code) or a Reject may carry. Reports group skips by these.
+SKIP_CODES: frozenset[str] = SAFETY_BLOCKERS | FILTER_BLOCKERS | frozenset({
+    # signals.passes_variant
+    "room", "kind", "score", "confirm", "volume", "hours",
+    # risk.plan_trade
+    "stop", "band", "leverage", "cost", "loss_cap", "notional",
+    # risk.RiskGate.allow and the broker
+    "symbol_open", "max_open", "same_direction", "cluster", "daily_loss", "cooldown", "streak", "margin",
+    # book and engine
+    "used", "moved", "expired", "shutdown", "replayed",
+})
+
 # Why a position (or part of it) was closed. Reports group results by these codes.
 EXIT_REASONS: tuple[str, ...] = (
     "stop_initial",     # the first protective stop
@@ -33,11 +61,14 @@ EXIT_REASONS: tuple[str, ...] = (
     "partial",          # a partial profit target (the rest stays open)
     "time",             # time stop or maximum hold
     "trend_flip",       # the tightened stop after the higher-timeframe trend turned
-    "liquidation",      # mark price reached the liquidation price
+    "event",            # flattened before a high-impact release
+    "liquidation",      # the price reached the liquidation price
     "manual",           # an owner command
-    "risk_off",         # a protection closed it (for example a data outage policy)
+    "risk_off",         # a protection closed it (for example a gap that could not be replayed)
+    "end_of_data",      # a backtest ended with the position open
 )
 STOP_REASONS: frozenset[str] = frozenset({"stop_initial", "stop_breakeven", "stop_trail", "trend_flip"})
+SCRATCH_R = 0.05        # |r_multiple| at or below this is a scratch, neither a win nor a loss
 
 
 def sign(side: str) -> int:
@@ -61,12 +92,13 @@ class Bar:
     buy_v: float | None = None   # taker-buy base volume, 0 <= buy_v <= v, or None if unknown
     n: int | None = None         # trade count, if known
     closed: bool = True          # False for the bar still forming
+    src: str = ""                # venue that produced it ("binance", "hyperliquid"); "" = unknown
 
 
 @dataclass(slots=True)
 class Trade:
     """One public trade. side is the TAKER (aggressor) side: "long" = the taker bought."""
-    ts: float
+    ts: float                    # the venue's time
     px: float
     sz: float
     side: str
@@ -82,7 +114,7 @@ class MarketCtx:
     mark: float | None = None
     index: float | None = None            # oracle / index price
     mid: float | None = None
-    funding_rate: float | None = None     # per funding interval, as a fraction (0.0001 = 0.01%)
+    funding_rate: float | None = None     # the rate accruing now, per funding interval (0.0001 = 0.01%)
     funding_interval_h: float | None = None   # 1 on Hyperliquid, 8 on Binance
     open_interest: float | None = None    # base units
     day_volume_usd: float | None = None
@@ -138,7 +170,7 @@ class Liquidation:
 class FeedStatus:
     """Health of one source for one kind of data."""
     source: str
-    kind: str                  # candles | trades | ctx | book | liquidations | calendar | headlines | polymarket
+    kind: str                  # candles | trades | ctx | book | liquidations | funding | calendar | headlines | polymarket
     ok: bool
     last_ts: float | None = None
     detail: str = ""           # for example "blocked in this region (HTTP 451)"
@@ -146,69 +178,93 @@ class FeedStatus:
 
 @dataclass(slots=True)
 class TrendState:
-    """Direction of one timeframe: +1 up, -1 down, 0 flat or unknown. strength is 0..1."""
+    """Direction of one timeframe: +1 up, -1 down, 0 flat. strength is 0..1.
+
+    A state built from too few bars has note == INSUFFICIENT: it is unknown, not flat."""
     tf: str
     direction: int = 0
     strength: float = 0.0
-    note: str = ""             # "insufficient history" when there were too few bars
+    note: str = ""
+
+    @property
+    def known(self) -> bool:
+        return self.note != INSUFFICIENT
 
 
 @dataclass
 class Snapshot:
     """Everything the strategy may look at for one symbol at one decision time.
 
-    Keys of the dict fields are fixed by docs/PERPS_SPEC.md (section "Snapshot keys").
-    A value of None means unknown; `stale` names every input that was too old to use.
+    Field meanings are fixed by docs/PERPS_SPEC.md (section 6.6). None means unknown; `stale`
+    names every input that was too old to use and `readiness` every unmet history requirement.
     """
     symbol: str
     ts: float
     price: float | None = None
+    venue: str = ""
     trends: dict[str, TrendState] = field(default_factory=dict)
-    atr: dict[str, float | None] = field(default_factory=dict)
-    vwap: float | None = None
+    atr: dict[str, float | None] = field(default_factory=dict)     # decision_tf, 15m, 1h, 4h, 1d
+    vwap_24h: float | None = None
+    session_vwap: float | None = None                              # since 00:00 UTC, display only
     flow: dict = field(default_factory=dict)
     volume_z: float | None = None
-    oi_change_1h: float | None = None
-    price_change_1h: float | None = None
+    oi_change_1h: float | None = None                              # fraction
+    price_change_1h: float | None = None                           # fraction
     price_change_24h: float | None = None
-    funding_8h: float | None = None
+    funding_8h: float | None = None                                # last settled rate, per 8 h
+    funding_now_8h: float | None = None                            # rate accruing now, per 8 h (display)
     book_imbalance: float | None = None
     spread_frac: float | None = None
     liq: dict = field(default_factory=dict)
-    regime: str = "unknown"            # trend | range | chop | unknown
+    cascade: bool | None = None
+    regime: str = "unknown"                                        # trend | range | chop | unknown
+    bias: float | None = None                                      # -1..1
+    coverage: float | None = None                                  # 0..1, known share of trend weight
+    structure_15m: int | None = None
     events: dict = field(default_factory=dict)
     news: dict = field(default_factory=dict)
     polymarket: dict = field(default_factory=dict)
     stale: list[str] = field(default_factory=list)
+    readiness: list[str] = field(default_factory=list)
 
 
 @dataclass
 class Setup:
-    """A candidate trade the strategy found. It becomes a position only after the variant's
-    filters, the risk plan and the portfolio checks all pass."""
+    """A candidate trade the strategy found, blocked or not. It becomes a position only after the
+    book's filters (passes_variant), the risk plan and the portfolio checks all pass."""
     symbol: str
     side: str
-    ts: float
-    kind: str                         # breakout | pullback
-    trigger_id: str                   # "<symbol>:<side>:<kind>:<trigger bar open time>"; one entry per id
-    entry: float                      # reference price at the decision
-    stop: float                       # initial protective stop price
-    target: float | None              # nearest opposing level used for the room check, None = open sky
-    atr: float                        # ATR(14) of the setup timeframe, for buffers and trailing
-    score: float                      # 0..100
-    components: dict[str, float] = field(default_factory=dict)   # each 0..1
-    reasons: list[str] = field(default_factory=list)             # plain-language "why"
-    blockers: list[str] = field(default_factory=list)            # hard "why not"; non-empty = never enter
-    features: dict = field(default_factory=dict)                 # small numeric digest for the journal
+    ts: float                         # decision time = close of the trigger bar
+    kind: str                         # one of SETUP_KINDS
+    trigger_id: str                   # one entry per id per book (spec 6.7)
+    score: float = 0.0                # 0..100
+    entry: float | None = None        # reference price at the decision (Snapshot.price)
+    stop: float | None = None         # stop for the default basis, = stops["15m"]
+    stops: dict[str, float | None] = field(default_factory=dict)      # basis -> stop price
+    target: float | None = None       # nearest opposing level beyond entry; None = open sky or unknown
+    room_r: dict[str, float | None] = field(default_factory=dict)     # basis -> room in R (inf = open sky)
+    level: float | None = None        # the level broken or reclaimed, or the pullback low / high
+    level_kind: str = ""              # levels.Level.kind, "pullback", or ""
+    atr: float | None = None          # ATR(14) of 15m: the unit of stops, buffers and trails
+    coverage: float | None = None
+    components: dict[str, float] = field(default_factory=dict)       # each 0..1
+    reasons: list[str] = field(default_factory=list)                 # plain-language "why"
+    blockers: dict[str, str] = field(default_factory=dict)           # code -> plain-language "why not"
+    features: dict = field(default_factory=dict)                     # small digest for the journal
 
     @property
     def ok(self) -> bool:
+        """True when no blocker of any kind is set (a book may still ignore filter blockers)."""
         return not self.blockers
+
+    @property
+    def safety_blocked(self) -> bool:
+        return any(code in SAFETY_BLOCKERS for code in self.blockers)
 
 
 @dataclass
 class Plan:
-    """The sized order for a setup under one variant's risk settings (risk.plan_trade)."""
+    """The sized order for a setup under one book's risk settings (risk.plan_trade)."""
     symbol: str
     side: str
     leverage: float
@@ -222,11 +278,42 @@ class Plan:
     fees_est: float          # entry fee + exit fee at the stop, USD
     planned_loss: float      # USD lost if the stop fills: price loss + fees_est
     r_dist: float            # |fill - stop|, price units
+    cost_usd: float = 0.0    # fees + stop slippage + entry slippage, USD
+    cost_r: float = 0.0      # cost_usd / planned_loss
+    cap: float = 0.0         # the planned-loss cap that applied
+    basis: str = "15m"       # stop basis
+    maker: bool = False      # the entry is a resting limit filled as maker
+
+
+@dataclass(frozen=True, slots=True)
+class Reject:
+    """Why something was refused: a stable code from SKIP_CODES and a plain sentence."""
+    code: str
+    reason: str
+
+    def __str__(self) -> str:
+        return self.reason
+
+
+@dataclass
+class PendingOrder:
+    """An order waiting for the next price: a market entry, a resting retest limit or a close."""
+    kind: str                     # entry | close
+    symbol: str
+    variant: str
+    created_at: float
+    expires_at: float | None = None   # entries: when it lapses; None = waits for the next price
+    setup: Setup | None = None        # entries
+    plan: Plan | None = None          # entries: the plan at the decision (re-planned at the fill)
+    limit: float | None = None        # retest entries: the limit price; None = market
+    reason: str = ""                  # closes: the EXIT_REASONS code
+    fraction: float = 1.0             # closes: share of the open qty
+    venue: str = ""                   # entries: the bar venue at the decision (Snapshot.venue)
 
 
 @dataclass
 class Position:
-    """An open paper position (isolated margin) in one variant's book."""
+    """An open paper position (isolated margin) in one book."""
     id: str
     variant: str
     symbol: str
@@ -235,31 +322,50 @@ class Position:
     entry: float             # actual modelled fill
     qty: float               # base units still open
     leverage: float
-    margin: float            # USD margin for the open qty
+    margin: float            # USD margin for the open qty (funding moves it)
     stop: float
     initial_stop: float
     liq_price: float
     r_usd: float             # planned loss at entry (one R in USD) for the full original qty
     r_dist: float            # |entry - initial_stop|
-    qty0: float = 0.0            # qty at entry (partial closes shrink qty, never qty0)
+    qty0: float | None = None        # qty at entry (partial closes shrink qty, never qty0)
     stop_reason: str = "stop_initial"   # the EXIT_REASONS code a stop hit would carry right now
-    fees_paid: float = 0.0       # USD, cumulative, this position (entry and partial exits)
-    funding_paid: float = 0.0    # USD, cumulative; positive = paid out, negative = received
-    realized: float = 0.0        # USD net from partial closes already taken
-    high_water: float = 0.0      # best price since entry (long: highest, short: lowest)
-    low_water: float = 0.0       # worst price since entry (long: lowest, short: highest)
+    fees_paid: float = 0.0           # USD: the entry-fee share of the open qty not yet allocated
+    funding_paid: float = 0.0        # USD, the open qty's share; positive = paid out, negative = received
+    realized: float = 0.0            # USD net from partial closes already taken (informational)
+    high_water: float | None = None  # best price since entry (long: highest, short: lowest)
+    low_water: float | None = None   # worst price since entry (long: lowest, short: highest)
     breakeven_done: bool = False
     trail_active: bool = False
     partial_done: bool = False
-    flipped: bool = False        # the 1h trend turned against it and the stop was tightened
+    partial_px: float | None = None  # partial target price, None = no partial
+    partial_pct: float = 0.0         # share of qty0 taken at the partial target
+    flipped: bool = False            # the 1h trend turned against it and the stop was tightened
     score: float = 0.0
     kind: str = ""
     trigger_id: str = ""
+    venue: str = ""                  # bar venue at the fill
+    funding_ts: float = 0.0          # time of the last funding settlement applied (a replay never pays twice)
+    checked_t: int = 0               # open time of the last 1m bar check_bar processed (a replay never re-checks)
     meta: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Rows saved before these fields existed (or with the old 0.0 defaults) restore correctly.
+        if not self.qty0:
+            self.qty0 = self.qty
+        if not self.high_water:
+            self.high_water = self.entry
+        if not self.low_water:
+            self.low_water = self.entry
 
     @property
     def notional_at_entry(self) -> float:
         return self.qty * self.entry
+
+    @property
+    def riding(self) -> bool:
+        """True when the stop sits at or beyond entry: the position can no longer lose more than costs."""
+        return sign(self.side) * (self.stop - self.entry) >= 0
 
     def unrealized(self, px: float) -> float:
         """Gross price P&L of the open qty at px (fees and funding not included)."""
@@ -268,8 +374,9 @@ class Position:
 
 @dataclass
 class ClosedTrade:
-    """A finished position (or a finished partial close) with its full cost accounting."""
-    id: str
+    """One closed piece of a position (piece 1, 2, ...) or a combined row for a whole position
+    (piece 0), with its full cost accounting."""
+    id: str                  # the position id
     variant: str
     symbol: str
     side: str
@@ -291,16 +398,28 @@ class ClosedTrade:
     mfe_r: float | None = None   # best excursion in R before the close
     mae_r: float | None = None   # worst excursion in R before the close
     partial: bool = False        # True when part of the position stays open
+    piece: int = 0               # 1, 2, ... for pieces in order; 0 = combined row for the whole position
+    trigger_id: str = ""
     meta: dict = field(default_factory=dict)
 
     @property
     def hold_s(self) -> float:
         return self.closed_at - self.opened_at
 
+    @property
+    def outcome(self) -> str:
+        """win | loss | scratch (|r| <= SCRATCH_R; by net when R is unknown)."""
+        r = self.r_multiple
+        if r is None:
+            return "win" if self.net > 0 else "loss" if self.net < 0 else "scratch"
+        if abs(r) <= SCRATCH_R:
+            return "scratch"
+        return "win" if r > 0 else "loss"
+
 
 @dataclass
 class Decision:
-    """One journal line: what a variant did with a setup, or why nothing was eligible."""
+    """One journal line: what a book did with a setup."""
     ts: float
     symbol: str
     variant: str
@@ -308,17 +427,56 @@ class Decision:
     side: str | None = None
     kind: str | None = None
     score: float | None = None
+    code: str = ""           # skip: the deciding code (SKIP_CODES); enter: ""
     reason: str = ""         # the deciding reason in plain language
     reasons: list[str] = field(default_factory=list)
-    blockers: list[str] = field(default_factory=list)
+    blockers: dict[str, str] = field(default_factory=dict)
+    components: dict[str, float] = field(default_factory=dict)
     features: dict = field(default_factory=dict)
+    plan: Plan | None = None
     trigger_id: str = ""
 
 
 @dataclass
 class Action:
     """What the exit manager wants done to a position."""
-    kind: str                # move_stop | close
-    reason: str              # an EXIT_REASONS code (for move_stop: the code a hit would carry)
+    kind: str                # move_stop | close | flag
+    reason: str              # move_stop: the code a hit would carry; close: EXIT_REASONS code;
+                             # flag: stop_breakeven | trend_flip
     price: float | None = None    # new stop price (move_stop) or reference price (close)
     fraction: float = 1.0         # share of the open qty to close (close only)
+
+
+@dataclass
+class ExitInputs:
+    """What the exit manager reads from closed bars (features.exit_inputs), the same live and in a
+    backtest."""
+    atr: dict[str, float | None] = field(default_factory=dict)   # ATR(14) of 5m, 15m and 1h
+    swing_low_15m: float | None = None      # latest confirmed 15m swing low (left = right = 2)
+    swing_high_15m: float | None = None
+    trend_1h: int | None = None             # +1 / 0 / -1, None when unknown
+    minutes_to_event: float | None = None   # to the next high-impact window; 0 inside one; None = none known
+    event_kind: str | None = None
+
+
+@dataclass
+class ShadowOutcome:
+    """One shadow trade: a setup followed with base exits whether or not any book took it."""
+    trigger_id: str
+    symbol: str
+    side: str
+    kind: str
+    ts: float                    # the setup's decision time
+    score: float | None
+    opened_at: float
+    closed_at: float
+    entry: float
+    exit: float
+    net_r: float | None
+    reason: str                  # EXIT_REASONS code
+    mfe_r: float | None = None
+    mae_r: float | None = None
+    blockers: list[str] = field(default_factory=list)        # the setup's blocker codes
+    verdicts: dict[str, str] = field(default_factory=dict)   # book -> passes_variant code, "" = passes
+    components: dict[str, float] = field(default_factory=dict)
+    features: dict = field(default_factory=dict)

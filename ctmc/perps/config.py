@@ -1,99 +1,158 @@
-"""Settings for the perps paper desk: defaults, variant books and validation.
+"""Settings for the perps paper desk: defaults, books and validation.
 
 config.yaml may hold a `perps:` section; it is laid over PERPS_DEFAULTS key by key (lists and
-plain values replace). Each variant ("book") is the base `risk`, `strategy` and `exits`
-sections with that variant's overrides laid on top. Every variant trades the same signals in
-its own simulated account, so the books compare like for like.
+plain values replace). Each book (variant) is the base `risk`, `strategy` and `exits` sections
+with that book's overrides laid on top. Every book trades the same signals in its own simulated
+account, and each differs from `base` in one setting, so a difference in results has one cause.
+A book set to false in config.yaml is removed.
 """
 from __future__ import annotations
 
 import copy
 import math
 
-from ctmc.perps.models import SYMBOLS, TIMEFRAMES
+from ctmc.perps.models import (ENTRY_MODES, EVENT_KINDS, FILTER_BLOCKERS, REGIMES, SETUP_KINDS,
+                               STOP_BASES, SYMBOLS, TIMEFRAMES)
+
+BAR_VENUES: tuple[str, ...] = ("binance", "hyperliquid")
+LIQ_VENUES: tuple[str, ...] = ("binance", "bybit", "okx")
+# Strategy keys a book may override: the signal is computed once for all books, so a book may
+# only change how it filters and enters, never how setups are found or scored.
+PASS_KEYS: frozenset[str] = frozenset({
+    "min_score", "kinds", "require_confirm", "min_volume_z", "hours_pt", "ignore_blockers",
+    "entry_mode", "retest_minutes", "stop_basis"})
 
 PERPS_DEFAULTS: dict = {
     "enabled": True,
     "symbols": list(SYMBOLS),
-    "timezone": "America/Los_Angeles",        # days, reports and the time-of-day study use Pacific time
-    "night_window_pt": [0, 4],                  # the owner's old trading hours, kept as a comparison
+    "timezone": "America/Los_Angeles",        # days, limits, reports and time-of-day studies
     "decision_tf": "5m",                        # setups are checked when a bar of this timeframe closes
-    "baseline_days": 14,                        # volume is compared with the same Pacific time of day
-    "sources": {                                # tried in order for each kind of data
-        "candles": ["binance", "hyperliquid"],  # Binance first: its candles carry taker-buy volume
-        "trades": ["hyperliquid", "binance"],
-        "ctx": ["hyperliquid", "binance"],
-        "book": ["hyperliquid", "binance"],
-        "liquidations": ["binance", "bybit", "okx"],
+    "decision_max_delay_s": 10,                 # a decision later than this after the bar closed opens nothing
+    "grace_s": 2.0,                             # wait this long after a boundary before closing the 1m bar
+    "post_exit_h": 4,                           # follow stopped trades this long to measure the move after
+    "sources": {
+        "bars": ["binance", "hyperliquid"],     # the first that answers is the bar venue for the whole run
+        "liquidations": ["binance", "bybit", "okx"],   # all run at once; a source counts after 6 h connected
     },
+    "venue_failover_s": 300,                    # stream and REST both down this long: move to the next venue
+    "gap_buffer_s": 120,                        # retry a gap backfill this long before releasing buffered trades
     "blocked_retry_hours": 6,                   # a source refused for the region is retried this late
     "stale_after_s": {"trades": 30, "ctx": 60, "book": 45, "bar_1m": 150,
                       "liquidations": 900, "calendar": 86400, "headlines": 1800, "polymarket": 900},
     "max_leverage": {"BTC": 40, "ETH": 25, "SOL": 20},          # venue ceilings (Hyperliquid)
     "maintenance_margin": {"BTC": 0.0125, "ETH": 0.02, "SOL": 0.025},
     "costs": {
-        "taker_fee": 0.00045,                   # Hyperliquid base tier; Binance taker is 0.0005
-        "maker_fee": 0.00015,
+        "taker_fee": 0.0005,                    # conservative: Binance taker; Hyperliquid base is 0.00045
+        "maker_fee": 0.0002,
         "entry_slippage_bps": 2.0,              # on top of half the spread when the book is known
         "stop_slippage_bps": 5.0,               # stops fill worse than entries
+        "overshoot_frac": 0.3,                  # a bar that runs through the stop fills this share deeper
+        "event_slip_mult": 3.0,                 # stop slippage multiplier inside high-impact windows
         "funding": True,
     },
     "risk": {
         "starting_equity": 1000.0,              # simulated USD per book
         "margin_usd": 100.0,                    # isolated margin per trade
-        "leverage": 10,                         # $100 at 10x = $1,000 of exposure
-        "leverage_by_score": [],                # [[min score, leverage, max loss usd], ...] (ascending)
-        "size_mode": "fixed",                   # fixed: skip if the planned loss is over the cap
-                                                # fit: shrink the exposure to fit the cap (min_notional floor)
+        "size_mode": "fit_leverage",            # fit_leverage | fixed | fit_margin
+        "leverage": 10,                         # fixed and fit_margin
+        "leverage_ladder": [20, 10, 5],         # fit_leverage: the highest rung whose planned loss fits the cap
+        "max_loss_usd": 15.0,                   # planned loss per trade, fees and slippage included
+        "risk_by_score": [],                    # [[min score, loss cap usd], ...] ascending; [] = max_loss_usd
         "min_notional_usd": 500.0,
-        "max_loss_usd": 10.0,                   # planned loss per trade, fees and slippage included
         "min_stop_pct": 0.0025,                 # tighter stops are noise
+        "max_cost_share": 0.25,                 # fees and slippage may be at most this share of the planned loss
         "liq_buffer": 2.0,                      # the stop must sit at most half way to liquidation
         "max_open_positions": 3,
         "max_same_direction": 2,                # BTC, ETH and SOL move together
-        "daily_loss_usd": 30.0,                 # no new entries for the rest of the Pacific day
-        "cooldown_after_loss_min": 30,          # same symbol and side
-        "losing_streak_pause": [3, 120],        # after 3 losses in a row, pause 120 minutes
+        "cluster_risk_usd": 30.0,               # same-direction open risk: two full-risk trades; a riding one frees its share
+        "daily_loss_usd": 45.0,                 # realized loss plus open and pending risk per local day
+        "cooldown_after_loss_min": 30,          # same symbol and side, after a loss of 0.25R or worse
+        "losing_streak_pause": [3, 120],        # after 3 losses in a row (scratches skipped), pause 120 minutes
     },
     "strategy": {
         "min_score": 60,
-        "bias_min": 0.25,                       # higher-timeframe agreement needed to trade that side
-        "trend_weights": {"1M": 0.5, "1w": 1, "1d": 2, "4h": 2, "1h": 3},
+        "kinds": ["breakout", "pullback", "reclaim"],
+        "bias_min": 0.40,                       # higher-timeframe agreement needed to trade that side
+        "min_htf_coverage": 0.8,                # share of trend weight that must be known
+        "trend_weights": {"1w": 1, "1d": 2, "4h": 2, "1h": 3, "15m": 1},
+        "trend_ema": {"1w": [10, 20]},          # timeframes not listed use ema_fast / ema_slow
         "ema_fast": 20,
         "ema_slow": 50,
-        "breakout_lookback": 12,                # decision-timeframe bars (12 x 5m = the last hour)
-        "max_extension_atr": 2.5,               # blocked when this far from VWAP (ATR of 15m)
+        "allowed_regimes": {"breakout": ["trend"], "pullback": ["trend"],
+                            "reclaim": ["trend", "range"], "donchian": ["trend", "range"]},
+        "breakout_lookback_h": 4,               # level breakouts: Donchian of the last 4 hours
+        "base_max_atr": 2.5,                    # a Donchian level needs a base no wider than this x ATR(1h)
+        "breakout_lookback": 12,                # donchian kind: decision bars (12 x 5m = the last hour)
+        "chase_atr": 0.75,                      # a breakout entry further than this x ATR(15m) past the level is a chase
+        "trigger_ttl_h": 4,                     # a used trigger id re-arms after this long
+        "stop_basis": "15m",                    # 15m | 5m
+        "stop_min_atr": 1.0,                    # noise floor for 15m stops, in ATR(15m)
+        "max_extension_atr": 2.5,               # blocked when stretched this far past the 24h VWAP in the trade's direction, in ATR(1h)
         "min_rr": 2.0,                          # room to the next level, in multiples of the stop distance
-        "require_flow": False,
+        "require_confirm": False,               # taker flow and participation must both score >= 0.5
         "min_volume_z": None,                   # None = scored, not required
         "funding_crowded_8h": 0.0005,           # 0.05% per 8h against the trade counts as crowded
-        "event_blackout_min": [30, 15],         # minutes before and after a high-impact USD release
-        "hours_pt": None,                       # [start, end) Pacific hours, None = around the clock
+        "liq_climax_floor_usd": {"BTC": 1_000_000.0, "ETH": 500_000.0, "SOL": 250_000.0},   # 5-min totals
+        "tick": {"BTC": 1.0, "ETH": 0.1, "SOL": 0.01},   # level rounding for trigger ids
+        "hours_pt": None,                       # [start, end) local hours, None = around the clock
+        "ignore_blockers": [],                  # filter blocker codes this book ignores
+        "entry_mode": "market",                 # market | retest (breakouts wait for a retest of the level)
+        "retest_minutes": 30,
         "news_guard": "observe",                # off | observe | enforce
         "polymarket": "observe",                # off | observe
-        "chop_blocks": True,
         "weights": {"trend": 30, "setup": 25, "flow": 15, "participation": 10,
                     "positioning": 10, "context": 10},
     },
     "exits": {
-        "breakeven_at_r": 1.0,                  # move the stop to entry plus costs at +1R
+        "breakeven_at_r": 1.5,                  # None = never; also needs breakeven_min_atr and a 15m swing
+        "breakeven_min_atr": 1.0,               # in ATR(15m)
+        "breakeven_needs_swing": True,          # a confirmed 15m higher low (lower high) beyond entry
+        "be_after_partial": False,              # breakeven only after the partial filled
+        "trail_mode": "chandelier",             # chandelier | swing
         "trail_after_r": 1.0,
-        "trail_atr_mult": 3.0,                  # chandelier distance; never tighter than min_trail_r
+        "trail_atr_mult": 3.0,                  # chandelier distance in ATR(trail_tf)
         "trail_tf": "15m",
-        "min_trail_r": 0.75,
-        "partial_at_r": None,                   # e.g. 2.0 takes partial_pct off at +2R
-        "partial_pct": 0.3,
-        "time_stop_h": 4,                       # close if it has not reached time_stop_min_r by then
+        "min_trail_atr": 1.5,                   # chandelier floor in ATR(15m)
+        "min_trail_r": 0.75,                    # chandelier floor in R
+        "flip_tighten_atr": 1.0,                # distance after the 1h trend turns against the position
+        "partial_at": None,                     # None | "level" (the setup's target) | a number of R
+        "partial_pct": 0.5,
+        "partial_fallback_r": 2.0,              # partial_at "level" with no target (open sky): take it at this many R
+        "max_hold_h": 4,                        # positions still at risk close after this long
+        "max_hold_trailing_h": 12,              # with an active trail or a real breakeven: the owner's "let winners
+                                                # ride", a hypothesis tested against the quick book (4 h)
+        "time_stop_h": None,                    # optional laggard exit on current R
         "time_stop_min_r": 0.5,
-        "max_hold_h": 12,
-        "flip_tighten_atr": 1.0,
+        "event_policy": "protect",              # protect (stop to breakeven) | flatten | hold
+        "event_exit_min": 15,                   # act this many minutes before a high-impact window
     },
+    "regime": {"trend_adx": 22, "trend_er": 0.30, "range_adx": 18, "chop_er": 0.15, "chop_wick": 0.55},
+    "events": {
+        "windows_min": {"FOMC": [30, 90], "CPI": [30, 30], "NFP": [30, 30], "PCE": [30, 30],
+                        "PPI": [15, 15], "other": [15, 15]},
+        "fixed_windows_et": [["08:25", "08:50"], ["13:55", "14:45"]],   # weekdays, when no calendar is known
+        "file": "ctmc/perps/data/us_events.csv",
+    },
+    "volume_baseline": {"weekday_samples": 10, "weekend_samples": 8, "min_samples": 5,
+                        "tz": None},            # slot time zone; None = timezone (Pacific follows the US session)
+    "backtest": {"warmup_days": 60, "min_mem_gib": 2.0},
+    "retention_days": {"decisions": 90, "bars_1m": 120, "ctx": 120, "other": 400},
     "variants": {
         "base": {},
-        "strict": {"strategy": {"min_score": 75, "require_flow": True, "min_volume_z": 0.5}},
-        "conviction": {"risk": {"leverage_by_score": [[60, 5, 5.0], [72, 10, 10.0], [84, 20, 20.0]]}},
-        "runner": {"exits": {"trail_atr_mult": 4.0, "breakeven_at_r": 1.5, "trail_after_r": 1.5,
-                             "time_stop_h": None, "max_hold_h": 24}},
+        "loose": {"strategy": {"ignore_blockers": ["regime", "structure", "daily"], "min_score": 55,
+                               "kinds": ["breakout", "pullback", "reclaim", "donchian"]}},
+        "score70": {"strategy": {"min_score": 70}},
+        "score80": {"strategy": {"min_score": 80}},
+        "confirm": {"strategy": {"require_confirm": True}},
+        "stop5m": {"strategy": {"stop_basis": "5m"}, "risk": {"max_cost_share": 0.45}},
+        "retest": {"strategy": {"entry_mode": "retest"}},
+        "no_be": {"exits": {"breakeven_at_r": None}},
+        "quick": {"exits": {"max_hold_trailing_h": 4}},
+        "ride": {"exits": {"max_hold_trailing_h": 48}},
+        "fixed10": {"risk": {"size_mode": "fixed", "leverage": 10}},
+        "conviction": {"risk": {"risk_by_score": [[60, 10.0], [72, 15.0], [84, 25.0]]}},
+        "scale": {"exits": {"partial_at": "level", "partial_pct": 0.5, "be_after_partial": True}},
+        "flat_events": {"exits": {"event_policy": "flatten"}},
         "night": {"strategy": {"hours_pt": [0, 4]}},
     },
     "report": {
@@ -139,6 +198,15 @@ PERPS_DEFAULTS: dict = {
 
 _SECTIONS = ("risk", "strategy", "exits")
 
+# Maps whose keys are data (timeframes, symbols, kinds, coins, groups) rather than setting names.
+# Their keys are checked by validate() where a fixed list exists; elsewhere any string key is allowed.
+FREE_MAPS: frozenset[tuple[str, ...]] = frozenset({
+    ("strategy", "trend_weights"), ("strategy", "trend_ema"), ("strategy", "allowed_regimes"),
+    ("strategy", "liq_climax_floor_usd"), ("strategy", "tick"), ("strategy", "weights"),
+    ("events", "windows_min"), ("max_leverage",), ("maintenance_margin",),
+    ("report", "meme_watchlist"), ("polymarket", "groups"),
+})
+
 
 def merge(base: dict, over: dict | None) -> dict:
     """A new dict: `over` laid over `base`. Lists and plain values replace; None keeps the base
@@ -152,12 +220,68 @@ def merge(base: dict, over: dict | None) -> dict:
     return out
 
 
-def perps_config(cfg: dict | None) -> dict:
-    """The validated perps settings from a loaded config (the whole config or its perps section)."""
-    section = (cfg or {}).get("perps", cfg if cfg and "variants" in cfg else None)
-    out = merge(PERPS_DEFAULTS, section or {})
+def _check_known(over, defaults: dict, path: tuple[str, ...] = ()) -> None:
+    """Reject setting names that PERPS_DEFAULTS does not have at the same path (a typo would
+    otherwise run a different experiment than the one registered in docs/PERPS_SPEC.md section 7)."""
+    if not isinstance(over, dict):
+        return
+    for key, value in over.items():
+        here = path + (key,)
+        name = ".".join(str(p) for p in here)
+        if path in FREE_MAPS:
+            if not isinstance(key, str):
+                raise ValueError(f"perps setting {'.'.join(path)} keys must be strings, got {key!r}")
+            continue
+        if here == ("variants",):
+            if value is None:
+                continue
+            if not isinstance(value, dict):
+                raise ValueError("perps setting variants must map book names to overrides")
+            for book, book_over in value.items():
+                if book not in defaults["variants"]:
+                    raise ValueError(f"perps book {book!r} is not registered: the book list is fixed in "
+                                     f"ctmc/perps/config.py (docs/PERPS_SPEC.md section 7); set a book to "
+                                     f"false to remove it")
+                if book_over is False or book_over is None:
+                    continue
+                if not isinstance(book_over, dict):
+                    raise ValueError(f"perps variant {book} must be a mapping of sections, or false to remove it")
+                for section, sec_over in book_over.items():
+                    if section not in _SECTIONS:
+                        raise ValueError(f"perps variant {book} has unknown section {section!r}")
+                    if section == "strategy":
+                        continue            # checked against PASS_KEYS in validate()
+                    _check_known(sec_over, defaults[section], (section,))
+            continue
+        if key not in defaults:
+            raise ValueError(f"perps setting {name} is unknown")
+        if isinstance(defaults[key], dict) and value is not None:
+            if not isinstance(value, dict):
+                raise ValueError(f"perps setting {name} must be a mapping")
+            _check_known(value, defaults[key], here)
+
+
+def perps_section_config(section: dict | bool | None) -> dict:
+    """The validated perps settings from a bare perps section.
+
+    None, {} or True mean all defaults; False means the desk is switched off ({"enabled": False}
+    over the defaults). Anything else that is not a mapping is an error."""
+    if section is False:
+        section = {"enabled": False}
+    elif section is None or section is True:
+        section = {}
+    elif not isinstance(section, dict):
+        raise ValueError(f"perps section must be a mapping, true, false or empty, got {type(section).__name__}")
+    _check_known(section, PERPS_DEFAULTS)
+    out = merge(PERPS_DEFAULTS, section)
+    out["variants"] = {name: over for name, over in out["variants"].items() if over is not False}
     validate(out)
     return out
+
+
+def perps_config(cfg: dict | None) -> dict:
+    """The validated perps settings from a loaded config.yaml: its `perps` section over the defaults."""
+    return perps_section_config((cfg or {}).get("perps"))
 
 
 def variant_config(pcfg: dict, name: str) -> dict:
@@ -175,6 +299,25 @@ def variants(pcfg: dict) -> list[dict]:
     return [variant_config(pcfg, name) for name in pcfg["variants"]]
 
 
+def cost_frac(costs: dict, spread_frac: float | None = None) -> float:
+    """Round-trip cost of a stopped trade as a fraction of notional: two taker fees, entry and stop
+    slippage, and the spread when it is known (docs/PERPS_SPEC.md 6.8; risk.py re-exports it)."""
+    return (2.0 * costs["taker_fee"] + (costs["entry_slippage_bps"] + costs["stop_slippage_bps"]) / 1e4
+            + (spread_frac or 0.0))
+
+
+def cost_floor(costs: dict, max_cost_share: float, spread_frac: float | None = None) -> float:
+    """The smallest stop distance, as a fraction of the entry, at which costs stay within
+    max_cost_share of the planned loss, with 2% headroom (docs/PERPS_SPEC.md 6.7 and 6.8).
+
+    planned loss / notional is about d + stop slippage + 2 x taker fee, and cost / notional is about
+    cost_frac, so cost_r <= max_cost_share needs d >= cost_frac / max_cost_share - (2 x taker +
+    stop slippage). At the default costs and max_cost_share 0.25 that is 0.54%."""
+    floor = cost_frac(costs, spread_frac) / max_cost_share - (2.0 * costs["taker_fee"]
+                                                               + costs["stop_slippage_bps"] / 1e4)
+    return max(0.0, floor * 1.02)
+
+
 def _num(value, name: str, lo: float | None = None, hi: float | None = None, allow_none: bool = False,
          strict_lo: bool = False) -> None:
     if value is None and allow_none:
@@ -187,80 +330,182 @@ def _num(value, name: str, lo: float | None = None, hi: float | None = None, all
         raise ValueError(f"perps setting {name} must be <= {hi}, got {value!r}")
 
 
+def _int(value, name: str, lo: int | None = None, hi: int | None = None) -> None:
+    """Counts and minutes: a whole number (2.5 positions or 7.5 minutes is a typo, not a setting)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"perps setting {name} must be a whole number, got {value!r}")
+    _num(value, name, lo, hi)
+
+
+def _url(value, name: str) -> None:
+    if not (isinstance(value, str) and value.startswith("https://") and len(value) <= 500):
+        raise ValueError(f"perps setting {name} must be an https:// URL, got {value!r}")
+
+
+def _choice(value, name: str, allowed) -> None:
+    if value not in allowed:
+        raise ValueError(f"perps setting {name} must be one of {sorted(allowed)}, got {value!r}")
+
+
+def _subset(values, name: str, allowed, nonempty: bool = False) -> None:
+    if not isinstance(values, list) or (nonempty and not values):
+        raise ValueError(f"perps setting {name} must be a {'non-empty ' if nonempty else ''}list")
+    bad = [v for v in values if v not in allowed]
+    if bad or len(set(values)) != len(values):
+        raise ValueError(f"perps setting {name} must hold distinct values from {sorted(allowed)}, got {values!r}")
+
+
+def _hours(value, name: str) -> None:
+    if value is None:
+        return
+    if not (isinstance(value, list) and len(value) == 2):
+        raise ValueError(f"perps setting {name} must be [start, end) or null")
+    for h in value:
+        _num(h, name, 0, 24)
+
+
 def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: str) -> None:
+    top = max(pcfg["max_leverage"].values())
     _num(risk["starting_equity"], f"{where}risk.starting_equity", 0, strict_lo=True)
     _num(risk["margin_usd"], f"{where}risk.margin_usd", 0, strict_lo=True)
-    _num(risk["leverage"], f"{where}risk.leverage", 1, max(pcfg["max_leverage"].values()))
+    _choice(risk["size_mode"], f"{where}risk.size_mode", ("fit_leverage", "fixed", "fit_margin"))
+    _num(risk["leverage"], f"{where}risk.leverage", 1, top)
+    ladder = risk["leverage_ladder"]
+    if not (isinstance(ladder, list) and ladder):
+        raise ValueError(f"perps setting {where}risk.leverage_ladder must be a non-empty list")
+    for rung in ladder:
+        _num(rung, f"{where}risk.leverage_ladder", 1, top)
+    if any(a <= b for a, b in zip(ladder, ladder[1:])):
+        raise ValueError(f"perps setting {where}risk.leverage_ladder must descend")
     _num(risk["max_loss_usd"], f"{where}risk.max_loss_usd", 0, strict_lo=True)
+    last = -math.inf
+    for band in risk["risk_by_score"]:
+        if not (isinstance(band, list) and len(band) == 2):
+            raise ValueError(f"perps setting {where}risk.risk_by_score needs [min score, loss cap] rows")
+        _num(band[0], f"{where}risk.risk_by_score score", 0, 100)
+        _num(band[1], f"{where}risk.risk_by_score loss cap", 0, strict_lo=True)
+        if band[0] <= last:
+            raise ValueError(f"perps setting {where}risk.risk_by_score must ascend by score")
+        last = band[0]
     _num(risk["min_notional_usd"], f"{where}risk.min_notional_usd", 0)
     _num(risk["min_stop_pct"], f"{where}risk.min_stop_pct", 0, 0.5)
+    _num(risk["max_cost_share"], f"{where}risk.max_cost_share", 0, 1, strict_lo=True)
     _num(risk["liq_buffer"], f"{where}risk.liq_buffer", 1)
-    _num(risk["max_open_positions"], f"{where}risk.max_open_positions", 1)
-    _num(risk["max_same_direction"], f"{where}risk.max_same_direction", 1)
+    _int(risk["max_open_positions"], f"{where}risk.max_open_positions", 1)
+    _int(risk["max_same_direction"], f"{where}risk.max_same_direction", 1)
+    _num(risk["cluster_risk_usd"], f"{where}risk.cluster_risk_usd", 0, strict_lo=True)
     _num(risk["daily_loss_usd"], f"{where}risk.daily_loss_usd", 0, strict_lo=True)
-    _num(risk["cooldown_after_loss_min"], f"{where}risk.cooldown_after_loss_min", 0)
-    if risk["size_mode"] not in ("fixed", "fit"):
-        raise ValueError(f"perps setting {where}risk.size_mode must be fixed or fit")
+    _int(risk["cooldown_after_loss_min"], f"{where}risk.cooldown_after_loss_min", 0)
     streak = risk["losing_streak_pause"]
     if not (isinstance(streak, list) and len(streak) == 2):
         raise ValueError(f"perps setting {where}risk.losing_streak_pause must be [losses, minutes]")
-    _num(streak[0], f"{where}risk.losing_streak_pause[0]", 1)
-    _num(streak[1], f"{where}risk.losing_streak_pause[1]", 0)
-    last = -math.inf
-    for band in risk["leverage_by_score"]:
-        if not (isinstance(band, list) and len(band) == 3):
-            raise ValueError(f"perps setting {where}risk.leverage_by_score needs [min score, leverage, max loss] rows")
-        _num(band[0], f"{where}risk.leverage_by_score score", 0, 100)
-        _num(band[1], f"{where}risk.leverage_by_score leverage", 1, max(pcfg["max_leverage"].values()))
-        _num(band[2], f"{where}risk.leverage_by_score max loss", 0, strict_lo=True)
-        if band[0] <= last:
-            raise ValueError(f"perps setting {where}risk.leverage_by_score must ascend by score")
-        last = band[0]
+    _int(streak[0], f"{where}risk.losing_streak_pause[0]", 1)
+    _int(streak[1], f"{where}risk.losing_streak_pause[1]", 0)
+    floor = cost_floor(pcfg["costs"], risk["max_cost_share"])
+    if floor > 0.05:
+        raise ValueError(f"perps settings {where}risk.max_cost_share {risk['max_cost_share']} with these costs "
+                         f"needs stops wider than {floor:.1%}: raise max_cost_share or lower the costs")
+    if strategy["stop_basis"] == "5m" and risk["min_stop_pct"] < floor:
+        raise ValueError(f"perps setting {where}risk.min_stop_pct {risk['min_stop_pct']:.2%} is below the cost "
+                         f"floor {floor:.2%} for 5m stops: every setup would fail the cost check")
+
     _num(strategy["min_score"], f"{where}strategy.min_score", 0, 100)
+    _subset(strategy["kinds"], f"{where}strategy.kinds", SETUP_KINDS, nonempty=True)
     _num(strategy["bias_min"], f"{where}strategy.bias_min", 0, 1)
-    _num(strategy["min_rr"], f"{where}strategy.min_rr", 0)
+    _num(strategy["min_htf_coverage"], f"{where}strategy.min_htf_coverage", 0, 1)
+    weights = strategy["trend_weights"]
+    if not isinstance(weights, dict) or not weights:
+        raise ValueError(f"perps setting {where}strategy.trend_weights must map timeframes to weights")
+    for tf, w in weights.items():
+        _choice(tf, f"{where}strategy.trend_weights timeframe", TIMEFRAMES)
+        _num(w, f"{where}strategy.trend_weights.{tf}", 0, strict_lo=True)
+    for tf, pair in strategy["trend_ema"].items():
+        _choice(tf, f"{where}strategy.trend_ema timeframe", TIMEFRAMES)
+        if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, int) and not isinstance(p, bool)
+                                                                   and p >= 2 for p in pair) and pair[0] < pair[1]):
+            raise ValueError(f"perps setting {where}strategy.trend_ema.{tf} must be [fast, slow] with 2 <= fast < slow")
+    for key in ("ema_fast", "ema_slow"):
+        _num(strategy[key], f"{where}strategy.{key}", 2)
+    if strategy["ema_fast"] >= strategy["ema_slow"]:
+        raise ValueError(f"perps setting {where}strategy.ema_fast must be below ema_slow")
+    regimes = strategy["allowed_regimes"]
+    if not isinstance(regimes, dict) or set(regimes) != set(SETUP_KINDS):
+        raise ValueError(f"perps setting {where}strategy.allowed_regimes must list every kind {list(SETUP_KINDS)}")
+    for kind, allowed in regimes.items():
+        _subset(allowed, f"{where}strategy.allowed_regimes.{kind}", REGIMES)
+    _num(strategy["breakout_lookback_h"], f"{where}strategy.breakout_lookback_h", 0, strict_lo=True)
+    _num(strategy["base_max_atr"], f"{where}strategy.base_max_atr", 0, strict_lo=True)
+    _int(strategy["breakout_lookback"], f"{where}strategy.breakout_lookback", 2)
+    _num(strategy["chase_atr"], f"{where}strategy.chase_atr", 0, strict_lo=True)
+    _num(strategy["trigger_ttl_h"], f"{where}strategy.trigger_ttl_h", 0, strict_lo=True)
+    _choice(strategy["stop_basis"], f"{where}strategy.stop_basis", STOP_BASES)
+    _num(strategy["stop_min_atr"], f"{where}strategy.stop_min_atr", 0)
     _num(strategy["max_extension_atr"], f"{where}strategy.max_extension_atr", 0, strict_lo=True)
+    _num(strategy["min_rr"], f"{where}strategy.min_rr", 0)
+    if not isinstance(strategy["require_confirm"], bool):
+        raise ValueError(f"perps setting {where}strategy.require_confirm must be true or false")
     _num(strategy["min_volume_z"], f"{where}strategy.min_volume_z", allow_none=True)
     _num(strategy["funding_crowded_8h"], f"{where}strategy.funding_crowded_8h", 0)
-    _num(strategy["breakout_lookback"], f"{where}strategy.breakout_lookback", 2)
-    if strategy["news_guard"] not in ("off", "observe", "enforce"):
-        raise ValueError(f"perps setting {where}strategy.news_guard must be off, observe or enforce")
-    if strategy["polymarket"] not in ("off", "observe"):
-        raise ValueError(f"perps setting {where}strategy.polymarket must be off or observe")
-    hours = strategy["hours_pt"]
-    if hours is not None:
-        if not (isinstance(hours, list) and len(hours) == 2):
-            raise ValueError(f"perps setting {where}strategy.hours_pt must be [start, end) or null")
-        for h in hours:
-            _num(h, f"{where}strategy.hours_pt", 0, 24)
-    for tf in strategy["trend_weights"]:
-        if tf not in TIMEFRAMES:
-            raise ValueError(f"perps setting {where}strategy.trend_weights has unknown timeframe {tf!r}")
+    for key in ("liq_climax_floor_usd", "tick"):
+        for sym in pcfg["symbols"]:
+            _num(strategy[key].get(sym), f"{where}strategy.{key}.{sym}", 0, strict_lo=True)
+    _hours(strategy["hours_pt"], f"{where}strategy.hours_pt")
+    _subset(strategy["ignore_blockers"], f"{where}strategy.ignore_blockers", FILTER_BLOCKERS)
+    _choice(strategy["entry_mode"], f"{where}strategy.entry_mode", ENTRY_MODES)
+    _int(strategy["retest_minutes"], f"{where}strategy.retest_minutes", 1)
+    _choice(strategy["news_guard"], f"{where}strategy.news_guard", ("off", "observe", "enforce"))
+    _choice(strategy["polymarket"], f"{where}strategy.polymarket", ("off", "observe"))
     for key, w in strategy["weights"].items():
         _num(w, f"{where}strategy.weights.{key}", 0)
     if set(strategy["weights"]) != {"trend", "setup", "flow", "participation", "positioning", "context"}:
         raise ValueError(f"perps setting {where}strategy.weights needs exactly the six score components")
     if abs(sum(strategy["weights"].values()) - 100) > 1e-9:
         raise ValueError(f"perps setting {where}strategy.weights must add up to 100")
-    for key in ("breakeven_at_r", "trail_after_r", "trail_atr_mult", "min_trail_r", "flip_tighten_atr"):
+
+    _num(exits["breakeven_at_r"], f"{where}exits.breakeven_at_r", 0, allow_none=True, strict_lo=True)
+    _num(exits["breakeven_min_atr"], f"{where}exits.breakeven_min_atr", 0)
+    for key in ("breakeven_needs_swing", "be_after_partial"):
+        if not isinstance(exits[key], bool):
+            raise ValueError(f"perps setting {where}exits.{key} must be true or false")
+    _choice(exits["trail_mode"], f"{where}exits.trail_mode", ("chandelier", "swing"))
+    for key in ("trail_after_r", "trail_atr_mult", "min_trail_r", "flip_tighten_atr"):
         _num(exits[key], f"{where}exits.{key}", 0, strict_lo=True)
-    _num(exits["partial_at_r"], f"{where}exits.partial_at_r", 0, allow_none=True, strict_lo=True)
+    _num(exits["min_trail_atr"], f"{where}exits.min_trail_atr", 0)
+    _choice(exits["trail_tf"], f"{where}exits.trail_tf", ("5m", "15m", "1h"))
+    partial_at = exits["partial_at"]
+    if partial_at not in (None, "level"):
+        _num(partial_at, f"{where}exits.partial_at", 0, strict_lo=True)
     _num(exits["partial_pct"], f"{where}exits.partial_pct", 0, 1, strict_lo=True)
-    _num(exits["time_stop_h"], f"{where}exits.time_stop_h", 0, allow_none=True, strict_lo=True)
-    _num(exits["time_stop_min_r"], f"{where}exits.time_stop_min_r", 0)
+    _num(exits["partial_fallback_r"], f"{where}exits.partial_fallback_r", 0, strict_lo=True)
+    if exits["be_after_partial"] and partial_at is None:
+        raise ValueError(f"perps setting {where}exits.be_after_partial needs exits.partial_at")
     _num(exits["max_hold_h"], f"{where}exits.max_hold_h", 0, allow_none=True, strict_lo=True)
-    if exits["trail_tf"] not in TIMEFRAMES:
-        raise ValueError(f"perps setting {where}exits.trail_tf has unknown timeframe")
+    _num(exits["max_hold_trailing_h"], f"{where}exits.max_hold_trailing_h", 0, allow_none=True, strict_lo=True)
+    _num(exits["time_stop_h"], f"{where}exits.time_stop_h", 0, allow_none=True, strict_lo=True)
+    _num(exits["time_stop_min_r"], f"{where}exits.time_stop_min_r")
+    _choice(exits["event_policy"], f"{where}exits.event_policy", ("protect", "flatten", "hold"))
+    _int(exits["event_exit_min"], f"{where}exits.event_exit_min", 0)
 
 
 def validate(pcfg: dict) -> None:
-    """Raise ValueError naming the first bad setting. Called by perps_config()."""
+    """Raise ValueError naming the first bad setting. Called by perps_section_config()."""
+    if not isinstance(pcfg["enabled"], bool):
+        raise ValueError("perps setting enabled must be true or false")
     syms = pcfg["symbols"]
-    if not syms or any(s not in SYMBOLS for s in syms) or len(set(syms)) != len(syms):
+    if not isinstance(syms, list) or not syms or any(s not in SYMBOLS for s in syms) or len(set(syms)) != len(syms):
         raise ValueError(f"perps.symbols must be distinct values from {SYMBOLS}")
-    if pcfg["decision_tf"] not in ("1m", "5m", "15m"):
-        raise ValueError("perps.decision_tf must be 1m, 5m or 15m")
-    _num(pcfg["baseline_days"], "baseline_days", 1, 60)
+    _choice(pcfg["decision_tf"], "decision_tf", ("1m", "5m", "15m"))
+    _num(pcfg["decision_max_delay_s"], "decision_max_delay_s", 0, strict_lo=True)
+    _num(pcfg["grace_s"], "grace_s", 0, 30)
+    if pcfg["grace_s"] >= pcfg["decision_max_delay_s"]:
+        raise ValueError("perps setting grace_s must be below decision_max_delay_s, or every decision "
+                         "would arrive too late to open anything")
+    _num(pcfg["post_exit_h"], "post_exit_h", 0)
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(pcfg["timezone"])
+    except Exception as exc:                      # unknown key, bad type or missing tz data
+        raise ValueError(f"perps.timezone {pcfg['timezone']!r} is not a known time zone") from exc
     for sym in SYMBOLS:
         _num(pcfg["max_leverage"][sym], f"max_leverage.{sym}", 1, 200)
         _num(pcfg["maintenance_margin"][sym], f"maintenance_margin.{sym}", 0, 0.5, strict_lo=True)
@@ -271,30 +516,106 @@ def validate(pcfg: dict) -> None:
         _num(costs[key], f"costs.{key}", 0, 0.01)
     for key in ("entry_slippage_bps", "stop_slippage_bps"):
         _num(costs[key], f"costs.{key}", 0, 500)
+    _num(costs["overshoot_frac"], "costs.overshoot_frac", 0, 1)
+    _num(costs["event_slip_mult"], "costs.event_slip_mult", 1, 20)
+    if not isinstance(costs["funding"], bool):
+        raise ValueError("perps setting costs.funding must be true or false")
     for kind, limit in pcfg["stale_after_s"].items():
         _num(limit, f"stale_after_s.{kind}", 0, strict_lo=True)
-    for kind, names in pcfg["sources"].items():
-        if not isinstance(names, list):
-            raise ValueError(f"perps.sources.{kind} must be a list")
-    if not pcfg["variants"]:
-        raise ValueError("perps.variants needs at least one book")
-    alerts = pcfg["alerts"]
-    _num(alerts["poll_s"], "alerts.poll_s", 30)
-    for key in ("meme_h1_pct", "meme_h24_pct", "perps_h1_pct", "cooldown_h"):
-        _num(alerts[key], f"alerts.{key}", 0, strict_lo=True)
-    _num(alerts["max_per_hour"], "alerts.max_per_hour", 1)
-    if not isinstance(alerts["trade_books"], list) or any(b not in pcfg["variants"] for b in alerts["trade_books"]):
-        raise ValueError("perps alerts.trade_books must list books from perps.variants")
-    watch = pcfg["report"]["meme_watchlist"]
+    _subset(pcfg["sources"]["bars"], "sources.bars", BAR_VENUES, nonempty=True)
+    _subset(pcfg["sources"]["liquidations"], "sources.liquidations", LIQ_VENUES)
+    _num(pcfg["venue_failover_s"], "venue_failover_s", 30)
+    _num(pcfg["gap_buffer_s"], "gap_buffer_s", 5, 600)
+    _num(pcfg["blocked_retry_hours"], "blocked_retry_hours", 0, strict_lo=True)
+    rcfg = pcfg["regime"]
+    for key in ("trend_adx", "range_adx"):
+        _num(rcfg[key], f"regime.{key}", 0, 100)
+    for key in ("trend_er", "chop_er", "chop_wick"):
+        _num(rcfg[key], f"regime.{key}", 0, 1)
+    if rcfg["range_adx"] > rcfg["trend_adx"]:
+        raise ValueError("perps setting regime.range_adx must not exceed regime.trend_adx")
+    ecfg = pcfg["events"]
+    for kind, window in ecfg["windows_min"].items():
+        _choice(kind, "events.windows_min kind", EVENT_KINDS)
+        if not (isinstance(window, list) and len(window) == 2):
+            raise ValueError(f"perps setting events.windows_min.{kind} must be [before, after] minutes")
+        for m in window:
+            _num(m, f"events.windows_min.{kind}", 0, 600)
+    if set(ecfg["windows_min"]) != set(EVENT_KINDS):
+        raise ValueError(f"perps setting events.windows_min must list every kind {list(EVENT_KINDS)}")
+    for window in ecfg["fixed_windows_et"]:
+        if not (isinstance(window, list) and len(window) == 2
+                and all(isinstance(t, str) and len(t) == 5 and t[2] == ":" for t in window)):
+            raise ValueError("perps setting events.fixed_windows_et must hold [\"HH:MM\", \"HH:MM\"] pairs")
+    vb = pcfg["volume_baseline"]
+    for key in ("weekday_samples", "weekend_samples", "min_samples"):
+        _int(vb[key], f"volume_baseline.{key}", 1, 60)
+    if vb["min_samples"] > min(vb["weekday_samples"], vb["weekend_samples"]):
+        raise ValueError("perps setting volume_baseline.min_samples must not exceed the samples kept")
+    if vb["tz"] is not None:
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(vb["tz"])
+        except Exception as exc:
+            raise ValueError(f"perps volume_baseline.tz {vb['tz']!r} is not a known time zone") from exc
+    _int(pcfg["backtest"]["warmup_days"], "backtest.warmup_days", 1, 400)
+    _num(pcfg["backtest"]["min_mem_gib"], "backtest.min_mem_gib", 0)
+    for key, days in pcfg["retention_days"].items():
+        _int(days, f"retention_days.{key}", 1)
+    report = pcfg["report"]
+    if not isinstance(report["chart"], bool):
+        raise ValueError("perps setting report.chart must be true or false")
+    _choice(report["chart_tf"], "report.chart_tf", ("5m", "15m", "1h"))
+    _num(report["chart_hours"], "report.chart_hours", 1, 168)
+    for key in ("mover_h1_pct", "mover_h24_pct"):
+        _num(report[key], f"report.{key}", 0, strict_lo=True)
+    watch = report["meme_watchlist"]
     if not isinstance(watch, dict) or any(not isinstance(k, str) or not isinstance(v, str) or not v
                                           for k, v in watch.items()):
         raise ValueError("perps report.meme_watchlist must map symbol -> mint")
+    if not pcfg["variants"]:
+        raise ValueError("perps.variants needs at least one book")
+    if "base" not in pcfg["variants"]:
+        raise ValueError("perps.variants must keep the base book (every other book is compared with it)")
+    alerts = pcfg["alerts"]
+    if not isinstance(alerts["enabled"], bool):
+        raise ValueError("perps setting alerts.enabled must be true or false")
+    _num(alerts["poll_s"], "alerts.poll_s", 30)
+    for key in ("meme_h1_pct", "meme_h24_pct", "perps_h1_pct", "cooldown_h"):
+        _num(alerts[key], f"alerts.{key}", 0, strict_lo=True)
+    _int(alerts["max_per_hour"], "alerts.max_per_hour", 1)
+    if not isinstance(alerts["trade_books"], list) or any(b not in pcfg["variants"] for b in alerts["trade_books"]):
+        raise ValueError("perps alerts.trade_books must list books from perps.variants")
+    news = pcfg["news"]
+    _url(news["calendar_url"], "news.calendar_url")
+    _num(news["calendar_poll_s"], "news.calendar_poll_s", 300)
+    if not isinstance(news["rss"], list) or len(news["rss"]) > 20:
+        raise ValueError("perps setting news.rss must be a list of at most 20 feed URLs")
+    for url in news["rss"]:
+        _url(url, "news.rss")
+    _num(news["rss_poll_s"], "news.rss_poll_s", 30)
+    _int(news["max_items"], "news.max_items", 10, 10000)
+    pm = pcfg["polymarket"]
+    _url(pm["url"], "polymarket.url")
+    _num(pm["poll_s"], "polymarket.poll_s", 30)
+    _int(pm["keep_per_group"], "polymarket.keep_per_group", 1, 50)
+    groups = pm["groups"]
+    if not isinstance(groups, dict) or not groups or any(
+            not isinstance(g, str) or not g or not isinstance(words, list) or not words
+            or any(not isinstance(w, str) or not w.strip() for w in words) for g, words in groups.items()):
+        raise ValueError("perps setting polymarket.groups must map group names to non-empty keyword lists")
     _check_sections(pcfg["risk"], pcfg["strategy"], pcfg["exits"], pcfg, "")
     for name, over in pcfg["variants"].items():
         if not isinstance(name, str) or not name.replace("_", "").isalnum():
             raise ValueError(f"perps variant name {name!r} must be letters, digits or underscores")
+        if over is not None and not isinstance(over, dict):
+            raise ValueError(f"perps variant {name} must be a mapping of sections, or false to remove it")
         unknown = set(over or {}) - set(_SECTIONS)
         if unknown:
             raise ValueError(f"perps variant {name} has unknown sections {sorted(unknown)}")
+        for key in ((over or {}).get("strategy") or {}):
+            if key not in PASS_KEYS:
+                raise ValueError(f"perps variants.{name}.strategy.{key} changes the shared signal: "
+                                 f"set it in the base strategy")
         v = variant_config(pcfg, name)
         _check_sections(v["risk"], v["strategy"], v["exits"], pcfg, f"variants.{name}.")
