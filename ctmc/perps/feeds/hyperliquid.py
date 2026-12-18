@@ -16,7 +16,6 @@ import math
 import operator
 import re
 import time
-from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Sequence
 
@@ -29,22 +28,27 @@ from ctmc.perps.models import TF_SECONDS, Bar, BookSnapshot, MarketCtx, Trade
 INFO_URL = "https://api.hyperliquid.xyz/info"
 WS_URL = "wss://api.hyperliquid.xyz/ws"
 
-# candleSnapshot intervals we ask for: the desk seeds from 1m to 1d; 1w and 1M are accepted as well.
-INTERVALS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M")
+# candleSnapshot intervals we ask for: the desk's native ones, 1m to 1d. Not 1w or 1M: checked live in
+# December 2026, Hyperliquid's weekly bars open on Thursdays (epoch weeks) and its "1M" bars are fixed 30-day
+# periods counted from the epoch, while the desk's weeks open on Monday and its months are calendar months,
+# so the desk builds both from 1d bars instead.
+INTERVALS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
 MAX_BARS = 5000              # candleSnapshot serves the latest 5000 bars, so one request asks for no more
 MAX_PAGES = 20               # one call asks for at most MAX_PAGES * MAX_BARS bars; the newest pages win
-MONTH_S = 28 * 86400         # the shortest month, to size pages of monthly bars
 FUNDING_PAGES = 100          # fundingHistory pages per call (hundreds of hourly rows each: years of history)
 FUNDING_INTERVAL_H = 1.0     # Hyperliquid funding accrues and settles every hour
 MAX_FUNDING_1H = 0.1         # 10% an hour is far past any venue's cap: such a rate is a broken row
-PING_S = 30.0                # Hyperliquid closes a connection we have not written to for 60 s
+PING_S = 30.0                # Hyperliquid drops a connection it has sent nothing on for 60 s; a ping draws a pong
 BOOK_LEVELS = 20             # l2Book returns at most 20 levels a side ...
 BOOK_SPAN = 0.005            # ... and they should reach +-0.5% of the price (book_imbalance's window)
 
-# VERIFY against live data: "B" = the taker bought (lifted the ask), "A" = the taker sold (hit the bid).
+# "B" = the taker bought (lifted the ask), "A" = the taker sold (hit the bid). Checked live in December 2026
+# against the best bid and offer of the moment: 207 of 207 placeable trades agreed in one session, 541 of 558
+# trades against the quote published before each in another (the rest printed in fast moves).
 _SIDES = {"B": "long", "A": "short"}
 _PING = json.dumps({"method": "ping"})
-# VERIFY: the plain-text greeting the venue sends on connect; it is not JSON and not a malformed message.
+# A plain-text greeting the venue has been known to send on connect (none came in December 2026, when the
+# first frame was the subscription's answer); it is not JSON and not a malformed message.
 _HELLO = "Websocket connection established."
 _COIN = re.compile(r"[A-Za-z0-9]{1,20}")
 _OPTIONS = frozenset({"ping_s", "sleep"})
@@ -103,15 +107,16 @@ class HyperliquidSource(BaseSource):
         forming is left out: a bar counts once its period has ended on our clock."""
         coin = _coin(symbol)
         if not isinstance(tf, str) or tf not in INTERVALS:
-            raise ValueError(f"Hyperliquid has no {clean_text(repr(tf), 20)} candles; "
-                             f"use one of {', '.join(INTERVALS)}")
+            raise ValueError(f"Hyperliquid has no usable {clean_text(repr(tf), 20)} candles; use one of "
+                             f"{', '.join(INTERVALS)} (its 1w and 1M bars are not the desk's Monday weeks and "
+                             f"calendar months)")
         lo, hi = _range(start, end)
         now = float(self.clock())
         ask_lo, ask_hi = max(lo, EARLIEST_TS), min(hi, _forming_end(now, tf))
         if ask_lo >= ask_hi:
             return []                  # nothing can open there: no request
         found: dict[int, Bar] = {}
-        for first, stop in _windows(ask_lo, ask_hi, _step(tf)):
+        for first, stop in _windows(ask_lo, ask_hi, TF_SECONDS[tf]):
             rows = await self._info({"type": "candleSnapshot",
                                      "req": {"coin": coin, "interval": tf, "startTime": first, "endTime": stop - 1}})
             if not isinstance(rows, list):
@@ -132,14 +137,7 @@ class HyperliquidSource(BaseSource):
         if not sane_ts(ts, now) or ts != math.floor(ts):
             return None
         t = int(ts)
-        step = _step(tf)
-        # Fixed-length bars must open on their boundary. VERIFY which weekday the venue's weekly bars
-        # open on (epoch weeks start on a Thursday, the desk's own on a Monday): 1w is not checked.
-        if step and tf != "1w" and t % step:
-            return None
-        # A calendar month opens on the 1st at 00:00 UTC. One that opens mid-month is malformed, and judging it
-        # closed at the next 1st would hand out a bar that is still forming.
-        if step is None and t != _month_start(t):
+        if t % TF_SECONDS[tf]:                         # every bar we ask for opens on its boundary
             return None
         o, h, l, c = (pos(row.get(key)) for key in ("o", "h", "l", "c"))
         v = nonneg(row.get("v"))
@@ -229,9 +227,11 @@ class HyperliquidSource(BaseSource):
         return out[:BOOK_LEVELS]
 
     def _merge(self, fine: BookSnapshot, coarse: BookSnapshot) -> BookSnapshot:
-        """Aggregated depth with the exact best prices. A side whose snapshots disagree (the book moved
-        between the two requests) keeps its aggregated levels; a merge that would cross falls back to
-        the exact book."""
+        """Aggregated depth with the exact best prices. A side whose exact best is no better than its second
+        aggregated level (the book moved by more than a step between the two requests) keeps its aggregated
+        levels. A smaller move still takes the exact best, so the first level's aggregated size may be that
+        of the step next to it: keeping the aggregated level instead would put a whole step into the spread.
+        A merge that would cross falls back to the exact book."""
         bids = _merge_side(fine.bids, coarse.bids, operator.gt)
         asks = _merge_side(fine.asks, coarse.asks, operator.lt)
         if bids and asks and bids[0][0] >= asks[0][0]:
@@ -241,10 +241,12 @@ class HyperliquidSource(BaseSource):
     async def funding_history(self, symbol: str, start: float, end: float) -> list[tuple[float, float, float]]:
         """Settled hourly funding as (ts, rate, interval_h=1.0), ts in [start, end), oldest first.
 
-        VERIFY paging: the venue returns a limited number of rows (about 500) from startTime on; the next
-        page starts just after the last row returned, malformed or not, so a bad row is read and counted
-        once and a page of bad rows does not hide the good ones after it. Paging stops on an empty page or
-        one that does not move forward, so a venue that ignores startTime cannot loop us."""
+        The venue returns at most 500 rows from startTime on (checked live in December 2026: 30 days of
+        hourly rows came as pages of 500, 220 and 0), each a few milliseconds past its hour; the time is
+        kept as sent. The next page starts just after the last row returned, malformed or not, so a bad
+        row is read and counted once and a page of bad rows does not hide the good ones after it. Paging
+        stops on an empty page or one that does not move forward, so a venue that ignores startTime
+        cannot loop us."""
         coin = _coin(symbol)
         lo, hi = _range(start, end)
         now = float(self.clock())
@@ -465,50 +467,29 @@ def _range(start: Any, end: Any) -> tuple[float, float]:
     return lo, hi
 
 
-def _month_start(t: float) -> int:
-    """Start of the calendar month (UTC) holding t."""
-    day = datetime.fromtimestamp(t, timezone.utc)
-    return int(datetime(day.year, day.month, 1, tzinfo=timezone.utc).timestamp())
-
-
-def _month_end(t: float) -> int:
-    """Start of the calendar month (UTC) after the one holding t."""
-    day = datetime.fromtimestamp(t, timezone.utc)
-    year, month = (day.year + 1, 1) if day.month == 12 else (day.year, day.month + 1)
-    return int(datetime(year, month, 1, tzinfo=timezone.utc).timestamp())
-
-
-def _step(tf: str) -> int | None:
-    """A bar's length in seconds, or None for calendar months, whose length varies."""
-    return None if tf == "1M" else TF_SECONDS[tf]
-
-
 def _bar_end(t: int, tf: str) -> float:
-    step = _step(tf)
-    return t + step if step else _month_end(t)
+    return t + TF_SECONDS[tf]
 
 
 def _forming_end(now: float, tf: str) -> float:
     """A bound past the open of the bar forming now: no bar that exists opens at or after it."""
-    step = _step(tf)
-    return (math.floor(now / step) + 1) * step if step else _month_end(now)
+    step = TF_SECONDS[tf]
+    return (math.floor(now / step) + 1) * step
 
 
-def _windows(lo: float, hi: float, step: int | None) -> list[tuple[int, int]]:
+def _windows(lo: float, hi: float, step: int) -> list[tuple[int, int]]:
     """[first, stop) millisecond windows of at most MAX_BARS bars covering [lo, hi), oldest first.
 
-    Fixed-length bars are aligned to their boundaries, so a window never splits a bar whichever edge the
-    venue filters on. A range longer than MAX_PAGES windows keeps its newest end."""
-    unit = (step or MONTH_S) * 1000
+    Windows are aligned to bar boundaries, so a window never splits a bar whichever edge the venue filters
+    on. A range longer than MAX_PAGES windows keeps its newest end."""
+    unit = step * 1000
     span = MAX_BARS * unit
     first = math.floor(lo * 1000)
-    if step:
-        first -= first % unit
+    first -= first % unit
     stop = math.ceil(hi * 1000)
     if stop - first > MAX_PAGES * span:
         first = stop - MAX_PAGES * span
-        if step:
-            first += -first % unit
+        first += -first % unit
     out: list[tuple[int, int]] = []
     while first < stop:
         out.append((first, min(first + span, stop)))
@@ -545,9 +526,11 @@ def _spans(book: BookSnapshot, mid: float) -> bool:
 def _sig_figs(px: float) -> int:
     """nSigFigs for l2Book: the finest aggregation whose 20 levels reach +-0.5% of px.
 
-    VERIFY: the venue rounds prices to nSigFigs significant figures (bids down, asks up), so one level is
-    10 ** (exponent - nSigFigs + 1) wide and the 20th level sits 19 levels past the first. That makes it
-    4 figures while the leading digits are at most 3.8 (BTC at 104 250: 100-dollar levels) and 3 above."""
+    The venue rounds prices to nSigFigs significant figures, bids down and asks up (checked live in
+    December 2026: BTC bids at 45 596 and asks at 45 597 came back as 45 590 and 45 600 with 4 figures),
+    so one level is 10 ** (exponent - nSigFigs + 1) wide and the 20th level sits 19 levels past the
+    first. That makes it 4 figures while the leading digits are at most 3.8 (BTC at 104 250: 100-dollar
+    levels) and 3 above (BTC at 45 500: 100-dollar levels too, so +-0.5% spans only two or three)."""
     exponent = Decimal(repr(float(px))).adjusted()
     for figures in (5, 4, 3, 2):
         if (BOOK_LEVELS - 1) * 10.0 ** (exponent - figures + 1) >= BOOK_SPAN * px * (1 - 1e-12):

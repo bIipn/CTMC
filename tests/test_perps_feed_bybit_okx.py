@@ -32,7 +32,7 @@ from ctmc.perps.feeds.okx import OkxSource
 from ctmc.perps.models import Liquidation
 
 BYBIT_WS = "wss://stream.bybit.com/v5/public/linear"
-OKX_WS = "wss://ws.okx.com:8443/ws/v5/public"
+OKX_WS = "wss://ws.okx.com:443/ws/v5/public"
 FIXTURES = Path(__file__).parent / "fixtures"
 MS = 1000
 T0 = 1_893_456_000                 # 2030-01-01 00:00:00 UTC: the injected clock
@@ -654,7 +654,7 @@ def test_okx_403_is_blocked_only_when_the_refusal_names_the_region():
 def test_bybit_403_from_a_proxy_is_not_a_region_block(refusal):
     """Spec 6.14: HTTP 403 from CloudFront = blocked. websockets 15 and later go through HTTPS_PROXY and
     report a proxy's refusal with the same response.status_code; that 403 says nothing about the region,
-    so it is a FeedError the hub retries, never 'blocked in this region' for blocked_retry_hours."""
+    so it is a FeedError the hub retries, never 'blocked in this region' (which lasts the whole run)."""
     exc = refusal()
     connect = FakeConnect(refuse=exc)
     with pytest.raises(FeedError) as err:

@@ -2,9 +2,14 @@
 
 Candles, aggregate trades, market context, order book, funding history and liquidations for BTCUSDT,
 ETHUSDT and SOLUSDT, handed to the hub with the canonical symbols BTC, ETH and SOL. Public market data
-only: no key, no signature, no order endpoint. From a US region Binance answers HTTP 451, which becomes
-Blocked so the hub can fall back to Hyperliquid. HTTP 403 is Binance's documented WAF limit, so it is a
-rate limit (RateLimited), never a block, whatever its body says.
+only: no key, no signature, no order endpoint.
+
+From a restricted region (seen from a US location in December 2026) the REST API answers HTTP 451 ("Service
+unavailable from a restricted location"), while the websocket accepts the connection, even acknowledges a
+subscription, and then sends nothing at all. Both become Blocked, so the hub can skip Binance for the run
+and fall back to Hyperliquid: REST by its status, and every stream by one REST ping before it connects.
+HTTP 403 is Binance's documented WAF limit, a rate limit (RateLimited), unless its body names a restricted
+region the way a CloudFront geo-block page does ("... block access from your country"): that one is Blocked.
 
 Everything the venue sends is untrusted. Rows that fail validation (finite, positive prices and sizes,
 timestamps that are plausible on our injected clock) are dropped and counted in `dropped`; one bad
@@ -25,9 +30,9 @@ from typing import Any, Callable, Sequence
 
 import httpx
 
-from ctmc.perps.feeds.base import (MAX_FUTURE_S, BaseSource, Connect, FeedError, OnLiquidation, OnTrade,
-                                   RateLimited, _retry_after_header, clean_text, nonneg, num, pos, raise_for,
-                                   sane_ts, ts_seconds, valid_bar, ws_error)
+from ctmc.perps.feeds.base import (MAX_FUTURE_S, BaseSource, Blocked, Connect, FeedError, OnLiquidation, OnTrade,
+                                   RateLimited, _retry_after_header, classify_http, clean_text, nonneg, num, pos,
+                                   raise_for, sane_ts, ts_seconds, valid_bar, ws_error)
 from ctmc.perps.models import SYMBOLS, TF_SECONDS, Bar, BookSnapshot, Liquidation, MarketCtx, Trade
 
 REST_URL = "https://fapi.binance.com"
@@ -49,6 +54,8 @@ FUNDING_LOOKBACK_S = 8 * 3600 + 60     # one settlement before `start` gives the
 MAX_RATE = 1.0                     # |rate| at or above 100% per interval is not a funding rate
 MAX_BODY = 4_000_000               # bytes; the largest real answer (1500 klines) is about 250 KB
 WAF_BACKOFF_S = 120.0              # a WAF 403 without Retry-After: Binance's shortest automated ban is 2 minutes
+REFUSAL_BODY = 4096                # bytes of a 403's body read to tell a geo-block page from the WAF limit
+PING_PATH = "/fapi/v1/ping"        # weight 1: asked before each stream connects (see _region_check)
 MAX_MESSAGE = 262_144              # characters; real stream messages are a few hundred
 MAX_EVENTS = 1000                  # events read from one liquidation message
 MAX_URL = 200
@@ -60,8 +67,9 @@ _HOUR_MS = 3600 * 1000             # the shortest funding interval
 class BinanceSource(BaseSource):
     """Binance USD-M perpetuals, public endpoints only (spec 6.14: the default bar venue).
 
-    REST answers that cannot be used raise Blocked (HTTP 451 only), RateLimited (429, 418 and the WAF's
-    403, with the venue's Retry-After) or FeedError; streams run until cancelled and raise the same errors."""
+    REST answers that cannot be used raise Blocked (HTTP 451, or a 403 whose body names a restricted region),
+    RateLimited (429, 418 and the WAF's 403, with the venue's Retry-After) or FeedError; streams run until
+    cancelled and raise the same errors."""
 
     name = "binance"
     kinds = frozenset({"candles", "trades", "ctx", "book", "funding", "liquidations"})
@@ -97,12 +105,12 @@ class BinanceSource(BaseSource):
         or FeedError, so the hub's backoff sees one kind of failure.
 
         The body is streamed and read only up to MAX_BODY, so an oversized or endless answer is refused
-        without first filling the small machine's memory. A refusal is judged by its status and headers
-        alone, so its body is never read."""
+        without first filling the small machine's memory. A refusal is judged by its status and headers,
+        except a 403, whose first REFUSAL_BODY bytes tell a geo-block page from the WAF limit."""
         try:
             async with self.http.stream("GET", self.rest_url + path, params=params) as resp:
                 if resp.status_code == 403:
-                    raise _waf_limited(self.name, resp.headers)
+                    raise _refused_403(self.name, resp.headers, await _refusal_text(resp))
                 raise_for(resp, self.name)
                 body, whole = await _read_upto(resp, MAX_BODY)
         except httpx.HTTPError as exc:
@@ -376,6 +384,7 @@ class BinanceSource(BaseSource):
         after 24 hours, which surfaces the same way."""
         wanted = _wanted(symbols)
         url = f"{self.ws_url}/stream?streams=" + "/".join(f"{venue.lower()}@aggTrade" for venue in wanted)
+        await self._region_check()
         await self._stream(url, "trade messages", lambda raw, now: self._agg_trade(raw, wanted, now),
                            lambda item: on_trade(*item))
 
@@ -387,13 +396,27 @@ class BinanceSource(BaseSource):
         `o.S` "SELL" is a forced sell, so a long was liquidated; "BUY" means a short was. Other markets
         are skipped without counting them as bad rows. Keepalive and silence work as in stream_trades."""
         wanted = _wanted(symbols)
+        await self._region_check()
         await self._stream(f"{self.ws_url}/ws/!forceOrder@arr", "liquidation messages",
                            lambda raw, now: self._force_orders(raw, wanted, now), on_liq)
+
+    async def _region_check(self) -> None:
+        """One REST ping before a stream connects. From a restricted region Binance's websocket accepts the
+        connection and then stays silent, which would read as a quiet market and a reconnect every
+        `silence_s`, forever; its REST says why (HTTP 451). Only that answer, Blocked, stops the stream: any
+        other failure (a timeout, the WAF limit, a 5xx) lets it try anyway, as the websocket may well work
+        while REST does not."""
+        try:
+            await self._get(PING_PATH, {})
+        except Blocked:
+            raise
+        except Exception:
+            pass
 
     async def _stream(self, url: str, what: str, parse: Callable[[Any, float], list],
                       deliver: Callable[[Any], None]) -> None:
         """Read one websocket until it fails. Handshake and socket errors become Blocked, RateLimited
-        or FeedError (a 403 handshake is the WAF limit, as over REST, unless our own proxy refused);
+        or FeedError (a 403 handshake is read as over REST, unless our own proxy refused);
         `silence_s` without a message is a FeedError; an exception raised by the callback is the
         caller's own bug and passes through unchanged instead of posing as a feed failure."""
         sink_error: BaseException | None = None
@@ -417,7 +440,7 @@ class BinanceSource(BaseSource):
             if exc is sink_error:
                 raise
             if _status(exc) == 403 and not _from_proxy(exc):
-                raise _waf_limited(self.name, _headers(exc)) from exc
+                raise _refused_403(self.name, _headers(exc), _body_text(exc)) from exc
             raise ws_error(exc, self.name) from exc
 
     def _agg_trade(self, raw: Any, wanted: dict[str, str], now: float) -> list[tuple[str, Trade]]:
@@ -632,8 +655,33 @@ def _decode(raw: Any) -> Any:
         return None
 
 
+async def _refusal_text(resp: httpx.Response) -> str:
+    """The first REFUSAL_BODY bytes of a refusal as text; "" when they cannot be read."""
+    try:
+        body, _ = await _read_upto(resp, REFUSAL_BODY)
+    except httpx.HTTPError:
+        return ""
+    return body.decode("utf-8", "replace")
+
+
+def _body_text(exc: BaseException) -> str:
+    """The start of a refused handshake's body as text (websockets' InvalidStatus keeps it), else ""."""
+    body = getattr(getattr(exc, "response", None), "body", b"") or b""
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body[:REFUSAL_BODY]).decode("utf-8", "replace")
+    return body[:REFUSAL_BODY] if isinstance(body, str) else ""
+
+
+def _refused_403(name: str, headers: Any, body: str) -> FeedError:
+    """HTTP 403 from Binance: Blocked when the body names a restricted region (base.classify_http's rule,
+    which a CloudFront geo-block page meets), else the documented WAF limit (_waf_limited)."""
+    if classify_http(403, body) == "blocked":
+        return Blocked(f"{name}: blocked in this region (HTTP 403)")
+    return _waf_limited(name, headers)
+
+
 def _waf_limited(name: str, headers: Any) -> RateLimited:
-    """HTTP 403 from Binance: its WAF limit (documented), a rate limit and never a region block. The
+    """HTTP 403 from Binance without a region in its body: its WAF limit (documented), a rate limit. The
     wait is its Retry-After read as for any rate limit (delay-seconds, or an HTTP date measured against
     the answer's own Date; at most an hour), else WAF_BACKOFF_S. Unreadable headers (none, or a
     Retry-After sent twice) count as no Retry-After."""

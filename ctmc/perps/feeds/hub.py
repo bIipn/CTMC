@@ -17,8 +17,10 @@ and the hub is where that series is kept honest:
 * When the venue's trade stream and its REST have both failed for venue_failover_s, the next venue
   in sources.bars that answers takes over (sink.on_venue), and every range the old venue can no
   longer fill is reported lost at once: bars of two venues never meet in one range.
-* Every configured liquidation source runs at the same time; a blocked one waits
-  blocked_retry_hours while the others keep running.
+* Every configured liquidation source runs at the same time.
+* A source that refuses this region (HTTP 451, or a 403 whose body names the region) is off for the rest
+  of the run, for bars and liquidations alike: it is logged once and asked nothing more, a bar venue fails
+  over at once instead of after venue_failover_s, and status() and blocked() show it until a restart.
 
 Memory is bounded. HOLD_MAX trades per symbol are held while a backfill runs: a held trade takes
 about 250 bytes, so the cap is about 5 MB per symbol, over three minutes of a busy BTC stream at
@@ -218,7 +220,7 @@ def _error_text(exc: BaseException) -> str:
 def _blocked_detail(exc: BaseException | str) -> str:
     """The owner-facing text for a region block, keeping the venue's HTTP status (451 by default)."""
     found = _HTTP_CODE.search(str(exc))
-    return f"blocked in this region (HTTP {found.group(1) if found else '451'})"
+    return f"blocked in this region (HTTP {found.group(1) if found else '451'}); skipped until restart"
 
 
 def _retry_after(exc: BaseException) -> float:
@@ -350,8 +352,8 @@ def _settings(pcfg: Any) -> dict:
     symbols = pcfg.get("symbols") if isinstance(pcfg.get("symbols"), (list, tuple)) else SYMBOLS
     symbols = [s for s in symbols if isinstance(s, str)]
     return {"bars": names("bars"), "liqs": names("liquidations"), "failover_s": seconds("venue_failover_s"),
-            "buffer_s": seconds("gap_buffer_s"), "blocked_s": seconds("blocked_retry_hours") * 3600.0,
-            "stale": stale, "symbols": [s for s in dict.fromkeys(symbols) if s in SYMBOLS] or list(SYMBOLS)}
+            "buffer_s": seconds("gap_buffer_s"), "stale": stale,
+            "symbols": [s for s in dict.fromkeys(symbols) if s in SYMBOLS] or list(SYMBOLS)}
 
 
 def _build(name: str, http: Any, connect: Connect | None, clock: Callable[[], float]) -> Any:
@@ -384,7 +386,6 @@ class FeedHub:
         self._liq_names: list[str] = cfg["liqs"]
         self._failover_s: float = cfg["failover_s"]
         self._buffer_s: float = cfg["buffer_s"]
-        self._blocked_s: float = cfg["blocked_s"]
         self._stale: dict[str, float] = cfg["stale"]
         self._default_symbols: list[str] = cfg["symbols"]
         if sources is None:
@@ -396,8 +397,7 @@ class FeedHub:
         self._sources: dict[str, Any] | None = None
         self._unavailable: dict[str, str] = {}         # source -> why it cannot be used
         self._health: dict[tuple[str, str], _Health] = {}
-        self._blocked_until: dict[str, float] = {}
-        self._blocked_text: dict[str, str] = {}
+        self._blocked_text: dict[str, str] = {}        # source -> why it is off for the rest of the run
         self._pause_until: dict[str, float] = {}
         self._states: dict[str, _Sym] = {}
         self._symbols: list[str] = []
@@ -427,8 +427,8 @@ class FeedHub:
 
     async def choose_venue(self) -> str | None:
         """Probe sources.bars in order with a small candles request; the first that answers becomes
-        the bar venue and is returned. A blocked source is skipped until blocked_retry_hours have
-        passed. None when no source answers (the current venue, if any, is kept)."""
+        the bar venue and is returned. A source that refused this region is skipped without a request
+        for the rest of the run. None when no source answers (the current venue, if any, is kept)."""
         self._ensure_sources()
         for name in self._bar_names:
             if await self._probe(name):
@@ -541,14 +541,21 @@ class FeedHub:
 
     def liq_sources(self) -> dict[str, float]:
         """{source: connected since} for each liquidation stream that is up: it delivered a message,
-        or it has stayed connected LIQ_SETTLE_S without failing."""
+        or it has stayed connected LIQ_SETTLE_S without failing. A source blocked in this region never
+        counts, even while a connection it opened before the block is still winding down."""
         now = self.clock()
         out: dict[str, float] = {}
         for name in self._liq_names:
             since = self._liq_up.get(name)
-            if since is not None and (name in self._liq_heard or now - since >= LIQ_SETTLE_S):
+            if since is not None and not self._is_blocked(name) \
+                    and (name in self._liq_heard or now - since >= LIQ_SETTLE_S):
                 out[name] = since
         return out
+
+    def blocked(self) -> dict[str, str]:
+        """{source: why} for every source that refused this region, for example {"binance": "blocked in
+        this region (HTTP 451); skipped until restart"}. Such a source stays off until the hub restarts."""
+        return dict(self._blocked_text)
 
     # -- sources ---------------------------------------------------------------------------------
 
@@ -598,16 +605,17 @@ class FeedHub:
     # -- blocks, rate limits and REST health -----------------------------------------------------
 
     def _is_blocked(self, name: str, now: float | None = None) -> bool:
-        return self._blocked_until.get(name, 0.0) > (self.clock() if now is None else now)
+        """True once `name` refused this region: it stays off for the rest of the run (`now` is unused)."""
+        return name in self._blocked_text
 
     def _block(self, name: str, exc: BaseException) -> None:
-        """Skip a source that refuses this region for blocked_retry_hours (a skipped call extends nothing)."""
-        if isinstance(exc, _StillBlocked):
+        """Turn off a source that refuses this region for the rest of the run, logged once. A venue that
+        refuses a region does not change its mind within hours, and asking again would only knock on a
+        closed door (a silent websocket, in Binance's case) while the status flips between states."""
+        if isinstance(exc, _StillBlocked) or name in self._blocked_text:
             return
-        self._blocked_until[name] = self.clock() + self._blocked_s
         self._blocked_text[name] = _blocked_detail(exc)
-        log.warning("perps source %s refuses this region (%s); next try in %.1f h",
-                    name, self._blocked_text[name], self._blocked_s / 3600.0)
+        log.warning("perps source %s is %s", name, self._blocked_text[name])
 
     async def _rest(self, name: str, kind: str, fn: Callable[..., Awaitable[Any]], *args: Any,
                     limit: float = REST_TIMEOUT_S) -> Any:
@@ -825,17 +833,16 @@ class FeedHub:
     async def _supervise(self, source: str, kind: str, attempt: Callable[[], Awaitable[None]],
                          on_fail: Callable[[BaseException], None] | None = None,
                          progress: tuple[str, str] | None = None) -> None:
-        """Run one feed forever. After a failure it restarts in 1 s doubling to 60 s (back to 1 s once it
-        delivered again), at least 30 s after a rate limit (or retry_after), and blocked_retry_hours
-        after a region block. A kind the source turns out not to serve is not asked for again."""
+        """Run one feed until the run ends. After a failure it restarts in 1 s doubling to 60 s (back to 1 s
+        once it delivered again), at least 30 s after a rate limit (or retry_after). It stops for good when
+        the source is blocked in this region (here or by any other call) or turns out not to serve the kind."""
         key = progress or (source, kind)
         delay = BACKOFF_START_S
         while True:
-            now = self.clock()
-            blocked = self._blocked_until.get(source, 0.0)
-            if blocked > now:
-                await self.sleep(blocked - now)
-                continue
+            if self._is_blocked(source):
+                h = self._h(source, kind)
+                h.ok, h.error = False, self._blocked_text[source]
+                return
             before = self._progress.get(key, 0)
             try:
                 await attempt()
@@ -931,6 +938,17 @@ class FeedHub:
             if current is not None and current != venue and self._src(current) is not None:
                 return current, f"bar venue changed from {venue} to {current}"
             now = self.clock()
+            if self._is_blocked(venue):
+                # blocked for the rest of the run: no reason to wait venue_failover_s for it to come back
+                if now < self._next_failover:
+                    continue
+                new = await self._failover_target(venue)
+                if new is not None:
+                    return new, f"{venue} is {self._blocked_text[venue]}; bars now come from {new}"
+                self._next_failover = self.clock() + self._failover_s
+                self._log_once(f"failover:{venue}", logging.WARNING,
+                               "perps bar venue %s is blocked in this region and no other venue answers", venue)
+                continue
             # the stream keeps failing (not merely quiet on a live connection) and nothing asked REST lately
             if self._stream_down_since is not None and not self._stream_up \
                     and now - (self._rest_seen or 0.0) >= REST_CHECK_S:

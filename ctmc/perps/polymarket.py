@@ -4,6 +4,11 @@ PolymarketWatch polls the public gamma markets list, keeps the busiest markets p
 group, snapshots their prices every poll in data/perps-intel.sqlite (shared with news.py) and answers
 `features` (Snapshot.polymarket) and `top` (the desk report). Nothing here trades or signs anything.
 
+Gamma serves at most 100 rows per answer whatever `limit` asks (live, 2026-12-18: limit=200 gave 100),
+so a poll asks for PAGE_ROWS and follows a full page with one more, for the 200 busiest markets. Both
+answer shapes are read: the legacy list of `/markets` (deprecated by Polymarket, still served; the next
+page by `offset`) and `{"markets": [...], "next_cursor": "..."}` of `/markets/keyset` (by `after_cursor`).
+
 Market rows are untrusted: `outcomes` and `outcomePrices` arrive as JSON-encoded strings and are parsed
 defensively, prices must be finite and within 0..1, volumes finite and not negative, questions are
 length-limited and stripped of control characters, and nothing is ever treated as instructions or markup.
@@ -29,15 +34,18 @@ from ctmc.perps.news import (_WAITS_KEY, DAY, _clean_text, _crash_detail, _db_de
                              _save_health, _Schedule, _section, _stale_limits, _stored_health, _stored_number,
                              _stored_waits, _Unreadable, _url_setting, _waits_json, _whole)
 
-MARKETS_BYTES = 8_000_000
-MARKET_ROWS_CAP = 1000                    # rows read from one answer (the request asks for 200)
+MARKETS_BYTES = 8_000_000                 # per answer: a live page of 100 rows is about 0.8 MB
+MARKET_ROWS_CAP = 1000                    # rows read from one answer (the request asks for PAGE_ROWS)
+PAGE_ROWS = 100                           # gamma's own cap per answer; a full page is followed by one more
 SNAPSHOT_DAYS = 7
 COIN_GROUPS = ("btc", "eth", "sol")       # markets ending within a day leave these: they are priced off spot
 FED_GROUP = "fed"                         # fed_cut_next comes from this group
 FED_CUT_KEPT = 20                         # cut candidates remembered per poll
 FEATURE_KEYS = ("fed_cut_next", "fed_cut_d24h")   # features() keys a group name must not hide
 HOUR = 3600.0
-PARAMS = {"active": "true", "closed": "false", "order": "volume24hr", "ascending": "false", "limit": "200"}
+PARAMS = {"active": "true", "closed": "false", "order": "volume24hr", "ascending": "false",
+          "limit": str(PAGE_ROWS)}
+_CURSOR = re.compile(r"[A-Za-z0-9._~+/=-]{1,2048}")   # keyset cursors are base64url text (259 chars live)
 _NONWORD = re.compile(r"[\W_]+")
 _CUT = re.compile(r"\b(?:cut|decrease)", re.IGNORECASE)
 
@@ -113,22 +121,33 @@ def _market(row: Any) -> dict | None:
             "end_ts": _iso_ts(row.get("endDate"), date_only=True)}
 
 
-def parse_markets(body: bytes | str) -> tuple[list[dict], int]:
-    """The gamma markets answer -> ([{"id", "question", "price", "vol24", "end_ts"}], rows skipped).
+def _page(body: bytes | str) -> tuple[list, dict[str, str] | None]:
+    """One gamma answer -> (its rows, the query that asks for the page after it, or None).
 
-    `price` is the first outcome's price; an unknown volume or end date stays None. The first row of a
-    repeated id wins. Raises ValueError with a plain reason when the answer as a whole is unusable.
+    `/markets` answers a list (the next page: `offset`); `/markets/keyset` answers {"markets": [...],
+    "next_cursor": "..."} (the next page: `after_cursor`, none without a cursor of the expected shape).
+    Raises ValueError with a plain reason when the answer as a whole is unusable.
     """
     try:
-        rows = json.loads(body)
+        data = json.loads(body)
     except (ValueError, RecursionError, TypeError):
         raise ValueError("answer is not valid JSON") from None
-    if not isinstance(rows, list):
+    if isinstance(data, list):
+        rows, after = data, {"offset": str(len(data))}
+    elif isinstance(data, dict) and isinstance(data.get("markets"), list):
+        rows, cursor = data["markets"], data.get("next_cursor")
+        after = {"after_cursor": cursor} if isinstance(cursor, str) and _CURSOR.fullmatch(cursor) else None
+    else:
         raise ValueError("answer is not a list of markets")
     if not rows:
         raise ValueError("answer has no markets")
+    return rows, after
+
+
+def _read_rows(rows: list, ids: set[str]) -> tuple[list[dict], int]:
+    """The readable markets among `rows` whose id is not in `ids` yet (added as they are read), and how
+    many rows were skipped (unreadable, closed, a repeated id, or past MARKET_ROWS_CAP)."""
     markets: list[dict] = []
-    ids: set[str] = set()
     skipped = max(0, len(rows) - MARKET_ROWS_CAP)
     for row in rows[:MARKET_ROWS_CAP]:
         market = _market(row)
@@ -137,6 +156,18 @@ def parse_markets(body: bytes | str) -> tuple[list[dict], int]:
             continue
         ids.add(market["id"])
         markets.append(market)
+    return markets, skipped
+
+
+def parse_markets(body: bytes | str) -> tuple[list[dict], int]:
+    """One gamma markets answer -> ([{"id", "question", "price", "vol24", "end_ts"}], rows skipped).
+
+    Either shape (_page). `price` is the first outcome's price; an unknown volume or end date stays None.
+    The first row of a repeated id wins. Raises ValueError with a plain reason when the answer as a
+    whole is unusable.
+    """
+    rows, _ = _page(body)
+    markets, skipped = _read_rows(rows, set())
     if not markets:
         raise ValueError(f"no readable markets in the answer (0 of {len(rows)} rows)")
     return markets, skipped
@@ -271,6 +302,31 @@ class PolymarketWatch:
         cuts.sort(key=lambda m: (m["end_ts"], *_by_volume(m)))
         return ranked, cuts[:FED_CUT_KEPT]
 
+    async def _read(self) -> tuple[list[dict], int, str]:
+        """The busiest markets from up to two answers: (markets, rows skipped, a note for the status).
+
+        The first answer failing fails the poll (_Failure, ValueError). A full first page is followed by
+        the next one; that one failing keeps the first page, keeps any wait it asked for (429, region
+        block) and is named in the note. Of an id on both pages the first page's row wins.
+        """
+        rows, after = _page(await _get(self.http, self._url, MARKETS_BYTES, params=PARAMS))
+        ids: set[str] = set()
+        markets, skipped = _read_rows(rows, ids)
+        if not markets:
+            raise ValueError(f"no readable markets in the answer (0 of {len(rows)} rows)")
+        if len(rows) != PAGE_ROWS or after is None:
+            return markets, skipped, ""
+        try:
+            more, _ = _page(await _get(self.http, self._url, MARKETS_BYTES, params={**PARAMS, **after}))
+        except _Failure as failure:
+            if failure.wait_s > 0:
+                self._wait_until = self.clock() + failure.wait_s
+            return markets, skipped, f"page 2 failed: {failure.detail}"
+        except ValueError as exc:
+            return markets, skipped, f"page 2 failed: {exc}"
+        extra, dropped = _read_rows(more, ids)
+        return markets + extra, skipped + dropped, ""
+
     async def poll(self) -> int:
         """Fetch the markets list, keep the busiest per group and snapshot their prices; returns markets kept."""
         if self.http is None:
@@ -280,7 +336,7 @@ class PolymarketWatch:
             self._outcome = False
             return 0
         try:
-            markets, skipped = parse_markets(await _get(self.http, self._url, MARKETS_BYTES, params=PARAMS))
+            markets, skipped, note = await self._read()
         except _Failure as failure:
             if failure.wait_s > 0:
                 self._wait_until = self.clock() + failure.wait_s
@@ -298,6 +354,8 @@ class PolymarketWatch:
         summary = f"{count} market{'' if count == 1 else 's'} kept ({len(markets)} read)"
         if skipped:
             summary += f"; {skipped} row{'' if skipped == 1 else 's'} skipped"
+        if note:
+            summary += f"; {note}"
         health = _Health(t, "", summary, True)
         try:
             with self._db.tx() as conn:

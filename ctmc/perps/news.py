@@ -922,6 +922,7 @@ def _stored_health(db: _IntelDB, table: str, kind: str) -> _Health | None:
 
 
 _WAITS_KEY = "waits"                     # meta key: {url: our clock time before which it is not asked again}
+_CAL_END_KEY = "calendar_until"          # meta key: the end of the New York days the last good answer covered
 
 
 def _save_health(db: _IntelDB, table: str, kind: str, health: _Health, waits: str | None = None) -> None:
@@ -1059,7 +1060,13 @@ class NewsMonitor:
             _save_health(self._db, "news_meta", kind, self._health[kind], waits)
 
     async def poll_calendar(self) -> int:
-        """Fetch this week's calendar and replace the New York days it covers; returns the events kept."""
+        """Fetch this week's calendar and replace the New York days it covers; returns the events kept.
+
+        The end of those days is saved with them (news_meta "calendar_until"): Forex Factory answers with
+        one week only (Sunday to Friday rows, New York time), and an answer fetched just before the week
+        turns over is still a fresh answer about the past week, so upcoming() reads a later `now` as
+        unknown rather than as a week without releases.
+        """
         if self.http is None:
             return 0
         url = self._cal_url
@@ -1087,6 +1094,7 @@ class NewsMonitor:
                 conn.executemany("INSERT OR REPLACE INTO news_calendar (ts, title, impact, kind) VALUES (?, ?, ?, ?)",
                                  [(e["ts"], e["title"], e["impact"], e["kind"]) for e in kept])
                 conn.execute("DELETE FROM news_calendar WHERE ts < ?", (now - CALENDAR_DAYS * DAY,))
+                _put_meta(conn, "news_meta", _CAL_END_KEY, json.dumps(hi))    # with the rows it describes
                 _put_meta(conn, "news_meta", "calendar", health.to_json())
                 _put_meta(conn, "news_meta", _WAITS_KEY, _waits_json(self._wait_until, now))
         except sqlite3.Error as exc:
@@ -1211,16 +1219,42 @@ class NewsMonitor:
             return False
         return self.clock() - health.last_ok <= self._stale[kind]
 
+    def _calendar_end(self) -> float | None:
+        """The end of the New York days the last good calendar answer covered; None when no answer saved
+        one (a file written before the key existed, whose rows are answered as before). Raises _Unreadable
+        for a value this code does not write, sqlite3.Error when the file cannot be read."""
+        rows = self._db.rows("SELECT value FROM news_meta WHERE key = ?", (_CAL_END_KEY,))
+        if not rows:
+            return None
+        text = rows[0][0]
+        try:
+            value = json.loads(text) if isinstance(text, str) and len(text) <= 100 else None
+        except (ValueError, RecursionError):
+            value = None
+        end = _json_number(value)
+        if end is None:
+            raise _Unreadable("the stored calendar coverage")
+        return end
+
     def upcoming(self, now: float, hours: float = 24) -> list[dict] | None:
         """Stored events with now - after_min <= ts <= now + hours, oldest first; None = unknown.
 
         None, never [], when the calendar was never fetched, cannot be read, or its last successful poll
-        is older than stale_after_s["calendar"] on this monitor's clock; [] means fresh with nothing in
-        range. The lower bound keeps an event whose after-window still covers `now`.
+        is older than stale_after_s["calendar"] on this monitor's clock, and when `now` is at or past the
+        end of the New York days the last good answer covered (Forex Factory publishes one week at a
+        time: until the new week's answer arrives, a fresh copy of the old one says nothing about it);
+        [] means fresh with nothing in range. The lower bound keeps an event whose after-window still
+        covers `now`. A long `hours` can reach past the covered days: rows there are only those stored.
         """
         now = _finite(now, "now")
         hours = _finite(hours, "hours", nonneg=True)
         if not self._fresh("calendar"):
+            return None
+        try:
+            end = self._calendar_end()
+        except (sqlite3.Error, _Unreadable):
+            return None
+        if end is not None and now >= end:
             return None
         try:
             rows = self._db.rows("SELECT ts, title, impact, kind FROM news_calendar "

@@ -441,6 +441,55 @@ def test_upcoming_is_none_when_the_stored_calendar_cannot_be_read(tmp_path):
     mon.close()
 
 
+def test_upcoming_is_none_past_the_days_the_last_answer_covered(tmp_path):
+    """Forex Factory answers with one New York week (live answer of 2026-12-18: Sunday 16:30 to Friday 10:00
+    New York time). A copy of the old week fetched just before the turn is fresh for a day yet says nothing
+    about the new week: upcoming() is None there (EventCalendar falls back), never "no releases"."""
+    path = tmp_path / "perps-intel.sqlite"
+    clock = Clock(datetime(2026, 12, 20, 23, 0, tzinfo=NY).timestamp())     # Sunday night: FF still on last week
+    web = Web({CAL_URL: (200, json.dumps(WEEK))})                            # rows Mon Dec 14 .. Fri Dec 18
+    mon = monitor(tmp_path, web, clock)
+    assert run(mon.poll_calendar()) == 6 and status(mon)["calendar"].ok
+    cal = EventCalendar(PERPS_DEFAULTS["events"])
+    covered_end = datetime(2026, 12, 19, tzinfo=NY).timestamp()             # midnight after the last row's day
+    monday_ism = datetime(2026, 12, 21, 10, 0, tzinfo=NY).timestamp()
+    assert mon.upcoming(covered_end - 1) == []                               # Friday 23:59:59: known, nothing left
+    assert [e["title"] for e in mon.upcoming(PCE)] == [PCE_TITLE, UOM_TITLE]   # the old week still answers
+    assert len(mon.upcoming(utc(2026, 12, 13), 24 * 7)) == 6                # a moment before its first day too
+    assert mon.upcoming(covered_end) is None and mon.upcoming(clock.now) is None
+    assert mon.upcoming(monday_ism - 30 * M) is None
+    assert cal.state(monday_ism - 20 * M, mon.upcoming(monday_ism - 20 * M))["source"] == "fixed_windows"
+    reader = NewsMonitor(ncfg(), None, path, clock=clock)                    # the desk reads the same answer
+    assert reader.upcoming(monday_ism - 30 * M) is None and len(reader.upcoming(PCE)) == 2
+
+    # the new week arrives: Monday is known again, and the old week's rows stay
+    web.routes[CAL_URL] = (200, json.dumps([ff("ISM Manufacturing PMI", "USD", "2026-12-21T10:00:00-05:00", "High"),
+                                            ff("Christmas Day", "USD", "2026-12-25T00:00:00-05:00", "Holiday")]))
+    clock.now += H
+    assert run(mon.poll_calendar()) == 1
+    assert [e["title"] for e in mon.upcoming(monday_ism - 30 * M)] == ["ISM Manufacturing PMI"]
+    assert [e["title"] for e in reader.upcoming(monday_ism - 30 * M)] == ["ISM Manufacturing PMI"]
+    assert cal.state(monday_ism - 5 * M, mon.upcoming(monday_ism - 5 * M))["source"] == "forexfactory"
+    assert [e["title"] for e in mon.upcoming(PCE)] == [PCE_TITLE, UOM_TITLE]
+    assert mon.upcoming(datetime(2026, 12, 26, tzinfo=NY).timestamp()) is None   # past Friday Dec 25 again
+
+    # a cache that serves the old week once more: unknown again, until the new week comes back
+    web.routes[CAL_URL] = (200, json.dumps(WEEK))
+    clock.now += H
+    assert run(mon.poll_calendar()) == 6
+    assert mon.upcoming(monday_ism - 30 * M) is None
+
+    raw = sqlite3.connect(path, isolation_level=None)
+    raw.execute("DELETE FROM news_meta WHERE key = 'calendar_until'")        # a file from before the key existed
+    assert [e["title"] for e in mon.upcoming(monday_ism - 30 * M)] == ["ISM Manufacturing PMI"]
+    for junk in ("'soon'", "'1e999'", "'[1]'", "'true'"):                    # anything else: unknown
+        raw.execute(f"INSERT OR REPLACE INTO news_meta (key, value) VALUES ('calendar_until', {junk})")
+        assert mon.upcoming(PCE) is None and reader.upcoming(PCE) is None, junk
+    raw.close()
+    reader.close()
+    mon.close()
+
+
 @pytest.mark.parametrize("over, words", [
     ({"after_min": -1}, "after_min"),
     ({"after_min": float("nan")}, "after_min"),

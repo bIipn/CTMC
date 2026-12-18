@@ -279,7 +279,7 @@ def test_candles_keep_the_range_in_time_order_without_duplicates():
     assert bars[-1].o == 200.0                              # the first copy of a bar wins
 
 
-@pytest.mark.parametrize("tf", ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"])
+@pytest.mark.parametrize("tf", ["1m", "5m", "15m", "30m", "1h", "4h", "1d"])
 def test_candles_ask_for_every_venue_interval(tf):
     info = Info([])
     assert run(info.source(T0).candles("BTC", tf, T0 - 10 * D, T0)) == []
@@ -294,36 +294,16 @@ def test_candles_refuse_other_intervals(tf):
     assert info.bodies == []
 
 
-def test_monthly_bars_close_at_the_calendar_month_end():
-    nov, dec, jan = 1_793_491_200, 1_796_083_200, 1_798_761_600      # 2026-11-01, 2026-12-01, 2027-01-01 UTC
-    rows = [candle(nov, tf="1M"), candle(dec, tf="1M")]
-    assert [b.t for b in run(Info(rows).source(T0).candles("BTC", "1M", nov, jan))] == [nov]
-    assert [b.t for b in run(Info(rows).source(jan - 1).candles("BTC", "1M", nov, jan))] == [nov]
-    assert [b.t for b in run(Info(rows).source(jan).candles("BTC", "1M", nov, jan))] == [nov, dec]
-
-
-def test_a_leap_february_closes_on_the_first_of_march():
-    feb, mar = 1_832_976_000, 1_835_481_600                            # 2028-02-01, 2028-03-01 UTC
-    rows = [candle(feb, tf="1M")]
-    assert run(Info(rows).source(mar - M).candles("BTC", "1M", feb, mar)) == []       # Feb 29, 23:59
-    assert [b.t for b in run(Info(rows).source(mar).candles("BTC", "1M", feb, mar))] == [feb]
-
-
-def test_monthly_bars_must_open_on_the_first_of_a_utc_month():
-    # a calendar-month bar opens on the 1st at 00:00 UTC; one that opens mid-month is malformed, and judging it
-    # closed at the next 1st would hand out a bar still forming (models.Bar: t aligned to the timeframe)
-    nov, dec = 1_793_491_200, 1_796_083_200                            # 2026-11-01, 2026-12-01 UTC
-    rows = [candle(nov, tf="1M"), candle(nov + 14 * D, tf="1M"), candle(nov + H, tf="1M")]
-    src = Info(rows).source(dec + 1)
-    assert [b.t for b in run(src.candles("BTC", "1M", nov - 40 * D, dec + 40 * D))] == [nov]
-    assert src.dropped == {"candles": 2}
-
-
-def test_weekly_bars_close_seven_days_after_they_open():
-    w1, w2 = 1_796_601_600, 1_797_206_400                              # Mondays 2026-12-07 and 2026-12-14
-    rows = [candle(w1, tf="1w"), candle(w2, tf="1w")]
-    assert [b.t for b in run(Info(rows).source(T0).candles("BTC", "1w", w1, T0))] == [w1]
-    assert [b.t for b in run(Info(rows).source(w2 + 7 * D).candles("BTC", "1w", w1, T0))] == [w1, w2]
+@pytest.mark.parametrize("tf", ["1w", "1M"])
+def test_weekly_and_monthly_bars_are_refused_before_any_request(tf):
+    """Seen live in December 2026 (tests/fixtures/perps_live_hyperliquid_candles_weekly.json and _monthly.json):
+    the venue's 1w bars open on Thursdays (epoch weeks) and its 1M bars are 30-day periods counted from the epoch.
+    The desk's weeks open Monday and its months are calendar months (models.TF_SECONDS), both built from 1d
+    bars (bars.py), so such bars must never reach it as 1w or 1M."""
+    info = Info([candle(T0 - 7 * D, tf=tf)])
+    with pytest.raises(ValueError, match="Monday weeks and calendar months"):
+        run(info.source(T0).candles("BTC", tf, T0 - 400 * D, T0))
+    assert info.bodies == []
 
 
 def test_daily_bars_stay_on_utc_midnight_across_a_dst_change():
@@ -592,13 +572,28 @@ def test_book_drops_and_counts_malformed_levels_and_sorts_best_first():
 
 
 def test_book_side_whose_snapshots_disagree_keeps_the_aggregated_levels():
-    # between the two requests the bids fell by more than a step: the exact best no longer lies in the first
-    # aggregated step, so that side stays as aggregated; the ask side still lines up and takes the exact price
+    # between the two requests the bids moved by more than a step: the exact best (104090) is no better than
+    # the second aggregated level (104100), so that side stays as aggregated; the asks take the exact price
     fine = l2([(104090.0, 1.0)], [(104250.0, 1.0)])
     coarse = l2([(104200.0, 5.0), (104100.0, 6.0), (104000.0, 7.0)], [(104300.0, 8.0), (104400.0, 9.0)])
     book = run(Info(by_figures(fine, coarse)).source().book("BTC"))
     assert book.bids == [(104200.0, 5.0), (104100.0, 6.0), (104000.0, 7.0)]
     assert book.asks == [(104250.0, 8.0), (104400.0, 9.0)]
+
+
+def test_book_side_moved_by_less_than_a_step_still_takes_the_exact_best():
+    # the book fell by about a step between the two requests (live, the requests are one round trip apart):
+    # the exact best bid 104350 is outside the first aggregated step [104200, 104300) but still better than
+    # the second level, so it takes the first level's place with that level's size. Keeping the aggregated
+    # 104200 instead would show a 151-dollar spread for a one-dollar one; the exact spread stays.
+    fine = l2([(104350.0, 1.0)], [(104351.0, 2.0)])
+    coarse = l2([(104200.0, 5.0), (104100.0, 6.0)], [(104300.0, 8.0), (104400.0, 9.0)])
+    info = Info(by_figures(fine, coarse))
+    book = run(info.source().book("BTC"))
+    assert len(info.bodies) == 2
+    assert book.bids == [(104350.0, 5.0), (104100.0, 6.0)]
+    assert book.asks == [(104351.0, 8.0), (104400.0, 9.0)]
+    assert book.spread_frac == pytest.approx(1.0 / 104350.5)
 
 
 def test_book_refusal_on_the_aggregated_request_is_raised():

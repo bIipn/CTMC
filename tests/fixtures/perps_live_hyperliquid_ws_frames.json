@@ -1,0 +1,26 @@
+{
+ "note": "Frames received from wss://api.hyperliquid.xyz/ws in December 2026, in order: subscribing to trades for BTC, ETH and SOL, a ping, a bad subscription and a non-JSON message. users and hash are placeholders and trade ids are made up; everything else is as received.",
+ "sent": [
+  "{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"BTC\"}}",
+  "{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"ETH\"}}",
+  "{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"SOL\"}}",
+  "{\"method\":\"ping\"}",
+  "{\"method\":\"subscribe\",\"subscription\":{\"type\":\"bogus\"}}",
+  "not json",
+  "{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"NOTACOIN\"}}"
+ ],
+ "received": [
+  "{\"channel\":\"subscriptionResponse\",\"data\":{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"BTC\"}}}",
+  "{\"channel\":\"trades\",\"data\":[{\"coin\":\"BTC\",\"side\":\"A\",\"px\":\"45549.0\",\"sz\":\"0.0009\",\"time\":1797613003941,\"hash\":\"HASH_1\",\"tid\":70011,\"users\":[\"USER_A\",\"USER_B\"]},{\"coin\":\"BTC\",\"side\":\"A\",\"px\":\"45549.0\",\"sz\":\"0.0041\",\"time\":1797613004009,\"hash\":\"HASH_2\",\"tid\":70022,\"users\":[\"USER_B\",\"USER_A\"]},{\"coin\":\"BTC\",\"side\":\"A\",\"px\":\"45549.0\",\"sz\":\"0.00881\",\"time\":1797613004009,\"hash\":\"HASH_2\",\"tid\":70023,\"users\":[\"USER_A\",\"USER_B\"]}]}",
+  "{\"channel\":\"subscriptionResponse\",\"data\":{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"ETH\"}}}",
+  "{\"channel\":\"trades\",\"data\":[{\"coin\":\"ETH\",\"side\":\"B\",\"px\":\"1505.1\",\"sz\":\"0.0078\",\"time\":1797612999048,\"hash\":\"HASH_2\",\"tid\":70021,\"users\":[\"USER_A\",\"USER_B\"]},{\"coin\":\"ETH\",\"side\":\"A\",\"px\":\"1505.0\",\"sz\":\"3.0256\",\"time\":1797612999183,\"hash\":\"HASH_3\",\"tid\":70032,\"users\":[\"USER_B\",\"USER_A\"]},{\"coin\":\"ETH\",\"side\":\"A\",\"px\":\"1505.0\",\"sz\":\"0.0749\",\"time\":1797612999183,\"hash\":\"HASH_4\",\"tid\":70043,\"users\":[\"USER_A\",\"USER_B\"]}]}",
+  "{\"channel\":\"subscriptionResponse\",\"data\":{\"method\":\"subscribe\",\"subscription\":{\"type\":\"trades\",\"coin\":\"SOL\"}}}",
+  "{\"channel\":\"trades\",\"data\":[{\"coin\":\"SOL\",\"side\":\"A\",\"px\":\"56.99\",\"sz\":\"1.05\",\"time\":1797612960363,\"hash\":\"HASH_5\",\"tid\":70051,\"users\":[\"USER_A\",\"USER_B\"]},{\"coin\":\"SOL\",\"side\":\"A\",\"px\":\"56.99\",\"sz\":\"98.95\",\"time\":1797612960363,\"hash\":\"HASH_5\",\"tid\":70052,\"users\":[\"USER_B\",\"USER_A\"]},{\"coin\":\"SOL\",\"side\":\"A\",\"px\":\"56.981\",\"sz\":\"2.65\",\"time\":1797612963970,\"hash\":\"HASH_6\",\"tid\":70063,\"users\":[\"USER_A\",\"USER_B\"]}]}",
+  "{\"channel\":\"trades\",\"data\":[{\"coin\":\"BTC\",\"side\":\"A\",\"px\":\"45554.0\",\"sz\":\"0.00273\",\"time\":1797613010026,\"hash\":\"HASH_2\",\"tid\":70061,\"users\":[\"USER_A\",\"USER_B\"]},{\"coin\":\"BTC\",\"side\":\"A\",\"px\":\"45552.0\",\"sz\":\"0.00494\",\"time\":1797613010026,\"hash\":\"HASH_2\",\"tid\":70062,\"users\":[\"USER_B\",\"USER_A\"]}]}",
+  "{\"channel\":\"trades\",\"data\":[{\"coin\":\"ETH\",\"side\":\"B\",\"px\":\"1505.3\",\"sz\":\"0.0078\",\"time\":1797613010026,\"hash\":\"HASH_2\",\"tid\":70061,\"users\":[\"USER_A\",\"USER_B\"]}]}",
+  "{\"channel\":\"trades\",\"data\":[{\"coin\":\"SOL\",\"side\":\"B\",\"px\":\"56.971\",\"sz\":\"22.15\",\"time\":1797613011520,\"hash\":\"HASH_8\",\"tid\":70081,\"users\":[\"USER_A\",\"USER_B\"]},{\"coin\":\"SOL\",\"side\":\"B\",\"px\":\"56.971\",\"sz\":\"46.85\",\"time\":1797613011520,\"hash\":\"HASH_8\",\"tid\":70082,\"users\":[\"USER_B\",\"USER_A\"]}]}",
+  "{\"channel\":\"pong\"}",
+  "{\"channel\":\"error\",\"data\":\"Error parsing JSON into valid websocket request: {\\\"method\\\":\\\"subscribe\\\",\\\"subscription\\\":{\\\"type\\\":\\\"bogus\\\"}}\"}",
+  "{\"channel\":\"error\",\"data\":\"Error parsing JSON into valid websocket request: not json\"}"
+ ]
+}

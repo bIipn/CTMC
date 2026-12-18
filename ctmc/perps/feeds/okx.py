@@ -7,10 +7,15 @@ hub with the canonical symbols BTC, ETH and SOL. It serves no candles, trades, c
 (rest_reach_s = 0). Public market data only: no key, no signature, no order endpoint.
 
 OKX reports sizes in contracts, converted here to coins (BTC 0.01, ETH 0.1, SOL 1 per contract), and the
-bankruptcy price, not the fill. Everything the venue sends is untrusted: a row needs a known liquidated
-side, a finite positive price and size and a timestamp plausible on the injected clock; bad rows and
-unreadable messages are dropped and counted in `dropped`, and one bad message never ends the stream.
-Other instruments on the channel are skipped without counting: they are not ours, not malformed.
+bankruptcy price, not the fill. Each push carries one instrument and, as seen live in December 2026, a
+record can arrive long after its own time (20 minutes, and once a batch over an hour and a half old): it
+is passed on with the venue's time, so whoever totals liquidations by time must place it by that time,
+never by its arrival.
+
+Everything the venue sends is untrusted: a row needs a known liquidated side, a finite positive price and
+size and a timestamp plausible on the injected clock; bad rows and unreadable messages are dropped and
+counted in `dropped`, and one bad message never ends the stream. Other instruments on the channel are
+skipped without counting: they are not ours, not malformed.
 
 A handshake refusal maps through base.ws_error: HTTP 451, or a 403 whose body names the region, is
 Blocked; 429 and 418 are RateLimited, keeping the venue's Retry-After; a refusal by our own HTTP proxy, and
@@ -36,12 +41,15 @@ from ctmc.perps.feeds.base import (WS, BaseSource, Connect, FeedError, OnLiquida
                                    ts_seconds, ws_error)
 from ctmc.perps.models import SYMBOLS, Liquidation
 
-WS_URL = "wss://ws.okx.com:8443/ws/v5/public"
+# Port 443, not the 8443 OKX documents: 443 completes the same subscription and streams the same channel
+# (checked live in December 2026), and it also passes HTTPS proxies and firewalls that open no other port.
+WS_URL = "wss://ws.okx.com:443/ws/v5/public"
 PING_S = 25.0                      # OKX drops a connection that carries nothing for 30 s
 CHANNEL = "liquidation-orders"
 VENUE: dict[str, str] = {symbol: f"{symbol}-USDT-SWAP" for symbol in SYMBOLS}   # canonical -> OKX instId
-# Coins per contract (ctVal of each USDT swap; VERIFY against GET /api/v5/public/instruments if OKX
-# ever changes them). Decimal, so 13 ETH contracts are 1.3 ETH and not 1.3000000000000003.
+# Coins per contract (ctVal of each USDT swap), checked live in December 2026: the public open-interest
+# channel gives oiCcy / oi = 0.01, 0.1 and 1. Decimal, so 13 ETH contracts are 1.3 ETH and not
+# 1.3000000000000003. Liquidation sizes can be fractional contracts ("45.01").
 CONTRACT: dict[str, Decimal] = {"BTC": Decimal("0.01"), "ETH": Decimal("0.1"), "SOL": Decimal("1")}
 MAX_MESSAGE = 1_048_576            # characters read from one message; the channel carries every swap
 MAX_URL = 200

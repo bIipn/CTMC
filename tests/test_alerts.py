@@ -39,7 +39,7 @@ FARTCOIN = "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump"      # public token mi
 WIN = "9QvRgJU4orfQacN2jWQ9jzU4nLHWuVqi8RT1udnepump"
 WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"
 WATCH = {"WIF": WIF, "FARTCOIN": FARTCOIN, "WIN": WIN}
-DEX = "https://api.dexscreener.com/tokens/v1/solana/"
+DEX = "https://api.dexscreener.com/token-pairs/v1/solana/"   # + one mint
 KEYS = {"symbol", "mint", "price", "h1", "h24", "liquidity_usd", "url"}
 DATA_KEYS = KEYS - {"symbol", "mint"}
 ACFG = copy.deepcopy(PERPS_DEFAULTS["alerts"])      # meme 10% in 1h or 30% in 24h, perps 3%, 2 h cooldown, 8 an hour
@@ -60,7 +60,7 @@ def fake_mint(i: int) -> str:
 
 def pair(mint: str, *, price="1.23", h1=10.4, h24=18.0, liq=900_000.0,
          url="https://dexscreener.com/solana/main_pool", chain="solana", name="FARTCOIN") -> dict:
-    """A DexScreener tokens/v1 pair in the recorded shape (prices as strings, changes in percent)."""
+    """A DexScreener pair in the recorded shape (prices as strings, changes in percent)."""
     return {"chainId": chain, "dexId": "raydium", "url": url, "pairAddress": "PAIR_MAIN",
             "baseToken": {"address": mint, "name": name, "symbol": name},
             "quoteToken": {"address": "QUOTE_MINT", "name": "Wrapped SOL", "symbol": "SOL"},
@@ -75,7 +75,8 @@ def raw(body, status: int = 200):
 
 
 class Dex:
-    """A DexScreener tokens/v1 endpoint: answers with the given pairs for the mints asked, or `respond`."""
+    """A DexScreener pairs endpoint: answers with the given pairs whose base token is the mint (or one of
+    the comma-separated mints) in the path, or `respond`."""
 
     def __init__(self, pairs=(), *, respond=None) -> None:
         self.pairs = list(pairs)
@@ -157,8 +158,8 @@ def test_fetch_movers_keeps_the_most_liquid_pair_of_each_mint():
     assert (got["WIF"]["price"], got["WIF"]["h1"], got["WIF"]["h24"]) == (2.5, -1.25, 4.0)   # percent, as given
     assert got["WIN"] == {"symbol": "WIN", "mint": WIN, "price": None, "h1": None, "h24": None,
                           "liquidity_usd": None, "url": None}                  # no pair: unknown, never 0
-    assert len(dex.requests) == 1
-    assert dex.requests[0].method == "GET" and str(dex.requests[0].url) == DEX + ",".join([WIF, FARTCOIN, WIN])
+    assert [r.method for r in dex.requests] == ["GET"] * 3                   # one call per mint, in order
+    assert [str(r.url) for r in dex.requests] == [DEX + WIF, DEX + FARTCOIN, DEX + WIN]
 
 
 def test_fetch_movers_reads_the_recorded_dexscreener_shape():
@@ -173,35 +174,36 @@ def test_fetch_movers_reads_the_recorded_dexscreener_shape():
         assert m["liquidity_usd"] == r["liquidity"]["usd"] and m["url"] == r["url"]
 
 
-def test_fetch_movers_one_get_per_30_mints():
-    mints = [fake_mint(i) for i in range(65)]
+def test_fetch_movers_one_get_per_mint_at_most_30_a_round():
+    mints = [fake_mint(i) for i in range(32)]
     watch = {f"C{i}": m for i, m in enumerate(mints)}
     watch["DUP"] = mints[0]                       # a mint listed twice is asked once and reported under both names
-    dex = Dex([pair(mints[0], liq=1.0), pair(mints[64], price="0.5", liq=2.0)])
+    dex = Dex([pair(mints[0], liq=1.0), pair(mints[29], price="0.5", liq=2.0), pair(mints[31], liq=3.0)])
     rows = fetch_movers(dex.client(), watch)
-    assert [len(a) for a in dex.asked()] == [30, 30, 5]
-    assert sum(dex.asked(), []) == mints                                      # each once, in watchlist order
+    assert dex.asked() == [[m] for m in mints[:30]]                           # each once, in watchlist order
     assert all(r.url.scheme == "https" and r.url.host == "api.dexscreener.com" for r in dex.requests)
     got = by_symbol(rows)
-    assert len(rows) == 66 and got["C0"]["price"] == got["DUP"]["price"] == 1.23 and got["C64"]["price"] == 0.5
-    assert got["C1"]["price"] is None
+    assert len(rows) == 33 and got["C0"]["price"] == got["DUP"]["price"] == 1.23 and got["C29"]["price"] == 0.5
+    assert got["C1"]["price"] is None and got["C31"]["price"] is None        # past the 30 asked: unknown
     empty = Dex()
     assert fetch_movers(empty.client(), {}) == [] and fetch_movers(empty.client(), None) == []
     assert not empty.requests
 
 
-@pytest.mark.parametrize("respond", [
-    lambda r: httpx.Response(500, text="oops"),
-    lambda r: httpx.Response(429, headers={"retry-after": "5"}),
-    lambda r: httpx.Response(403, text="request blocked by cloudfront"),
-    lambda r: httpx.Response(302, headers={"location": "https://example.invalid/elsewhere"}),
-], ids=["500", "429", "403", "redirect"])
-def test_fetch_movers_failed_call_yields_none_never_zero(respond):
+@pytest.mark.parametrize("respond, calls", [
+    (lambda r: httpx.Response(500, text="oops"), 3),                          # this call's own error: the others go on
+    (lambda r: httpx.Response(404, text="not found"), 3),
+    (lambda r: httpx.Response(429, headers={"retry-after": "5"}), 1),         # true of every call: the round ends
+    (lambda r: httpx.Response(403, text="request blocked by cloudfront"), 1),
+    (lambda r: httpx.Response(451, text="unavailable here"), 1),
+    (lambda r: httpx.Response(302, headers={"location": "https://example.invalid/elsewhere"}), 1),
+], ids=["500", "404", "429", "403", "451", "redirect"])
+def test_fetch_movers_failed_call_yields_none_never_zero(respond, calls):
     dex = Dex(respond=respond)
     rows = fetch_movers(dex.client(), WATCH)
     assert [r["symbol"] for r in rows] == list(WATCH) and [r["mint"] for r in rows] == list(WATCH.values())
     assert all_unknown(rows)
-    assert len(dex.requests) == 1                                             # not retried, redirect not followed
+    assert len(dex.requests) == calls                                         # never retried, redirect not followed
 
 
 @pytest.mark.parametrize("exc", [httpx.ConnectError("refused"), httpx.ReadTimeout("slow"),
@@ -209,21 +211,26 @@ def test_fetch_movers_failed_call_yields_none_never_zero(respond):
 def test_fetch_movers_network_error_yields_none(exc):
     def respond(request):
         raise exc
-    rows = fetch_movers(Dex(respond=respond).client(), WATCH)
+    dex = Dex(respond=respond)
+    rows = fetch_movers(dex.client(), WATCH)
     assert len(rows) == 3 and all_unknown(rows)
+    assert len(dex.requests) == 1                                             # no connection: the round ends
 
 
-def test_fetch_movers_one_failed_batch_leaves_the_others():
-    mints = [fake_mint(i) for i in range(31)]
+def test_fetch_movers_one_failed_mint_leaves_the_others():
+    mints = [fake_mint(i) for i in range(4)]
     watch = {f"C{i}": m for i, m in enumerate(mints)}
 
     def respond(request):
-        asked = request.url.path.rsplit("/", 1)[1].split(",")
-        if len(asked) == 30:
+        mint = request.url.path.rsplit("/", 1)[1]
+        if mint == mints[0]:
             return httpx.Response(503)
-        return httpx.Response(200, json=[pair(asked[0], price="0.25")])
+        if mint == mints[1]:
+            return httpx.Response(200, content=b"<html>oops</html>")
+        return httpx.Response(200, json=[pair(mint, price="0.25")])
     got = by_symbol(fetch_movers(Dex(respond=respond).client(), watch))
-    assert got["C30"]["price"] == 0.25 and got["C0"]["price"] is None and got["C29"]["h1"] is None
+    assert got["C0"]["price"] is None and got["C1"]["h1"] is None
+    assert got["C2"]["price"] == got["C3"]["price"] == 0.25
 
 
 @pytest.mark.parametrize("body", [
@@ -317,7 +324,7 @@ def test_fetch_movers_skips_odd_watchlist_entries():
              7: WIF, "NUM": 7, "NONE": None}
     dex = Dex([pair(FARTCOIN), pair(WIN, price="0.0123")])
     got = by_symbol(fetch_movers(dex.client(), watch))
-    assert dex.asked() == [[FARTCOIN, WIN]]                                   # only real mints reach the URL
+    assert dex.asked() == [[FARTCOIN], [WIN]]                                 # only real mints reach the URL
     assert set(got) == {"FARTCOIN", "SLASH", "SHORT", "SPACED"}               # rows need text symbols and mints
     assert got["SLASH"]["price"] is None and got["SHORT"]["price"] is None
     assert got["SPACED"]["mint"] == WIN and got["SPACED"]["price"] == 0.0123

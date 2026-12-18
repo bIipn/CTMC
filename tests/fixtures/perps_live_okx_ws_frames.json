@@ -1,0 +1,38 @@
+{
+ "note": "Frames received from wss://ws.okx.com:443/ws/v5/public in December 2026, with the seconds since connecting: the subscription ack, real liquidation-orders pushes (one instrument each; one arrived over an hour after its own ts), a pong and the error event for an unknown channel. open_interest holds one push per USDT swap from the open-interest channel: oiCcy / oi is the contract size (BTC 0.01, ETH 0.1, SOL 1). connId is a placeholder.",
+ "received": [
+  {
+   "t": 0.994,
+   "msg": "{\"event\":\"subscribe\",\"arg\":{\"channel\":\"liquidation-orders\",\"instType\":\"SWAP\"},\"connId\":\"CONN_ID\"}"
+  },
+  {
+   "t": 3.172,
+   "msg": "{\"arg\":{\"channel\":\"liquidation-orders\",\"instType\":\"SWAP\"},\"data\":[{\"details\":[{\"bkLoss\":\"0\",\"bkPx\":\"0.08729\",\"ccy\":\"\",\"posSide\":\"short\",\"side\":\"buy\",\"sz\":\"776\",\"ts\":\"1797608227562\"}],\"instFamily\":\"EDEN-USDT\",\"instId\":\"EDEN-USDT-SWAP\",\"instType\":\"SWAP\",\"uly\":\"EDEN-USDT\"}]}"
+  },
+  {
+   "t": 6.992,
+   "msg": "{\"arg\":{\"channel\":\"liquidation-orders\",\"instType\":\"SWAP\"},\"data\":[{\"details\":[{\"bkLoss\":\"0\",\"bkPx\":\"138.91\",\"ccy\":\"\",\"posSide\":\"short\",\"side\":\"buy\",\"sz\":\"0.99\",\"ts\":\"1797613308628\"}],\"instFamily\":\"NVDA-USDT\",\"instId\":\"NVDA-USDT-SWAP\",\"instType\":\"SWAP\",\"uly\":\"NVDA-USDT\"}]}"
+  },
+  {
+   "t": 20.162,
+   "msg": "pong"
+  },
+  {
+   "t": 26.131,
+   "msg": "{\"arg\":{\"channel\":\"liquidation-orders\",\"instType\":\"SWAP\"},\"data\":[{\"details\":[{\"bkLoss\":\"0\",\"bkPx\":\"32.85\",\"ccy\":\"\",\"posSide\":\"long\",\"side\":\"sell\",\"sz\":\"8.4\",\"ts\":\"1797613328733\"}],\"instFamily\":\"SOXS-USDT\",\"instId\":\"SOXS-USDT-SWAP\",\"instType\":\"SWAP\",\"uly\":\"SOXS-USDT\"}]}"
+  },
+  {
+   "t": 40.022,
+   "msg": "{\"arg\":{\"channel\":\"liquidation-orders\",\"instType\":\"SWAP\"},\"data\":[{\"details\":[{\"bkLoss\":\"0\",\"bkPx\":\"1501.01\",\"ccy\":\"\",\"posSide\":\"short\",\"side\":\"buy\",\"sz\":\"45.01\",\"ts\":\"1797612149769\"}],\"instFamily\":\"ETH-USDT\",\"instId\":\"ETH-USDT-SWAP\",\"instType\":\"SWAP\",\"uly\":\"ETH-USDT\"}]}"
+  },
+  {
+   "t": 45.156,
+   "msg": "{\"event\":\"error\",\"msg\":\"Subscribe failed, wrong URL or channel:no-such-channel,instType:SWAP doesn't exist. Please use the correct URL, channel and parameters referring to API document.\",\"code\":\"60018\",\"connId\":\"CONN_ID\"}"
+  }
+ ],
+ "open_interest": [
+  "{\"arg\":{\"channel\":\"open-interest\",\"instId\":\"BTC-USDT-SWAP\"},\"data\":[{\"instId\":\"BTC-USDT-SWAP\",\"instType\":\"SWAP\",\"oi\":\"3139030.59000001127\",\"oiCcy\":\"31390.3059000001127\",\"oiUsd\":\"1422605524.35741510755273\",\"ts\":\"1797614002067\"}]}",
+  "{\"arg\":{\"channel\":\"open-interest\",\"instId\":\"ETH-USDT-SWAP\"},\"data\":[{\"instId\":\"ETH-USDT-SWAP\",\"instType\":\"SWAP\",\"oi\":\"7272455.59000001257\",\"oiCcy\":\"727245.559000001257\",\"oiUsd\":\"1084235859.00192187403616\",\"ts\":\"1797614001449\"}]}",
+  "{\"arg\":{\"channel\":\"open-interest\",\"instId\":\"SOL-USDT-SWAP\"},\"data\":[{\"instId\":\"SOL-USDT-SWAP\",\"instType\":\"SWAP\",\"oi\":\"2792057.98000000077\",\"oiCcy\":\"2792057.98000000077\",\"oiUsd\":\"158505131.5246000437129\",\"ts\":\"1797614002412\"}]}"
+ ]
+}

@@ -9,7 +9,7 @@ stream.bybit.com sits behind CloudFront, which refuses a blocked region with HTT
 Spec 6.14 reads every such 403 as Blocked, and this module keeps that rule for itself: base.ws_error only
 recognises a 403 whose body names the region (another venue's 403 can mean something else), and the older
 websockets API carries no body at all, so without it the hub would knock every minute from a region that
-will never get in instead of resting the source for blocked_retry_hours. A 403 from our own HTTP proxy
+will never get in instead of turning the source off for the run. A 403 from our own HTTP proxy
 (websockets 15 and later honour HTTPS_PROXY) says nothing about the region and stays a FeedError.
 
 Everything the venue sends is untrusted. A row needs a known side, a finite positive price and size and a
@@ -41,8 +41,10 @@ TOPIC = "allLiquidation."
 VENUE: dict[str, str] = {symbol: f"{symbol}USDT" for symbol in SYMBOLS}     # canonical -> Bybit symbol
 MAX_MESSAGE = 1_048_576            # characters read from one message; a real push is a few hundred
 MAX_URL = 200
-# VERIFY against live data: Bybit documents S as the side of the liquidated position, so "Buy" means a
-# long was liquidated and "Sell" a short (the reverse of reading S as the side of the forced order).
+# Bybit documents S as the side of the liquidated position, so "Buy" means a long was liquidated and "Sell"
+# a short (the reverse of reading S as the side of the forced order). Checked live in December 2026: pushes
+# with S "Sell" carried a bankruptcy price above the mark (BTCUSDT 45 529.9 against 45 375.5), which only a
+# liquidated short has.
 _SIDES = {"Buy": "long", "Sell": "short"}
 _PING = json.dumps({"op": "ping"})
 _OPTIONS = frozenset({"ping_s", "sleep", "ws_url"})

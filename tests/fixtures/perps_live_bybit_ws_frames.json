@@ -1,0 +1,26 @@
+{
+ "note": "Frames received from wss://stream.bybit.com/v5/public/linear in December 2026: the subscription ack (one for all topics), a pong, the refusal of an unknown topic and real allLiquidation pushes. side_evidence pairs each push with the nearest tickers markPrice: S 'Sell' came with a bankruptcy price above the mark, so it is a liquidated short. conn_id is a placeholder.",
+ "received": [
+  "{\"success\":true,\"ret_msg\":\"\",\"conn_id\":\"CONN_ID\",\"req_id\":\"\",\"op\":\"subscribe\"}",
+  "{\"success\":true,\"ret_msg\":\"pong\",\"conn_id\":\"CONN_ID\",\"req_id\":\"\",\"op\":\"ping\"}",
+  "{\"success\":false,\"ret_msg\":\"error:handler not found,topic:allLiquidation.NOTACOIN\",\"conn_id\":\"CONN_ID\",\"req_id\":\"\",\"op\":\"subscribe\"}",
+  "{\"topic\":\"allLiquidation.BTCUSDT\",\"type\":\"snapshot\",\"ts\":1797613877843,\"data\":[{\"T\":1797613877801,\"s\":\"BTCUSDT\",\"S\":\"Sell\",\"v\":\"0.018\",\"p\":\"45529.90\"}]}",
+  "{\"topic\":\"allLiquidation.FARTCOINUSDT\",\"type\":\"snapshot\",\"ts\":1797613881436,\"data\":[{\"T\":1797613881048,\"s\":\"FARTCOINUSDT\",\"S\":\"Sell\",\"v\":\"14411\",\"p\":\"0.07025\"}]}"
+ ],
+ "side_evidence": [
+  {
+   "symbol": "BTCUSDT",
+   "S": "Sell",
+   "p": "45529.90",
+   "markPrice": "45375.50",
+   "mark_ts": 1797613877944
+  },
+  {
+   "symbol": "FARTCOINUSDT",
+   "S": "Sell",
+   "p": "0.07025",
+   "markPrice": "0.06961",
+   "mark_ts": 1797613881437
+  }
+ ]
+}

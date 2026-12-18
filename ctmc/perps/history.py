@@ -541,7 +541,8 @@ def read_metrics(paths: Iterable[Path | str]) -> ReadResult:
 
 def read_funding(paths: Iterable[Path | str]) -> ReadResult:
     """(ts, rate, interval hours) from the monthly funding CSVs (calc_time in ms or µs,
-    funding_interval_hours, last_funding_rate), sorted, one per time. ts is the settlement time.
+    funding_interval_hours, last_funding_rate), sorted, one per time. ts is the settlement time:
+    calc_time rounded to the whole second (the files stamp it up to a few ms late).
     A rate may be negative or zero; an interval must be above 0 and at most 24 hours. Returns a
     ReadResult."""
     return _read(paths, _funding_rows, itemgetter(0), "funding")
@@ -881,9 +882,12 @@ def _funding_columns(header: list[str] | None) -> tuple[int | None, int | None, 
 
 
 def _funding(fields: list[str], cols: tuple[int | None, int | None, int | None]) -> tuple[float, float, float] | None:
+    """(settlement ts, rate, interval hours). The published calc_time runs a few milliseconds behind the
+    settlement (2026-11 BTCUSDT: 40 of 90 rows 1-5 ms late, e.g. 1793520000003), so it is rounded to the
+    whole second: the settlement itself, a UTC multiple of the interval, as the live engine settles."""
     ts = _epoch(_field(fields, cols[0]))
     hours = _float(_field(fields, cols[1]))
     rate = _float(_field(fields, cols[2]))
     if ts is None or hours is None or rate is None or not 0 < hours <= 24 or abs(rate) >= 1:
         return None
-    return ts, rate, hours
+    return float(round(ts)), rate, hours

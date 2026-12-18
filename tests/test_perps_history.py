@@ -806,10 +806,10 @@ def test_read_funding(tmp_path):
         f"{T0 * 1000 + 4},8,5",                                  # 500% per interval is not a funding rate
     ])
     rows = history.read_funding([write_zip(tmp_path / "BTCUSDT-fundingRate-2025-01.zip", text)])
-    assert [(ts, rate, hours) for ts, rate, hours in rows if abs(ts - (T0 + 57600.005)) > 1e-3] == [
-        (float(T0), 0.0001, 8.0), (T0 + 28800.0, -0.000025, 8.0), (T0 + 86400.0, 0.0001, 8.0)]
-    late = rows[2]
-    assert late[0] == pytest.approx(T0 + 57600.005, abs=1e-6) and late[1:] == (0.0, 4.0)
+    assert list(rows) == [(float(T0), 0.0001, 8.0), (T0 + 28800.0, -0.000025, 8.0), (T0 + 57600.0, 0.0, 4.0),
+                          (T0 + 86400.0, 0.0001, 8.0)]
+    late = rows[2]                                           # 5 ms late in the file: the settlement second itself
+    assert late[0] == T0 + 57600 and type(late[0]) is float and late[1:] == (0.0, 4.0)
     assert rows.malformed == 5 and rows.duplicates == 1
 
 

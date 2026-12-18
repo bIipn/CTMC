@@ -24,6 +24,13 @@ MARKS_BATCH = 30             # DexScreener tokens/v1 takes up to 30 addresses pe
 BIRDEYE = "https://public-api.birdeye.so"
 
 
+def _ticker(symbol: object) -> str:
+    """A symbol the way a tweet writes it: no surrounding spaces, no leading "$", any case. DexScreener
+    passes symbols through raw (2026-12-18: dogwifhat is "$WIF", and Fartcoin is "Fartcoin " with a
+    trailing space on its main pools but "Fartcoin" on others of the same mint)."""
+    return symbol.strip().lstrip("$").strip().upper() if isinstance(symbol, str) else ""
+
+
 def _f(d: dict | None, k: str) -> float:
     try:
         return float((d or {}).get(k) or 0)
@@ -101,13 +108,19 @@ class Market:
         return {m: s for m, s in zip(mints, out) if isinstance(s, PairSnapshot)}
 
     async def search_ticker(self, ticker: str, min_liquidity: float) -> PairSnapshot | None:
-        """$TICKER -> the single dominant coin with that symbol, or None if ambiguous/small."""
+        """$TICKER -> the single dominant coin with that symbol, or None if ambiguous/small.
+
+        Symbols compare as _ticker() writes them. The search answers at most 30 pairs across every chain,
+        so a famous coin can be missing from it altogether (2026-12-18: "WIF" returned no dogwifhat pool,
+        only other chains and copycats); then this is None or a copycat that passes the checks below."""
+        want = _ticker(ticker)
         r = await self._get("dexscreener", f"{DEX}/latest/dex/search", params={"q": ticker})
         r.raise_for_status()
         by_token: dict[str, list[dict]] = {}
         for p in r.json().get("pairs") or []:
-            if p.get("chainId") == self.chain and (p.get("baseToken") or {}).get("symbol", "").upper() == ticker.upper():
-                by_token.setdefault(p["baseToken"]["address"], []).append(p)
+            base = p.get("baseToken") or {}
+            if p.get("chainId") == self.chain and want and _ticker(base.get("symbol")) == want and base.get("address"):
+                by_token.setdefault(base["address"], []).append(p)
         snaps = sorted((s for s in (aggregate_pairs(v, self.chain) for v in by_token.values()) if s),
                        key=lambda s: s.liquidity_usd, reverse=True)
         if not snaps or snaps[0].liquidity_usd < min_liquidity:

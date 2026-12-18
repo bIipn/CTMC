@@ -123,7 +123,7 @@ def test_poll_asks_for_active_markets_and_reads_json_encoded_fields(tmp_path):
     (request,) = gamma.requests
     assert request.method == "GET" and str(request.url.copy_with(query=None)) == PM_URL
     assert dict(request.url.params) == {"active": "true", "closed": "false", "order": "volume24hr",
-                                        "ascending": "false", "limit": "200"}
+                                        "ascending": "false", "limit": "100"}   # gamma's cap per answer
     got = pm.features(T0)
     assert list(got) == ["fed", "btc", "eth", "sol", "macro", "fed_cut_next", "fed_cut_d24h"]
     assert got["btc"] == [{"question": "Bitcoin above $100,000 on December 19?", "price": 0.64, "d1h": None,
@@ -475,6 +475,106 @@ def test_rate_limit_waits_before_asking_again(tmp_path):
     gamma.answer = None
     clock.now = T0 + 15 * M
     assert run(pm.poll()) == 9 and len(gamma.requests) == 2
+
+
+def filler(n: int, start: int = 9000, vol: float = 50_000_000.0) -> list[dict]:
+    """n busy markets that match no group, busiest first (a full page of the live list is mostly these)."""
+    return [market(start + i, f"Will team {i} win the cup final?", 0.5, vol - i) for i in range(n)]
+
+
+def paged(pages: dict, seen: list):
+    """A gamma answer per page: pages maps the request's offset/after_cursor ("" for the first) to a body."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        seen.append(params)
+        key = params.get("after_cursor", params.get("offset", ""))
+        body = pages.get(key)
+        if body is None:
+            return httpx.Response(404, text="no such page")
+        if isinstance(body, tuple):
+            status, headers, content = body
+            return httpx.Response(status, headers=headers, content=content)
+        return httpx.Response(200, content=json.dumps(body).encode("utf-8"))
+    return answer
+
+
+def test_a_full_page_is_followed_by_the_next_one_by_offset(tmp_path):
+    """Gamma answers at most 100 rows whatever `limit` asks (live, 2026-12-18), so the 200 busiest markets
+    take two answers. A row repeated across the pages keeps the first page's copy."""
+    first = filler(98) + [ROWS[1], ROWS[6]]                                  # BTC Dec 19 and the Fed cut market
+    second = [dict(ROWS[1], outcomePrices=json.dumps(["0.99", "0.01"]))] + ROWS[2:4] + [ROWS[0]] + filler(3, 9500)
+    seen: list = []
+    gamma = Gamma()
+    gamma.answer = paged({"": first, "100": second}, seen)
+    pm = watch(tmp_path, gamma, Clock(T0))
+    assert run(pm.poll()) == 5
+    base = {"active": "true", "closed": "false", "order": "volume24hr", "ascending": "false", "limit": "100"}
+    assert seen == [base, dict(base, offset="100")]
+    got = pm.features(T0)
+    assert [m["price"] for m in got["btc"]] == [0.64, 0.12]                  # page 1's copy of the repeated row
+    assert [m["question"] for m in got["eth"]] == ["ETH above $4,000 on December 31?",
+                                                    "Will Ethereum reach $5,000 in December?"]
+    assert got["fed_cut_next"] == 0.62
+    assert "5 markets kept (106 read); 1 row skipped" in pm.status()[0].detail
+
+
+def test_keyset_answers_follow_their_cursor(tmp_path):
+    """/markets/keyset (the endpoint Polymarket points to) answers {"markets": [...], "next_cursor": ...}."""
+    cursor = "eyJpZCI6IjEyMzQ1Iiwidm9sdW1lMjRociI6IjEyMzQ1Ni43OCJ9"
+    seen: list = []
+    gamma = Gamma()
+    gamma.answer = paged({"": {"markets": filler(99) + [ROWS[1]], "next_cursor": cursor},
+                          cursor: {"markets": ROWS[2:4], "next_cursor": "bm90IGFza2Vk"}}, seen)
+    pm = watch(tmp_path, gamma, Clock(T0))
+    assert run(pm.poll()) == 3
+    assert [p.get("after_cursor") for p in seen] == [None, cursor] and "offset" not in seen[1]
+    assert [m["question"] for m in pm.features(T0)["eth"]] == ["ETH above $4,000 on December 31?",
+                                                                "Will Ethereum reach $5,000 in December?"]
+    assert "(102 read)" in pm.status()[0].detail and "page 2" not in pm.status()[0].detail
+    assert parse_markets(json.dumps({"markets": ROWS, "next_cursor": None}))[1] == 0
+
+
+@pytest.mark.parametrize("cursor", [None, "", 7, "has spaces in it", "x" * 3000, ["list"]])
+def test_no_second_page_without_a_usable_cursor_or_after_a_short_page(tmp_path, cursor):
+    seen: list = []
+    gamma = Gamma()
+    gamma.answer = paged({"": {"markets": filler(98) + ROWS[:2], "next_cursor": cursor}}, seen)
+    pm = watch(tmp_path, gamma, Clock(T0))
+    assert run(pm.poll()) == 2 and len(seen) == 1
+    short = Gamma(filler(60) + ROWS)                                         # a list shorter than a page
+    pm2 = watch(tmp_path / "short", short, Clock(T0))
+    assert run(pm2.poll()) == 9 and len(short.requests) == 1
+
+
+@pytest.mark.parametrize("second, words", [
+    ((503, {}, b"upstream down"), "page 2 failed: HTTP 503"),
+    ((200, {}, b"<html>oops</html>"), "page 2 failed: answer is not valid JSON"),
+    ((200, {}, b"[]"), "page 2 failed: answer has no markets"),
+])
+def test_a_failed_second_page_keeps_the_first(tmp_path, second, words):
+    seen: list = []
+    gamma = Gamma()
+    gamma.answer = paged({"": filler(99) + [ROWS[1]], "100": second}, seen)
+    pm = watch(tmp_path, gamma, Clock(T0))
+    assert run(pm.poll()) == 1 and len(seen) == 2
+    st = pm.status()[0]
+    assert st.ok and st.last_ts == T0 and words in st.detail and "(100 read)" in st.detail
+    assert [m["price"] for m in pm.features(T0)["btc"]] == [0.64]
+
+
+def test_a_rate_limited_second_page_keeps_the_first_and_waits(tmp_path):
+    seen: list = []
+    gamma = Gamma()
+    gamma.answer = paged({"": filler(99) + [ROWS[1]], "100": (429, {"Retry-After": "1200"}, b"slow down")}, seen)
+    clock = Clock(T0)
+    pm = watch(tmp_path, gamma, clock)
+    assert run(pm.poll()) == 1 and "page 2 failed: HTTP 429" in pm.status()[0].detail
+    clock.now += 15 * M
+    assert run(pm.poll()) == 0 and len(seen) == 2                            # Retry-After 1200 s is honoured
+    again = watch(tmp_path, gamma, clock)                                    # and survives a restart
+    assert run(again.poll()) == 0 and len(seen) == 2
+    clock.now = T0 + 20 * M
+    assert run(again.poll()) == 1 and len(seen) == 4
 
 
 def test_top_movers_by_absolute_24h_change(tmp_path):

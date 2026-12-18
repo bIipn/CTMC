@@ -36,7 +36,7 @@ class FeedError(Exception):
 class Blocked(FeedError):
     """The venue refuses requests from this region (HTTP 451, or a 403 whose body says so).
 
-    The hub skips a blocked source for `blocked_retry_hours` instead of hammering it."""
+    The hub turns a blocked source off for the rest of the run instead of hammering it."""
 
 
 class RateLimited(FeedError):

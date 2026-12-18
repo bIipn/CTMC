@@ -13,6 +13,7 @@ import dataclasses
 import heapq
 import inspect
 import json
+import logging
 import math
 import subprocess
 import sys
@@ -429,7 +430,8 @@ class FakeSocket:
 
 HL_WS = "wss://api.hyperliquid.xyz/ws"
 BYBIT_WS = "wss://stream.bybit.com/v5/public/linear"
-OKX_WS = "wss://ws.okx.com:8443/ws/v5/public"
+OKX_WS = "wss://ws.okx.com:443/ws/v5/public"
+BLOCKED_451 = "blocked in this region (HTTP 451); skipped until restart"
 
 
 def venue_http(requests: list):
@@ -496,7 +498,8 @@ def test_sources_none_builds_the_real_venue_classes_over_the_injected_http_webso
         assert requests == [] and sockets == []
         assert await hub.choose_venue() == "hyperliquid"
         assert requests[0] == ("binance", "/fapi/v1/klines")
-        assert row(hub, "binance", "candles").detail == "blocked in this region (HTTP 451)"
+        assert row(hub, "binance", "candles").detail == BLOCKED_451
+        assert hub.blocked() == {"binance": BLOCKED_451}
         assert not any("could not start" in r.detail for r in hub.status()), hub.status()
         seed = await hub.backfill("BTC", "1m", T0 - 600, T0)
         assert [b.t for b in seed] == [T0 - 600 + 60 * i for i in range(10)]
@@ -514,7 +517,8 @@ def test_sources_none_builds_the_real_venue_classes_over_the_injected_http_webso
         assert {c[3] for c in sink.of("ctx", "book")} == {"hyperliquid"}
         assert sink.of("liq") == [("liq", "bybit", "BTC", T0 + 40)]
         assert hub.liq_sources() == {"bybit": T0 + 5, "okx": T0 + 5}
-        assert row(hub, "binance", "liquidations").detail == "blocked in this region (HTTP 451)"
+        assert row(hub, "binance", "liquidations").detail == BLOCKED_451
+        # blocked for the whole run: the liquidation stream never connects, not even its region ping
         assert [r for r in requests if r[0] == "binance"] == [("binance", "/fapi/v1/klines")]
         assert sorted(s.url for s in sockets) == sorted([HL_WS, BYBIT_WS, OKX_WS])
         hl = next(s for s in sockets if s.url == HL_WS)
@@ -536,30 +540,59 @@ def test_sources_none_builds_the_real_venue_classes_over_the_injected_http_webso
 # Venue choice
 # ----------------------------------------------------------------------------------------------
 
-def test_choose_venue_skips_a_blocked_source_and_retries_it_after_blocked_retry_hours():
+def test_choose_venue_skips_a_blocked_source_for_the_rest_of_the_run(caplog):
+    """HTTP 451 (or a 403 naming a restricted region) means the venue is unavailable from here: it is
+    skipped at once, logged once, listed by blocked() and in status(), and never asked again in this run,
+    for bars or for liquidations, however long the run lasts."""
     async def main():
         vt = VirtualTime()
-        bn, hl = FakeSource("binance", vt), FakeSource("hyperliquid", vt)
+        bn = FakeSource("binance", vt, kinds=BAR_KINDS + ("liquidations",))
+        hl = FakeSource("hyperliquid", vt)
         history(bn)
         history(hl)
         bn.rule["candles"] = lambda *a: Blocked("binance: blocked in this region (HTTP 451)")
-        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, bars=("binance", "hyperliquid"),
-                       blocked_retry_hours=2)
+        sink = FakeSink(vt)
+        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, sink, bars=("binance", "hyperliquid"),
+                       liqs=("binance",))
+        assert hub.blocked() == {}
         assert await hub.choose_venue() == "hyperliquid"
         assert hub.venue == "hyperliquid"
         assert len(bn.times("candles")) == 1 and len(hl.times("candles")) == 1
         symbol, tf, lo, hi = hl.args("candles")[0]
         assert symbol == "BTC" and tf == "1m" and 0 < hi - lo <= 15 * M      # a small request
         blocked = row(hub, "binance", "candles")
-        assert blocked.ok is False and blocked.detail == "blocked in this region (HTTP 451)"
-        vt.now += 2 * 3600 - 1                   # inside blocked_retry_hours: not asked again
+        assert blocked.ok is False and blocked.detail == BLOCKED_451
+        assert hub.blocked() == {"binance": BLOCKED_451}
+        del bn.rule["candles"]                   # even once it would answer again ...
+        vt.now += 7 * 86400                      # ... a week later, it is not asked again
+        later = T0 + 7 * 86400                   # a minute boundary
+        history(bn, start=later - 3600, end=later + 2 * 3600)
+        history(hl, start=later - 3600, end=later + 2 * 3600)
         assert await hub.choose_venue() == "hyperliquid"
-        assert len(bn.times("candles")) == 1
-        vt.now += 2                              # after it: probed first again, and now it answers
-        del bn.rule["candles"]
-        assert await hub.choose_venue() == "binance"
-        assert len(bn.times("candles")) == 2 and hub.venue == "binance"
-        assert row(hub, "binance", "candles").ok is True
+        task = await start(vt, hub)
+        await vt.advance(vt.now + 3600)
+        assert len(bn.times("candles")) == 1 and bn.times("stream_liquidations") == []
+        assert row(hub, "binance", "liquidations").detail == BLOCKED_451
+        assert hub.liq_sources() == {} and sink.of("venue") == []
+        assert row(hub, "binance", "candles").detail == BLOCKED_451
+        await stop(task)
+
+    with caplog.at_level(logging.WARNING, logger="ctmc.perps.feeds.hub"):
+        run(main())
+    told = [r.getMessage() for r in caplog.records if "binance" in r.getMessage()]
+    assert told == [f"perps source binance is {BLOCKED_451}"]
+
+
+def test_a_403_naming_a_region_blocks_like_a_451_and_keeps_its_status():
+    async def main():
+        vt = VirtualTime()
+        bn, hl = FakeSource("binance", vt), FakeSource("hyperliquid", vt)
+        history(hl)
+        bn.rule["candles"] = lambda *a: Blocked("binance: blocked in this region (HTTP 403)")
+        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, bars=("binance", "hyperliquid"))
+        assert await hub.choose_venue() == "hyperliquid"
+        text = "blocked in this region (HTTP 403); skipped until restart"
+        assert row(hub, "binance", "candles").detail == text and hub.blocked() == {"binance": text}
 
     run(main())
 
@@ -1624,12 +1657,11 @@ def test_choosing_the_venue_again_mid_run_switches_cleanly():
         bn, hl = FakeSource("binance", vt), FakeSource("hyperliquid", vt)
         history(bn)
         history(hl)
-        bn.rule["candles"] = lambda *a: Blocked("binance: blocked in this region (HTTP 451)")
+        bn.rule["candles"] = lambda *a: FeedError("binance: HTTP 502")     # down at first, not blocked
         hl.trade_conns = [script(vt, [(T0 + 10, "BTC", tr(T0 + 10, src="hyperliquid"))])]
         bn.trade_conns = [script(vt, [(T0 + 7300, "BTC", tr(T0 + 7300))])]
         sink = FakeSink(vt)
-        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, sink, bars=("binance", "hyperliquid"),
-                       blocked_retry_hours=2)
+        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, sink, bars=("binance", "hyperliquid"))
         assert await hub.choose_venue() == "hyperliquid"
         task = await start(vt, hub)
         await vt.advance(T0 + 7210)
@@ -1640,6 +1672,68 @@ def test_choosing_the_venue_again_mid_run_switches_cleanly():
         assert [v[1] for v in venue] == ["binance"]
         assert sink.of("trade") == [("trade", "BTC", T0 + 10, T0 + 10), ("trade", "BTC", T0 + 7300, T0 + 7300)]
         assert hl.cancelled == 1
+        await stop(task)
+
+    run(main())
+
+
+def test_a_bar_venue_blocked_mid_run_fails_over_at_once(caplog):
+    """A block mid-run (here from the trade stream; a REST call counts the same) ends the venue for the
+    run: the hub moves to the next venue at the next watch tick instead of after venue_failover_s, logs
+    the block once and never asks the blocked venue anything again."""
+    async def main():
+        vt = VirtualTime()
+        bn, hl = FakeSource("binance", vt), FakeSource("hyperliquid", vt)
+        history(bn)
+        history(hl)
+        bn.trade_conns = [script(vt, [(T0 + 10, "BTC", tr(T0 + 10))],
+                                 Blocked("binance: blocked in this region (HTTP 451)"), T0 + 100)]
+        sink = FakeSink(vt)
+        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, sink, bars=("binance", "hyperliquid"))
+        assert await hub.choose_venue() == "binance"
+        task = await start(vt, hub)
+        await vt.advance(T0 + 2 * 86400)
+        venue = sink.of("venue")
+        assert len(venue) == 1 and venue[0][1] == "hyperliquid"
+        assert venue[0][2] == f"binance is {BLOCKED_451}; bars now come from hyperliquid"
+        switched = sink.when(venue[0])
+        assert T0 + 100 <= switched <= T0 + 100 + hubmod.WATCH_S       # not venue_failover_s (300 s) later
+        assert [m for m, t, a in bn.calls if t >= T0 + 100] == []      # nothing asked of binance again
+        assert hub.venue == "hyperliquid" and hub.blocked() == {"binance": BLOCKED_451}
+        assert row(hub, "binance", "candles").detail == BLOCKED_451
+        assert hl.times("stream_trades") == [switched]
+        await stop(task)
+
+    with caplog.at_level(logging.WARNING, logger="ctmc.perps.feeds.hub"):
+        run(main())
+    told = [r.getMessage() for r in caplog.records]
+    assert [m for m in told if m.startswith("perps source binance")] == [f"perps source binance is {BLOCKED_451}"]
+    assert sum(m.startswith("perps bar venue switched: binance is blocked") for m in told) == 1
+
+
+def test_a_blocked_bar_venue_with_no_other_answer_keeps_asking_only_the_others():
+    """No venue answers when the bar venue is blocked: the others are asked again every venue_failover_s
+    (the blocked one never), and the first that answers takes over."""
+    async def main():
+        vt = VirtualTime()
+        bn, hl = FakeSource("binance", vt), FakeSource("hyperliquid", vt)
+        history(bn)
+        history(hl, end=T0 + 86400)
+        bn.trade_conns = [script(vt, fail=Blocked("binance: blocked in this region (HTTP 451)"), fail_at=T0 + 100)]
+        hl.fail["candles"] = [FeedError("hyperliquid: HTTP 502")] * 2          # its first two probes fail
+        sink = FakeSink(vt)
+        hub = make_hub(vt, {"binance": bn, "hyperliquid": hl}, sink, bars=("binance", "hyperliquid"))
+        assert await hub.choose_venue() == "binance"
+        task = await start(vt, hub)
+        await vt.advance(T0 + 3600)
+        probes = hl.times("candles")
+        assert len(probes) == 3, probes
+        assert T0 + 100 <= probes[0] <= T0 + 100 + hubmod.WATCH_S
+        for a, b in zip(probes, probes[1:]):
+            assert 300 <= b - a <= 300 + hubmod.WATCH_S
+        venue = sink.of("venue")
+        assert len(venue) == 1 and venue[0][1] == "hyperliquid" and sink.when(venue[0]) == probes[2]
+        assert [m for m, t, a in bn.calls if t >= T0 + 100] == []
         await stop(task)
 
     run(main())
@@ -1731,15 +1825,14 @@ def test_a_liquidation_source_raising_blocked_while_the_others_keep_running():
                                   ("liq", "bybit", "BTC", T0 + 90)]
         assert hub.liq_sources() == {"bybit": T0 + 5, "okx": T0 + 5}
         blocked = row(hub, "binance", "liquidations")
-        assert blocked.ok is False and blocked.detail == "blocked in this region (HTTP 451)"
+        assert blocked.ok is False and blocked.detail == BLOCKED_451
         assert row(hub, "bybit", "liquidations").ok is True
         assert bnl.times("stream_liquidations") == [T0 + 5]
-        vt.now = T0 + 5 + 6 * 3600 - 2                 # not asked again within blocked_retry_hours
-        await vt.advance(vt.now)
+        assert hub.blocked() == {"binance": BLOCKED_451}
+        await vt.advance(T0 + 3 * 86400)               # never asked again in this run
         assert bnl.times("stream_liquidations") == [T0 + 5]
-        await vt.advance(T0 + 5 + 6 * 3600 + 1)
-        assert bnl.times("stream_liquidations") == [T0 + 5, T0 + 5 + 6 * 3600]
-        assert row(hub, "binance", "liquidations").detail == "blocked in this region (HTTP 451)"
+        assert row(hub, "binance", "liquidations").detail == BLOCKED_451
+        assert set(hub.liq_sources()) == {"bybit", "okx"}
         assert not task.done()
         await stop(task)
 

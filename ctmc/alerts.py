@@ -38,12 +38,13 @@ log = logging.getLogger(__name__)
 # tests replace this module attribute instead of waiting for real.
 _sleep = time.sleep
 
-DEX_URL = "https://api.dexscreener.com/tokens/v1/solana/"
-DEX_BATCH = 30                    # the endpoint takes at most 30 mints per call
+DEX_URL = "https://api.dexscreener.com/token-pairs/v1/solana/"   # + one mint: that token's pools
+DEX_MAX_MINTS = 30                # mints asked per round, one call each (DexScreener allows 300 calls a minute)
+_DEX_STOP = frozenset({403, 418, 429, 451})   # answers that apply to every call: the round ends there
 TG_API = "https://api.telegram.org/bot"
 TG_MAX_TEXT = 4096                # Telegram's limit for one message
 TIMEOUT_S = 15.0
-DEX_MAX_BYTES = 4_000_000         # a real answer for 30 mints is tens of kB: refuse anything this big
+DEX_MAX_BYTES = 4_000_000         # a real answer (30 pools of one token) is about 45 kB: refuse anything this big
 TG_MAX_BYTES = 1_000_000          # a Telegram reply is a few hundred bytes
 MAX_RETRY_AFTER_S = 30.0          # a longer requested wait drops the alert instead of blocking the sender
 HOUR_S = 3600.0
@@ -213,7 +214,14 @@ def _held(value: Any) -> bool:
 def fetch_movers(client: httpx.Client, watchlist: dict[str, str]) -> list[dict]:
     """The meme watchlist's prices and 1h / 24h moves (percent) from DexScreener, one row per symbol in
     watchlist order. A symbol without a pair, a failed call or a malformed value gives None, never 0, so a
-    broken feed can never read as a flat market. Never raises."""
+    broken feed can never read as a flat market. Never raises.
+
+    Each mint's pools come from one token-pairs call, and the deepest pool with that mint as its base token
+    gives the row. The batch tokens endpoint returns a single pool per mint, picked by DexScreener's own
+    ranking rather than by depth: on 2026-12-18 WIF's was an $82k Orca pool (1h -0.15%) beside its $3.2M
+    Raydium pool (1h +1.63%). At most DEX_MAX_MINTS mints are asked per round, in watchlist order. A call
+    that fails in a way every call would (no connection, HTTP 403/418/429/451, a redirect) ends the round:
+    the mints not asked yet stay unknown."""
     entries = _watch_entries(watchlist)
     wanted: list[str] = []
     seen: set[str] = set()
@@ -221,12 +229,16 @@ def fetch_movers(client: httpx.Client, watchlist: dict[str, str]) -> list[dict]:
         if _MINT.fullmatch(mint) and mint not in seen:
             seen.add(mint)
             wanted.append(mint)
+    if len(wanted) > DEX_MAX_MINTS:
+        log.warning("DexScreener movers: %d watchlist mints, only the first %d are asked", len(wanted),
+                    DEX_MAX_MINTS)
     found: dict[str, dict] = {}
-    for start in range(0, len(wanted), DEX_BATCH):
-        batch = wanted[start:start + DEX_BATCH]
-        pairs = _dex_pairs(client, batch)
+    for mint in wanted[:DEX_MAX_MINTS]:
+        pairs, go_on = _dex_pairs(client, mint)
         if pairs is not None:
-            found.update(_best_pairs(pairs, batch))
+            found.update(_best_pairs(pairs, [mint]))
+        if not go_on:
+            break
     return [{"symbol": symbol, "mint": mint, **found.get(mint, _UNKNOWN_PAIR)} for symbol, mint in entries]
 
 
@@ -245,32 +257,36 @@ def _watch_entries(watchlist: Any) -> list[tuple[str, str]]:
     return out
 
 
-def _dex_pairs(client: Any, batch: list[str]) -> list | None:
-    """One GET for up to 30 mints: the pairs, or None when the call or its answer is unusable."""
+def _dex_pairs(client: Any, mint: str) -> tuple[list | None, bool]:
+    """One GET for one mint's pools: (the pairs, or None when the call or its answer is unusable; whether
+    the round may go on). It may not after no answer at all, a redirect (never followed) or an answer
+    that would repeat for every mint (_DEX_STOP); an error of this call alone (5xx, 404, a bad body) does
+    not stop the others."""
     what = "DexScreener movers"
-    response = _send(client, "GET", DEX_URL + ",".join(batch), None, what)
+    response = _send(client, "GET", DEX_URL + mint, None, what)
     if response is None:
-        return None
+        return None, False
     try:
-        if response.status_code != 200:
-            log.warning("%s: HTTP %d", what, response.status_code)
-            return None
+        status = response.status_code
+        if status != 200:
+            log.warning("%s: HTTP %d", what, status)
+            return None, not (status in _DEX_STOP or 300 <= status < 400)
         body = _read_capped(response, DEX_MAX_BYTES, what)
     finally:
         _close(response)
     if body is None:
-        return None
+        return None, True
     try:
         data = json.loads(body)
     except Exception as exc:          # invalid JSON, nesting too deep, an integer too long to read
         log.warning("%s: unreadable answer (%s)", what, type(exc).__name__)
-        return None
+        return None, True
     if isinstance(data, dict):        # the older {"pairs": [...]} wrapper
         data = data.get("pairs")
     if not isinstance(data, list):
         log.warning("%s: the answer is not a list of pairs", what)
-        return None
-    return data
+        return None, True
+    return data, True
 
 
 def _send(client: Any, method: str, url: str, payload: dict | None, what: str) -> httpx.Response | None:
@@ -308,7 +324,8 @@ def _best_pairs(pairs: list, batch: list[str]) -> dict[str, dict]:
     """Per asked mint, the pair with that mint as its base token and the most liquidity (spec 6.19). Known
     liquidity beats unknown; only on equal liquidity does a usable price win, and a full tie keeps the first
     seen. A broken price on the deepest pool leaves the price unknown rather than handing the row to a thin
-    pool, whose 1h move could fake an alert."""
+    pool, whose 1h move could fake an alert. A pool holding the mint as its quote token never counts: its
+    priceUsd is the other token's price (token-pairs lists those too: 8 of WIF's 30 on 2026-12-18)."""
     asked = set(batch)
     best: dict[str, tuple[tuple, dict]] = {}
     for pair in pairs:
