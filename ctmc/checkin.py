@@ -1,140 +1,265 @@
-"""Private paper status. Local preview by default. --send requires an owner-only Telegram setup."""
+"""Hourly desk report for the owner: python -m ctmc.checkin [--send] [--startup] [--preview DIR].
+
+Without --send it only prints the report. --send delivers it to the owner's private Telegram chat (an
+owner-only setup is required) unless the same state was already sent in the last 45 minutes. --preview DIR
+writes desk.png, desk.html and desk.txt there, to look at the report before it goes out.
+"""
+from __future__ import annotations
+
 import argparse
-from collections import Counter
-from contextlib import closing
-from datetime import datetime, timezone
-import json
+import dataclasses
+import html
+import importlib
+import logging
 import os
-from pathlib import Path
 import sqlite3
+import sys
 import time
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Mapping
 
 import httpx
 
-from ctmc.candidates import GATES
+from ctmc import desk
 from ctmc.config import load
-from ctmc.__main__ import _load_dotenv
-from ctmc.forward import report
+from ctmc.perps.config import perps_config
+
+log = logging.getLogger(__name__)
+
+DATA = Path("data")
+SUPPRESS_S = 2700                # the same state is not sent twice within 45 minutes
+_LOCK_WAIT_S = 90.0              # a second run waits this long for one that is still sending
+_HOURLY = {"hourly check", "hourly"}
+_TEXT_LIMIT = 3900
 
 
-def read(path):
-    db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=3)
-    db.row_factory = sqlite3.Row
-    return closing(db)
+def _settings() -> dict:
+    """config.yaml, or no settings at all when it cannot be read: the report then says what is missing."""
+    try:
+        return load()
+    except Exception as exc:
+        log.warning("config.yaml could not be read (%s); the report uses the defaults", type(exc).__name__)
+        return {}
+
+
+def _titled(rep: desk.DeskReport, title: str) -> desk.DeskReport:
+    """A startup (or other non-hourly) report says so in its header line."""
+    label = desk._clean(title, 40)
+    if not label or label.lower() in _HOURLY:
+        return rep
+    old, new = f"<b>{desk.TITLE}</b>", f"<b>{html.escape(f'{desk.TITLE} · {label}', quote=False)}</b>"
+    parts = list(rep.parts)
+    parts[0] = parts[0].replace(old, new, 1)
+    return dataclasses.replace(rep, parts=parts, caption=rep.caption.replace(old, new, 1),
+                               plain=rep.plain.replace(desk.TITLE, f"{desk.TITLE} · {label}", 1))
+
+
+def _report(root: Path, now: float, title: str = "Hourly check", *, cfg: Mapping | None = None,
+            movers: list[dict] | None = None, vm: dict | None = None) -> desk.DeskReport:
+    rep = desk.build(Path(root), now, _settings() if cfg is None else cfg, movers=movers, vm=vm)
+    return _titled(rep, title)
 
 
 def message(root, now, title):
-    since = now-3600
-    lines = [f"CTMC | PAPER | {title}",
-             datetime.fromtimestamp(now, timezone.utc).strftime("%b %d · %H:%M UTC")]
-    healthy = False
-    try:
-        with read(root/"paper.sqlite") as db:
-            row = db.execute("SELECT value FROM kv WHERE key='paper_health'").fetchone()
-            h = json.loads(row[0]) if row else {}
-            age = round(now-h["ts"])
-            healthy = h.get("paper") is True and 0 <= age <= 45
-            state = "Running" if healthy else "OFFLINE or stale — last snapshot"
-            gate = "paused" if h["halt"] else "market guard blocked" if h["guard"] else "enabled"
-            lines += [f"{state} · heartbeat {age}s ago", f"Entries {gate} at snapshot · {h['queue']} queued",
-                      "Last prices at snapshot · " + ", ".join(f"{k} {v}s" if v is not None else f"{k} missing"
-                                                               for k,v in h["leaders_age_s"].items()),
-                      f"Cash ${h['cash']:,.2f} · open positions {h['open']}"]
-            buys,sells = [db.execute("SELECT count(*) FROM fills WHERE status='confirmed' AND side=? AND ts>=?",
-                                     (side,since)).fetchone()[0] for side in ("buy","sell")]
-            rows = db.execute("""SELECT pnl_usd,fees_usd FROM positions WHERE status='closed' AND closed_at>=?
-                UNION ALL SELECT pnl_usd,fees_usd FROM archived_positions WHERE closed_at>=?""",(since,since)).fetchall()
-            net = sum(r["pnl_usd"] for r in rows)
-            fees = sum(r["fees_usd"] or 0 for r in rows)
-            lines += ["", f"Last hour · {buys} buys · {sells} sales · {len(rows)} closed",
-                      f"Closed net ${net:+,.2f} · ${fees:,.2f} network fees included" if rows else "No closed result yet this hour"]
-    except (sqlite3.Error, ValueError, KeyError, TypeError):
-        lines.append("Runner status unavailable. Check the paper process.")
-        healthy = False
-    try:
-        with read(root/"paper-candidates.sqlite") as db:
-            rows = db.execute("SELECT lane,decision,gate,reason FROM candidates WHERE ts>=?",(since,)).fetchall()
-            skips = Counter()
-            for r in rows:
-                if r["decision"] == "skip":
-                    code = r["gate"]
-                    if code == "clusters.linked" and "funding history incomplete" in r["reason"]:
-                        code = "clusters.unknown"
-                    if code == "jupiter.audit" and "missing fresh" in r["reason"]:
-                        code = "market.price"
-                    skips[GATES.get(code, code or "other")] += 1
-            lines.append(f"{len(rows)} candidate records · {sum(skips.values())} skips")
-            lines.extend(f"• {n} {reason}" for reason,n in skips.most_common(3))
-            leaders = load()["leaders"]
-            for name in ("WIF","FARTCOIN"):
-                r = db.execute("""SELECT decision,gate,ts FROM candidates WHERE lane='established'
-                    AND mint=? ORDER BY ts DESC LIMIT 1""",(leaders.get(name),)).fetchone()
-                if r:
-                    lines.append(f"{name} · {r['decision']} {GATES.get(r['gate'], r['gate'])} ({int((now-r['ts'])/60)}m ago)")
-    except sqlite3.Error:
-        lines.append("Candidate journal unavailable")
-    complete = False
-    try:
-        with read(root/"jupiter-study.sqlite") as db:
-            data = report(db)
-            last = db.execute("SELECT max(ts) FROM runs").fetchone()[0]
-            outcomes = [o for o in data["outcomes"] if o["minutes"] == 1440]
-            complete = bool(outcomes) and not any(o["pending"] for o in outcomes)
-            state = "24h complete" if complete else "collecting" if last and now-last < 120 else "stale"
-            lines += ["", f"Separate Jupiter study · {state}"]
-            for o in data["outcomes"]:
-                net = o["observed_net"]
-                result = f"{net:+.2f} USDC" if net is not None else "no quotes yet"
-                lines.append(f"{o['source']} {o['minutes']}m · {result} · {o['pending']} pending · {o['stressed_missing']} missing")
-    except sqlite3.Error:
-        lines.append("Jupiter research unavailable")
-    lines += ["", "No real orders · X and smart-wallet signals off"]
-    return "\n".join(lines), healthy, complete
+    """(plain text, healthy, complete): the report as older callers read it."""
+    rep = _report(Path(root), now, title)
+    return rep.plain, rep.healthy, rep.complete
 
 
-def deliver(text, client):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN","")
-    owner = os.environ.get("TELEGRAM_OWNER_ID","")
-    if not token or not owner.isdigit() or owner != os.environ.get("TELEGRAM_CHAT_ID"):
+def _text_report(text: str) -> desk.DeskReport:
+    """Plain text as a desk report: escaped and split at line ends into Telegram-sized parts."""
+    parts, cur = [], ""
+    for line in html.escape(text, quote=False).split("\n"):
+        for piece in desk._cut_line(line, _TEXT_LIMIT):
+            joined = piece if not cur else cur + "\n" + piece
+            if cur and len(joined) > _TEXT_LIMIT:
+                parts.append(cur)
+                cur = piece
+            else:
+                cur = joined
+    if cur.strip():
+        parts.append(cur)
+    return desk.DeskReport(parts, "", None, text, False, False, False)
+
+
+def deliver(text, client, env=os.environ) -> None:
+    """Send a desk report (or plain text) to the owner's private chat. Raises ValueError before touching
+    the client when Telegram is not set up for the owner only, and when any part is not confirmed."""
+    if desk._owner(env) is None:
         raise ValueError("owner not configured")
-    base = "https://api.telegram.org/bot"+token+"/"
-    r = client.post(base+"getChat", json={"chat_id":owner})
-    r.raise_for_status()
-    chat = r.json()["result"]
-    if chat["type"]!="private" or str(chat["id"])!=owner:
-        raise ValueError("private owner required")
-    r = client.post(base+"sendMessage",json={"chat_id":owner,"text":text,"disable_web_page_preview":True})
-    r.raise_for_status()
-    reply = r.json()
-    if not reply.get("ok") or str(reply["result"]["chat"]["id"])!=owner:
+    report = text if isinstance(text, desk.DeskReport) else _text_report(str(text))
+    if not report.parts:
+        raise ValueError("nothing to send")
+    if not desk.deliver(report, client, env=env):
         raise ValueError("delivery unconfirmed")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--send",action="store_true")
-    parser.add_argument("--startup",action="store_true")
-    args=parser.parse_args()
+def _client() -> httpx.Client:
+    return httpx.Client(timeout=12, follow_redirects=False)
+
+
+def _movers(cfg: Mapping, client: httpx.Client) -> list[dict] | None:
+    """Watchlist prices from DexScreener through ctmc.alerts; None when there is no watchlist or no answer."""
+    try:
+        watch = perps_config(dict(cfg))["report"]["meme_watchlist"]
+    except Exception:
+        return None
+    if not isinstance(watch, Mapping) or not watch:
+        return None
+    try:
+        alerts = importlib.import_module("ctmc.alerts")
+        movers = alerts.fetch_movers(client, dict(watch))
+    except Exception as exc:
+        log.warning("watchlist prices unavailable (%s)", type(exc).__name__)
+        return None
+    return movers if isinstance(movers, list) else None
+
+
+def _dotenv() -> None:
+    """The .env loader: ctmc.env once it exists, else the command line's own (a heavier import)."""
+    try:
+        from ctmc.env import _load_dotenv
+    except ImportError:
+        from ctmc.__main__ import _load_dotenv
     _load_dotenv()
-    now=time.time()
-    text,healthy,complete=message(Path("data"),now,"Startup" if args.startup else "Hourly check")
-    print(text)
-    if args.send:
-        with sqlite3.connect("data/checkins.sqlite",timeout=4) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS sent(ts REAL, healthy INTEGER, complete INTEGER)")
-            db.execute("BEGIN IMMEDIATE")
-            last=db.execute("SELECT ts,healthy,complete FROM sent ORDER BY ts DESC LIMIT 1").fetchone()
-            if last and now-last[0]<2700 and (healthy,complete)==last[1:]:
-                print("Duplicate suppressed")
+
+
+def _print(text: str) -> None:
+    try:
+        print(text)
+    except UnicodeEncodeError:               # a terminal without UTF-8 still gets the report
+        encoding = sys.stdout.encoding or "ascii"
+        print(text.encode(encoding, "replace").decode(encoding))
+
+
+_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CTMC Desk preview</title>
+<style>
+body {{ background: #0e1621; color: #e6edf3; margin: 0; padding: 16px;
+       font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }}
+.msg {{ background: #182533; border-radius: 12px; padding: 10px 12px; margin: 0 auto 10px; max-width: 420px;
+       white-space: pre-wrap; overflow-wrap: anywhere; }}
+.msg img {{ display: block; width: 100%; border-radius: 8px; margin-bottom: 8px; }}
+pre {{ font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; margin: 0; white-space: pre; overflow-x: auto; }}
+</style></head>
+<body>
+{body}
+</body></html>
+"""
+
+
+def _page(rep: desk.DeskReport) -> str:
+    """A phone-width page that looks like the Telegram messages (the parts are our own escaped HTML)."""
+    blocks = []
+    if rep.chart:
+        blocks.append(f'<div class="msg"><img src="desk.png" alt="desk chart">{rep.caption}</div>')
+    blocks += [f'<div class="msg">{part}</div>' for part in rep.parts]
+    return _PAGE.format(body="\n".join(blocks))
+
+
+def _preview(rep: desk.DeskReport, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    picture = out / "desk.png"
+    if rep.chart:
+        picture.write_bytes(rep.chart)
+    elif picture.exists():                   # an old picture would show a chart this report does not have
+        picture.unlink()
+    (out / "desk.html").write_text(_page(rep), encoding="utf-8")
+    (out / "desk.txt").write_text(rep.plain + "\n", encoding="utf-8")
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    """sent(ts, healthy, complete) gains perps_healthy; old rows keep NULL, so they never match a new state."""
+    db.execute("CREATE TABLE IF NOT EXISTS sent(ts REAL, healthy INTEGER, complete INTEGER, perps_healthy INTEGER)")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(sent)")}
+    if "perps_healthy" not in columns:
+        try:
+            db.execute("ALTER TABLE sent ADD COLUMN perps_healthy INTEGER")
+        except sqlite3.OperationalError as exc:            # another run added it first
+            if "duplicate column" not in str(exc).lower():
+                raise
+
+
+def _reason(exc: BaseException) -> str:
+    """Our own refusals are plain words; anything else is named by its type (never its message)."""
+    if isinstance(exc, ValueError) and str(exc) in ("owner not configured", "delivery unconfirmed",
+                                                    "nothing to send"):
+        return str(exc)
+    return type(exc).__name__
+
+
+def _state_trouble(exc: sqlite3.Error) -> str:
+    if "locked" in str(exc).lower():
+        return f"another check-in is still sending (no answer within {_LOCK_WAIT_S:g} s)"
+    return type(exc).__name__
+
+
+def _send(rep: desk.DeskReport, now: float, client: httpx.Client) -> None:
+    """Deliver unless the same (healthy, perps_healthy, complete) went out in the last 45 minutes."""
+    DATA.mkdir(parents=True, exist_ok=True)
+    flags = (int(rep.healthy), int(rep.perps_healthy), int(rep.complete))
+    try:
+        db = sqlite3.connect(DATA / "checkins.sqlite", timeout=_LOCK_WAIT_S, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise SystemExit("Check-in state unavailable: " + _state_trouble(exc)) from None
+    with closing(db):
+        try:
+            _migrate(db)
+            db.execute("BEGIN IMMEDIATE")       # one sender at a time: a second run waits, then sees this row
+            # the row written last, not the latest time: after the clock is set back, a row dated ahead
+            # must not stay "last" (and silence the report) until real time passes it
+            last = db.execute("SELECT ts, healthy, perps_healthy, complete FROM sent ORDER BY rowid DESC LIMIT 1"
+                              ).fetchone()
+        except sqlite3.Error as exc:
+            raise SystemExit("Check-in state unavailable: " + _state_trouble(exc)) from None
+        try:
+            if last and isinstance(last[0], (int, float)) and 0 <= now - last[0] < SUPPRESS_S \
+                    and tuple(last[1:]) == flags:
+                db.execute("ROLLBACK")
+                _print("Duplicate suppressed")
                 return
             try:
-                with httpx.Client(timeout=12,follow_redirects=False) as client:
-                    deliver(text,client)
-            except Exception as e:
-                raise SystemExit("Telegram delivery failed: "+type(e).__name__) from None
-            db.execute("INSERT INTO sent VALUES(?,?,?)",(now,healthy,complete))
-            print("Telegram private delivery confirmed")
+                deliver(rep, client)
+            except Exception as exc:
+                raise SystemExit("Telegram delivery failed: " + _reason(exc)) from None
+            try:
+                db.execute("INSERT INTO sent (ts, healthy, complete, perps_healthy) VALUES (?, ?, ?, ?)",
+                           (now, flags[0], flags[2], flags[1]))
+                db.execute("COMMIT")
+            except sqlite3.Error as exc:
+                raise SystemExit("Telegram private delivery confirmed, but the check-in state was not saved: "
+                                 + _state_trouble(exc)) from None
+        except BaseException:
+            if db.in_transaction:
+                try:
+                    db.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            raise
+    _print("Telegram private delivery confirmed")
 
 
-if __name__=="__main__":
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    parser.add_argument("--send", action="store_true", help="deliver to the owner's private Telegram chat")
+    parser.add_argument("--startup", action="store_true", help="mark the report as the startup report")
+    parser.add_argument("--preview", metavar="DIR", help="write desk.png, desk.html and desk.txt into DIR")
+    args = parser.parse_args(argv)
+    _dotenv()
+    now = time.time()
+    cfg = _settings()
+    with _client() as client:
+        movers = _movers(cfg, client)
+        rep = _report(DATA, now, "Startup" if args.startup else "Hourly check", cfg=cfg, movers=movers)
+        _print(rep.plain)
+        if args.preview:
+            _preview(rep, Path(args.preview))
+        if args.send:
+            _send(rep, now, client)
+
+
+if __name__ == "__main__":
     main()
