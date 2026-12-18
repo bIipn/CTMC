@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -193,6 +194,126 @@ def test_time_axis_is_in_the_given_timezone(now, abbrev):
     assert labels == [d.strftime("%H:%M") for d in local]
     assert labels[-1] == "12:00"                                           # now is noon in Los Angeles
     assert abbrev in ax.get_xlabel()
+
+
+def x_labels(ax) -> list[str]:
+    lo, hi = ax.get_xlim()
+    return [lab.get_text() for lab in ax.get_xticklabels() if lo - 1e-7 <= lab.get_position()[0] <= hi + 1e-7]
+
+
+def price_labels(ax) -> list:
+    """The price-scale labels drawn inside the panel's range, empty ones left out."""
+    lo, hi = ax.get_ylim()
+    return [t for t in ax.yaxis.get_majorticklabels() if t.get_visible() and t.get_text().strip()
+            and lo <= t.get_position()[1] <= hi]
+
+
+def test_chart_dates_read_like_the_report_weekday_month_day_in_the_given_timezone():
+    """One date style everywhere, US order in Pacific time: Wed Jan 15, never 15 Jan or Jan 09."""
+    fig = figure(*desk_inputs(), NOW, TZ, "Desk")
+    assert "Wed Jan 15 12:00 PST" in [t.get_text() for t in fig.texts]
+    assert x_labels(panel(fig, "panel:equity")) == ["Thu Jan 9", "Fri Jan 10", "Sat Jan 11", "Sun Jan 12",
+                                                    "Mon Jan 13", "Tue Jan 14", "Wed Jan 15"]
+    week = figure({"BTC": candles(97000.0, 600)}, [], [], {}, NOW, TZ, "Desk", hours=120)
+    labels = x_labels(panel(week, "panel:BTC"))
+    assert len(labels) >= 4 and all(re.fullmatch(r"(Sun|Mon|Tue|Wed|Thu|Fri|Sat) Jan \d{1,2}", s) for s in labels)
+
+
+def test_the_last_price_tag_never_covers_a_price_label():
+    bars = {sym: candles(base, 120) for sym, base in (("BTC", 97000.0), ("ETH", 3300.0), ("SOL", 187.0))}
+    for sym, round_px in (("BTC", 96000.0), ("ETH", 3280.0), ("SOL", 186.0)):   # a close right on a scale step
+        last = bars[sym][-1]
+        bars[sym][-1] = Bar(last.t, round_px * 1.001, round_px * 1.002, round_px * 0.999, round_px, last.v)
+    fig = figure(bars, [], [], equity(), NOW, TZ, "Desk")
+    renderer = fig.canvas.get_renderer()
+    for sym in bars:
+        ax = panel(fig, f"panel:{sym}")
+        (tag,) = [t for t in ax.texts if t.get_gid() == "last-price"]
+        box = tag.get_bbox_patch().get_window_extent(renderer)
+        shown = price_labels(ax)
+        assert len(shown) >= 3, sym
+        assert not any(label.get_window_extent(renderer).overlaps(box) for label in shown), sym
+
+
+@pytest.mark.parametrize("gid, room", [("panel:BTC", 60), ("panel:ETH", 60), ("panel:SOL", 60),
+                                       ("panel:equity", 40)])     # the short equity panel: round levels first
+def test_price_scales_keep_a_few_well_spaced_labels_for_a_phone(gid, room):
+    fig = figure(*desk_inputs(), NOW, TZ, "Desk")
+    renderer = fig.canvas.get_renderer()
+    ax = panel(fig, gid)
+    ys = sorted(label.get_window_extent(renderer).y0 for label in price_labels(ax))
+    assert 3 <= len(ys) <= 5
+    assert min(b - a for a, b in zip(ys, ys[1:])) >= room                # pixels at 1280 x 1600
+
+
+@pytest.mark.parametrize("lo, hi, height, step", [(95_700.0, 98_900.0, 280.0, 1000.0),   # BTC: 96,000 97,000 98,000
+                                                  (919.0, 1118.0, 187.0, 50.0),         # equity: 950 1,000 1,050 1,100
+                                                  (909.0, 1126.3, 187.0, 50.0),         # ... 43 px apart, not 960 1,020
+                                                  (3_355.0, 3_515.0, 280.0, 50.0)])
+def test_the_price_scale_prefers_round_levels(lo, hi, height, step):
+    ticks = charts._scale_ticks(lo, hi, height)
+    assert 3 <= len(ticks) <= 5
+    assert all(abs(t / step - round(t / step)) < 1e-9 for t in ticks)
+    assert (ticks[1] - ticks[0]) / (hi - lo) * height >= charts.SCALE_MIN_PX
+
+
+def test_the_price_scale_does_not_count_the_level_under_the_last_price_tag():
+    ticks = charts._scale_ticks(180.0, 200.0, 280.0, avoid=196.0, clear_px=33.0)
+    shown = [t for t in ticks if abs(t - 196.0) / 20.0 * 280.0 >= 33.0]
+    assert len(shown) >= 3 and len(ticks) - len(shown) <= 1
+
+
+@pytest.mark.parametrize("side, entry, stop", [("short", 3300.0, 3307.0), ("long", 3300.0, 3293.0),
+                                               ("short", 3325.0, 3360.0), ("long", 3275.0, 3240.0)])
+def test_position_labels_sit_outside_their_lines_inside_the_panel_and_never_overlap(side, entry, stop):
+    fig = figure({"ETH": candles(3300.0, 120)}, [], [position("ETH", side, NOW - 3600, entry, stop)], {}, NOW, TZ,
+                 "Desk")
+    ax = panel(fig, "panel:ETH")
+    renderer = fig.canvas.get_renderer()
+    (entry_tag,) = [t for t in ax.texts if " entry " in t.get_text()]
+    (stop_tag,) = [t for t in ax.texts if t.get_text().startswith("stop ")]
+    a, b = (t.get_bbox_patch().get_window_extent(renderer) for t in (entry_tag, stop_tag))
+    assert not a.overlaps(b)
+    y = lambda v: ax.transData.transform((0, v))[1]                       # noqa: E731
+    if stop > entry:                         # each label on the far side of its line from the other line
+        assert b.y0 >= y(stop) - 1 and a.y1 <= y(entry) + 1
+    else:
+        assert a.y0 >= y(entry) - 1 and b.y1 <= y(stop) + 1
+    frame = ax.get_window_extent(renderer)
+    assert frame.y0 <= min(a.y0, b.y0) and max(a.y1, b.y1) <= frame.y1     # never over the title or the times
+    assert all(abs(box.x0 - frame.x0) <= 2 for box in (a, b))      # flush left: no EMA peeks out beside a label
+    assert entry_tag.get_bbox_patch().get_alpha() in (None, 1)               # opaque: no line shows through
+
+
+@pytest.mark.parametrize("side, entry, stop", [("short", 3300.0, 3420.0), ("long", 3300.0, 3180.0)])
+def test_a_stop_beyond_every_candle_keeps_its_label_inside_a_short_panel(side, entry, stop):
+    """Three symbols leave short panels whose own margin is smaller than a label: the range widens so the
+    stop's label, drawn beyond its line, stays off the times and the next panel's title."""
+    bars = {"BTC": candles(97000.0, 120), "ETH": candles(3300.0, 120), "SOL": candles(187.0, 120)}
+    fig = figure(bars, [], [position("ETH", side, NOW - 3600, entry, stop)], equity(), NOW, TZ, "Desk")
+    ax = panel(fig, "panel:ETH")
+    renderer = fig.canvas.get_renderer()
+    frame = ax.get_window_extent(renderer)
+    tags = [t for t in ax.texts if " entry " in t.get_text() or t.get_text().startswith("stop ")]
+    boxes = [t.get_bbox_patch().get_window_extent(renderer) for t in tags]
+    assert len(boxes) == 2 and not boxes[0].overlaps(boxes[1])
+    assert all(frame.y0 <= box.y0 and box.y1 <= frame.y1 for box in boxes)
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
+def test_an_entry_without_a_usable_stop_is_labelled_on_its_profit_side(side):
+    """A damaged stop (0) draws no stop line or label; the entry's label goes where the trade wants price."""
+    fig = figure({"ETH": candles(3300.0, 120)}, [], [position("ETH", side, NOW - 3600, 3300.0, 0.0)], {}, NOW, TZ,
+                 "Desk")
+    ax = panel(fig, "panel:ETH")
+    renderer = fig.canvas.get_renderer()
+    assert not drawn(ax, "position:stop") and not [t for t in ax.texts if t.get_text().startswith("stop ")]
+    (tag,) = [t for t in ax.texts if " entry " in t.get_text()]
+    box = tag.get_bbox_patch().get_window_extent(renderer)
+    y = ax.transData.transform((0, 3300.0))[1]
+    assert box.y0 >= y - 1 if side == "long" else box.y1 <= y + 1
+    frame = ax.get_window_extent(renderer)
+    assert frame.y0 <= box.y0 and box.y1 <= frame.y1
 
 
 def test_a_symbol_without_recent_bars_gets_a_note_not_a_blank():

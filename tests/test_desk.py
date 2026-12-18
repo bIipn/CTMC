@@ -469,12 +469,26 @@ def test_open_positions_show_side_leverage_entry_mark_upnl_stop_kind_and_liquida
     d.done()
     r = build(tmp_path, NOW, settings(), vm=VM)
     block = section(r.plain, "Open positions")
-    assert "🟢 SOL long 10x · opened 07:00" in block
+    assert "🟢 SOL long 10x · open 2h00m · since 07:00" in block
     assert "Entry 187.42 · mark 189.10" in block
     assert "uPnL +$10.08 · +0.7R" in block
     assert "Stop 188.00 trailing · liq 170.10" in block
     assert "Other books: 1 open (loose 1)" in block
-    assert "<b>🟢 SOL long 10x</b> · opened 07:00" in joined(r)     # each position starts on a bold line
+    assert "<b>🟢 SOL long 10x</b> · open 2h00m · since 07:00" in joined(r)     # each position starts bold
+
+
+@pytest.mark.parametrize("opened_at, text", [(NOW - 35 * M, "open 35m · since 08:25"),
+                                             (NOW - 3 * D - 4 * H - 5 * M, "open 76h05m · since Tue 04:55"),
+                                             (NOW - 8 * D, "open 192h00m · since Thu Dec 10 09:00"),
+                                             (NOW + 5 * M, "open n/a")])
+def test_open_positions_say_how_long_they_have_been_open_like_the_alerts(tmp_path, opened_at, text):
+    """The 2h10m style of the trade alerts, and the one date style of the report (Thu Dec 10)."""
+    d = Desk(tmp_path)
+    d.open(opened_at=opened_at)
+    d.health()
+    d.done()
+    block = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Open positions")
+    assert block.splitlines()[1] == f"🟢 SOL long 10x · {text}"
 
 
 def test_open_position_mark_is_na_when_the_engine_is_stale_and_nothing_fresh_is_stored(tmp_path):
@@ -489,7 +503,7 @@ def test_open_position_mark_is_na_when_the_engine_is_stale_and_nothing_fresh_is_
 def test_closed_last_hour_lists_exit_reason_r_and_hold(report_):
     block = section(report_.plain, "Closed last hour")
     assert "✅ BTC long +$18.00 · +1.2R" in block
-    assert "trailing stop · held 2h 10m" in block
+    assert "trailing stop · held 2h10m" in block                    # the trade alert's own hold style
     assert "initial stop" not in block and "ETH" not in block
 
 
@@ -499,7 +513,51 @@ def test_exits_by_reason_separates_stop_outs_from_liquidations(report_):
     assert any(re.fullmatch(r"LIQUIDATED\s+1\s+-4\.0R\s+-\$60", line) for line in lines)
     assert any(re.fullmatch(r"trailing\s+1\s+\+1\.2R\s+\+\$18", line) for line in lines)
     assert any(re.fullmatch(r"initial stop\s+1\s+-1\.0R\s+-\$15", line) for line in lines)
-    assert "Stop-outs 2 · liquidations 1" in r.plain
+    block = section(r.plain, "Exits by reason").splitlines()
+    assert block[1:3] == ["Losses: 1 stopped out · 1 liquidated", "Wins: 1 trailing stop"]   # before the table
+    assert block[3].startswith("Exit ")
+    assert "Stop-outs" not in r.plain                  # a trailing-stop winner is not a stop-out
+
+
+def test_losses_and_wins_are_split_by_cause_per_position_not_per_piece(tmp_path):
+    """The owner asks whether losses come from stops or from liquidation: positions, never raw pieces."""
+    d = Desk(tmp_path)
+    d.close(pid="P1", symbol="BTC", net=12.0, reason="partial", partial=True, piece=1, closed_at=NOW - 5 * H)
+    d.close(pid="P1", symbol="BTC", net=9.0, reason="stop_trail", piece=2, closed_at=NOW - 4 * H)  # one winner
+    d.close(symbol="ETH", net=24.0, reason="take_profit", closed_at=NOW - 3 * H)
+    d.close(symbol="SOL", net=-15.0, reason="stop_initial", closed_at=NOW - 6 * H)
+    d.close(symbol="SOL", side="short", net=-16.0, reason="stop_initial", closed_at=NOW - 7 * H)
+    d.close(symbol="ETH", side="short", net=-4.5, reason="time", closed_at=NOW - 8 * H)
+    d.close(symbol="BTC", net=-3.0, reason="stop_trail", closed_at=NOW - 9 * H)        # a trailing stop that lost
+    d.close(symbol="BTC", net=0.4, reason="stop_breakeven", closed_at=NOW - 10 * H)    # +0.03R: a scratch
+    d.close(symbol="ETH", net=-6.0, reason="<odd>", closed_at=NOW - 11 * H)            # a code from a newer engine
+    d.health()
+    d.done()
+    r = build(tmp_path, NOW, settings(), vm=VM)
+    block = section(r.plain, "Exits by reason").splitlines()
+    assert block[1:4] == ["Losses: 3 stopped out · 1 time stop · 1 <odd> · 0 liquidated",
+                          "Wins: 1 trailing stop · 1 target",
+                          "Scratches: 1 breakeven stop"]
+    assert "Losses: 3 stopped out · 1 time stop · 1 &lt;odd&gt; · 0 liquidated" in joined(r)
+
+
+def test_the_liquidation_count_shows_even_without_any_loss(tmp_path):
+    d = Desk(tmp_path)
+    d.close(symbol="BTC", net=18.0, reason="stop_trail")
+    d.health()
+    d.done()
+    block = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Exits by reason")
+    assert "Losses: none · 0 liquidated\nWins: 1 trailing stop\nExit" in block
+    assert "Scratches" not in block
+
+
+def test_no_wins_yet_says_so(tmp_path):
+    d = Desk(tmp_path)
+    d.close(symbol="SOL", net=-60.0, reason="liquidation")
+    d.health()
+    d.done()
+    block = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Exits by reason")
+    assert "Losses: 1 liquidated\nWins: none\nExit" in block
 
 
 def test_best_skip_of_the_hour_ignores_used_old_entered_and_other_books(report_):
@@ -960,16 +1018,57 @@ def test_health_part_lists_heartbeats_feeds_vm_process_version_restarts_parity(r
                  "Uptime 12d 4h",
                  "Engine CPU 3.1% · RSS 142 MB",
                  "Version test-sha · engine abc1234 · restarts 24h: 1",
-                 "Parity 98.2% · Dec 17 13:00 PST",
+                 "Parity 98.2% · Thu Dec 17 13:00 PST",            # the report's one date style
                  "No real orders"):
         assert line in block, line
-    lines = pre_lines(report_)
-    assert any(re.fullmatch(r" trades BTC\s+ok\s+2s", line) for line in lines)
-    assert any(re.fullmatch(r" liquidations\s+down\s+15m", line) for line in lines)
-    at = lines.index("   blocked in this region")             # wrapped at a word, never cut mid-word
-    assert lines[at + 1] == "   (HTTP 451)"
-    assert "Feeds · 1 of 3 down" in block
-    assert lines.index("binance") < lines.index("hyperliquid")    # a source with a problem comes first
+    feeds = section(report_.plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · 1 of 3 down",
+                     "binance ✗ liq down 15m · blocked in this region (HTTP 451)",    # a problem comes first
+                     "hyperliquid ✓ trades BTC · ctx"]                                # all fine: one line
+
+
+# the usual set of the engine's feeds (6.14 to 6.16), every one of them working
+FEEDS_14 = ([{"source": "hyperliquid", "kind": "candles", "ok": True, "age_s": 1}]
+            + [{"source": "hyperliquid", "kind": "trades", "symbol": s, "ok": True, "age_s": 1} for s in ("BTC", "ETH", "SOL")]
+            + [{"source": "hyperliquid", "kind": k, "ok": True, "age_s": a} for k, a in (("ctx", 4), ("book", 2), ("funding", 840))]
+            + [{"source": "binance", "kind": k, "ok": True, "age_s": 3} for k in ("candles", "liquidations")]
+            + [{"source": s, "kind": "liquidations", "ok": True, "age_s": 9} for s in ("bybit", "okx")]
+            + [{"source": "forexfactory", "kind": "calendar", "ok": True, "age_s": 2 * H},
+               {"source": "rss", "kind": "headlines", "ok": True, "age_s": 120},
+               {"source": "polymarket", "kind": "polymarket", "ok": True, "age_s": 240}])
+
+
+def test_a_source_whose_feeds_all_work_is_one_line_and_the_block_stays_short(tmp_path):
+    rich(tmp_path, feeds=FEEDS_14)
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · all 14 ok",
+                     "hyperliquid ✓ candles · trades BTC ETH SOL · ctx · book · funding",
+                     "binance ✓ candles · liq",
+                     "bybit ✓ liq",
+                     "okx ✓ liq",
+                     "forexfactory ✓ calendar",
+                     "rss ✓ headlines",
+                     "polymarket ✓"]                       # the kind that only repeats the source is left out
+
+
+def test_the_usual_geo_blocks_keep_the_feeds_block_to_eight_lines(tmp_path):
+    feeds = copy.deepcopy(FEEDS_14)
+    for f in feeds:
+        if f["source"] in ("binance", "bybit"):
+            code = 451 if f["source"] == "binance" else 403
+            f.update(ok=False, age_s=6 * H + 120, detail=f"blocked in this region (HTTP {code})")
+    rich(tmp_path, feeds=feeds)
+    r = build(tmp_path, NOW, settings(), vm=VM)
+    assert section(r.plain, "Feeds ·").splitlines() == [
+        "Feeds · 3 of 14 down",
+        "binance ✗ candles, liq down 6h · blocked in this region (HTTP 451)",
+        "bybit ✗ liq down 6h · blocked in this region (HTTP 403)",
+        "hyperliquid ✓ candles · trades BTC ETH SOL · ctx · book · funding",
+        "okx ✓ liq",
+        "forexfactory ✓ calendar",
+        "rss ✓ headlines",
+        "polymarket ✓"]
+    assert "<b>Feeds</b>" in joined(r) and "<pre>blocked" not in joined(r)
 
 
 def test_feeds_list_problems_first_and_print_a_shared_detail_once(tmp_path):
@@ -980,31 +1079,34 @@ def test_feeds_list_problems_first_and_print_a_shared_detail_once(tmp_path):
         {"source": "binance", "kind": "liquidations", "ok": False, "age_s": 900, "detail": blocked},
         {"source": "okx", "kind": "liquidations", "ok": True, "age_s": 9, "detail": ""},
         {"source": "bybit", "kind": "liquidations", "ok": False, "age_s": 60, "detail": "rate limited"},
-        {"source": "binance", "kind": "trades", "symbol": "BTC", "ok": False, "age_s": 900, "detail": blocked}])
+        {"source": "binance", "kind": "trades", "symbol": "BTC", "ok": False, "age_s": 900, "detail": blocked},
+        {"source": "binance", "kind": "trades", "symbol": "ETH", "ok": False, "age_s": 300, "detail": blocked},
+        {"source": "binance", "kind": "ctx", "ok": False, "age_s": 30, "detail": ""}])
     r = build(tmp_path, NOW, settings(), vm=VM)
-    lines = pre_lines(r)
-    feeds = lines[lines.index("binance"):]
-    assert [line for line in feeds if not line.startswith(" ")] == ["binance", "bybit", "hyperliquid", "okx"]
-    assert feeds[1:6] == [" liquidations       down     15m", " trades BTC         down     15m",
-                          "   blocked in this region", "   (HTTP 451)", " candles              ok      3s"]
-    assert feeds.count("   blocked in this region") == 1     # one shared reason, said once under its feeds
-    assert "Feeds · 3 of 6 down" in r.plain
+    feeds = section(r.plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · 5 of 8 down",
+                     "binance ✗ liq, trades BTC down 15m · trades ETH down 5m · blocked in this region (HTTP 451)",
+                     "binance ✗ ctx down 30s",
+                     "binance ✓ candles",                    # the rest of a source with a problem, on one line
+                     "bybit ✗ liq down 1m · rate limited",
+                     "hyperliquid ✓ trades BTC",
+                     "okx ✓ liq"]
 
 
 def test_feeds_say_all_ok_when_nothing_is_down(tmp_path):
     rich(tmp_path, feeds=[{"source": "hyperliquid", "kind": "trades", "symbol": "BTC", "ok": True, "age_s": 2},
                           {"source": "okx", "kind": "liquidations", "ok": True, "age_s": 9}])
-    assert "Feeds · all 2 ok" in build(tmp_path, NOW, settings(), vm=VM).plain
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · all 2 ok", "hyperliquid ✓ trades BTC", "okx ✓ liq"]
 
 
 def test_feed_ages_from_a_stale_heartbeat_are_counted_to_now(tmp_path):
-    """A feed 2 s old at a beat two hours ago is two hours old now: the table must not call it fresh."""
+    """A feed 2 s old at a beat two hours ago is two hours old now: the block must not call it fresh."""
     rich(tmp_path, ts=NOW - 2 * H)
-    r = build(tmp_path, NOW, settings(), vm=VM)
-    lines = pre_lines(r)
-    assert any(re.fullmatch(r" trades BTC\s+ok\s+2h", line) for line in lines)
-    assert not any(re.fullmatch(r" trades BTC\s+ok\s+2s", line) for line in lines)
-    assert "Feeds · 1 of 3 down · as of the last beat, 2h 0m ago" in r.plain
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · 1 of 3 down · as of the last beat, 2h 0m ago",
+                     "binance ✗ liq down 2h · blocked in this region (HTTP 451)",
+                     "hyperliquid ✓ trades BTC · ctx · 2h old"]        # fine two hours ago, not now
 
 
 @pytest.mark.parametrize("starts, restarts", [([NOW - 5 * H], 0), ([NOW - 5 * H, NOW - 30 * H], 1),
@@ -1018,26 +1120,45 @@ def test_the_first_start_ever_is_not_a_restart(tmp_path, starts, restarts):
     assert f"restarts 24h: {restarts}" in build(tmp_path, NOW, settings(), vm=VM).plain
 
 
-def test_a_long_feed_detail_wraps_to_two_lines_and_ends_with_dots(tmp_path):
+def test_a_long_feed_detail_is_cut_at_a_word_and_ends_with_dots(tmp_path):
     rich(tmp_path, feeds=[{"source": "okx", "kind": "trades", "symbol": "ETH", "ok": False, "age_s": 70.0,
                            "detail": "connection refused by the remote end after three retries, giving up for now"}])
-    lines = pre_lines(build(tmp_path, NOW, settings(), vm=VM))
-    at = lines.index("   connection refused by the")
-    assert lines[at + 1] == "   remote end after three..."
-    assert lines[at + 2:at + 3] != ["   retries, giving up for now"]
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds[1] == "okx ✗ trades ETH down 1m · connection refused by the remote end after three retries..."
 
 
 def test_feed_rows_from_the_store_and_intel_file_when_the_heartbeat_has_none(tmp_path, monkeypatch):
     d = Desk(tmp_path)
-    d.store.set_feed_status(FeedStatus("hyperliquid", "trades", True, NOW - 3, ""))
+    d.store.set_feed_status(FeedStatus("hyperliquid", "trades", True, NOW - 3, "", "BTC"))
+    d.store.set_feed_status(FeedStatus("hyperliquid", "trades", True, NOW - 4, "", "ETH"))
     d.health(feeds=None)
     d.done()
     older = SimpleNamespace(source="okx", kind="ctx", ok=False, last_ts=NOW - 2 * H, detail="no answer")
     real = PerpsStore.feed_statuses
     monkeypatch.setattr(PerpsStore, "feed_statuses", lambda self: real(self) + [older])   # a row without .symbol
-    lines = pre_lines(build(tmp_path, NOW, settings(), vm=VM))
-    assert any(re.fullmatch(r" trades\s+ok\s+3s", line) for line in lines)
-    assert any(re.fullmatch(r" ctx\s+down\s+2h", line) for line in lines)
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · 1 of 3 down", "okx ✗ ctx down 2h · no answer", "hyperliquid ✓ trades BTC ETH"]
+
+
+def test_stored_feed_rows_say_their_age_while_the_engine_is_not_beating(tmp_path):
+    """Without a fresh heartbeat nothing proves the stored ✓ is current, so the line says how old it is."""
+    d = Desk(tmp_path)
+    d.store.set_feed_status(FeedStatus("hyperliquid", "trades", True, NOW - 11 * M, "", "BTC"))
+    d.health(feeds=None, ts=NOW - 10 * M)
+    d.done()
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · all 1 ok", "hyperliquid ✓ trades BTC · 11m old"]
+
+
+def test_a_stored_ok_line_carries_the_age_of_its_stalest_feed(tmp_path):
+    """One ✓ line vouches for every feed on it, so it may not look fresher than the oldest of them."""
+    d = Desk(tmp_path)
+    d.store.set_feed_status(FeedStatus("hyperliquid", "trades", True, NOW - 3 * M, "", "BTC"))
+    d.store.set_feed_status(FeedStatus("hyperliquid", "trades", True, NOW - 11 * M, "", "ETH"))
+    d.health(feeds=None, ts=NOW - 10 * M)
+    d.done()
+    feeds = section(build(tmp_path, NOW, settings(), vm=VM).plain, "Feeds ·").splitlines()
+    assert feeds == ["Feeds · all 2 ok", "hyperliquid ✓ trades BTC ETH · 11m old"]
 
 
 def test_parity_insufficient_seeds_and_missing(tmp_path):

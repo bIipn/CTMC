@@ -25,6 +25,17 @@ this file and the built code disagreed, the code won and the text now says what 
 exact leverage band edges, the settings that validation refuses, the store's tables and refusals,
 and the details of the statistics.
 
+**Revision 2.3** after the Phase 3 build of the desk, the alerts and the check-in, and its polish pass.
+Sections 6.17, 6.19, 6.20 and the desk and alert paragraphs of 6.21 now say what the built `charts.py`,
+`ctmc/alerts.py`, `ctmc/desk.py` and `ctmc/checkin.py` do (the code won): the test hooks
+`alerts._sleep`, `desk._sleep` and `desk._PROC`; the "held" mark that the caller sets; `max_per_hour`
+capping mover alerts only; close alerts naming a book other than `base`; `build` without a title and the
+check-in's "Startup" label; the check-in's `deliver` taking a report or plain text and raising
+ValueError; losses counted by cause; one compact line per feed source; how long each open position has
+run; one date style (`Fri Dec 18 10:00 PST`) in the messages and on the chart; and the formats of
+`perps-parity.json` and kv `perps_starts`. What the Phase 4 engine must write for the desk and the alerts
+is listed in 6.21.
+
 BTC, ETH and SOL perpetual futures, long and short, scanned around the clock and traded **on
 paper only**. Several books trade the same signals in separate simulated accounts. Each book
 differs from `base` in **one** setting, so a difference in results has one cause. A shadow run
@@ -2052,15 +2063,56 @@ def desk_chart(bars: dict[str, list[Bar]], trades: Sequence[ClosedTrade], positi
                equity: dict[str, list[tuple[float, float]]], now: float, tz: str, title: str, *,
                hours: float | None = None, equity_days: float = 7.0) -> bytes | None
 def equity_chart(series: dict[str, list[tuple[float, float]]], title: str, tz: str) -> bytes | None
+def price_label(symbol: str, value) -> str          # the desk's price text; desk.py uses it too
+def marks(symbol: str, trades: Iterable[ClosedTrade], positions: Iterable[Position], start: float,
+          end: float) -> dict[str, list]           # what one candle panel marks, worked out without matplotlib
 ```
 
-matplotlib `Figure` + Agg canvas only, never pyplot, imported lazily; None when matplotlib is missing or
-there is nothing to draw. Dark, legible on a phone (portrait, about 1280 x 1600 px): one panel per symbol
-with the last `hours` (default `report.chart_hours`) of the candles passed, EMA20/EMA50, entries (▲ long
-/ ▼ short) and exits (✕, green win / red loss), dashed lines for open positions' entry and stop; a
-bottom panel with every book's equity over the last `equity_days`. Pacific time on the axis. The desk
-passes `hours = chart_hours`, the `base` book's trades and positions only, and the `chart_tf` bars since
-`now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]` (the extra bars warm the EMAs).
+matplotlib `Figure` + Agg canvas only, never pyplot, imported lazily. Both renderers return None when
+matplotlib is missing, when there is nothing to draw (no bar inside the window and no equity point), or
+when drawing raises (logged); the caller then sends its text without a picture.
+
+- **Desk chart**: dark, large type, portrait 1280 x 1600 px. One candle panel per key of `bars` (at most
+  6), then the equity panel. A panel shows the last `hours` of the bars passed (`report.chart_hours`'s
+  default when `hours` is None or not positive). EMA20/EMA50 use closed bars only, settled on at most 250
+  bars before the window. Bars are cleaned first: a bar with a missing, non-finite or non-positive price,
+  or a time after `now`, is dropped; `h` and `l` are widened to cover `o` and `c`; one bar is kept per open
+  time. The candle width is the median spacing of the last 60 bars (60 s to 1 day). A panel without a bar in
+  the window says "SOL: no bars in the last 24 h (n/a)".
+- Panel title: `SOL 15m · 187.42 · +1.25% 24h` (last close, change from the window's first open, hours
+  shown). The last close also sits in a tag right of the plot, green when the last bar closed up, red when
+  it closed down.
+- `marks()`: entries (▲ long / ▼ short) of the trades and open positions opened inside the window, once per
+  position however many pieces repeat it; exits (✕) of the trades closed inside the window, green when
+  `net >= 0`, red when below, grey when `net` is not a number; and, for each open position of the symbol,
+  dashed lines at its entry and stop. Their labels (`long entry 187.42`, `stop 184.90`) sit in opaque boxes
+  flush with the panel's left edge, each on the far side of its line from the other line (with no stop:
+  above the entry of a long, below the entry of a short). When the panel is more than three label heights
+  tall, its price range widens just enough to keep the labels inside it.
+- Price scale, on the right: three to five levels, none within 12 px of a panel edge, preferring levels
+  60 px apart, then a round step (1, 2, 2.5 or 5 x 10^k) over a finer one (1.5, 3, 4, 6 or 8), then four
+  labels; never closer than 40 px unless nothing else fits; matplotlib's own three steps when no step
+  fits. A level within 24 pt of the last-price tag has no label (its gridline stays): the tag shows that
+  price.
+- Legend at the top: EMA20, EMA50, long entry, short entry, exit win, exit loss, open entry, stop. The
+  title, cleaned and at most 60 characters, at the top left; the time of `now` at the top right as
+  `Fri Dec 18 10:00 PST`.
+- Times in `tz` (an unknown name falls back to UTC); the axis label names the zone, `time (PST)`. Up to 24
+  hours shown: ticks on whole hours, `14:00`; up to 72 hours: `Thu 14:00`; longer: one tick per day, `Fri
+  Dec 18`. The hour step is the smallest of 1, 2, 3, 4, 6 and 12 that gives at most 9 ticks.
+- Equity panel, "Paper equity by book · last 7 days": every book's curve over the last `equity_days`,
+  `base` first, each legend entry the book and its latest equity; one tick per day, `Fri Dec 18`; a curve
+  is thinned to about 1,500 points that keep each stretch's low and high.
+- `equity_chart`: 1280 x 800 px, the same curves over their whole range, with matplotlib's concise date
+  labels.
+- `price_label`: thousands separators; BTC 0 decimals, ETH and SOL 2; any other symbol by size (0 decimals
+  from 1,000, 2 from 1, four significant digits below 1); "n/a" when it is not a finite number.
+- Text on the chart is cleaned: control characters and emoji are dropped (the font has no emoji), and `$`
+  is escaped so matplotlib never reads it as math.
+- The desk passes `hours = report.chart_hours`, the title `CTMC Desk · Paper` (the corner already gives the
+  time), the `base` book's stored pieces (`store.trades("base", since)`) and its open positions, the
+  `chart_tf` bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]` (the extra bars warm the
+  EMAs), and every configured book's equity samples of the last 7 days.
 
 ### 6.18 backtest.py
 
@@ -2163,23 +2215,62 @@ def mover_alerts(movers: list[dict], perps_market: dict[str, dict], state: dict,
                  acfg: dict) -> tuple[list[str], dict]                       # pure: alert texts, new state
 def trade_alert(kind: str, book: str, item: Position | ClosedTrade) -> str  # "open" | "close"
 def deliver_text(text: str, client: httpx.Client, env=os.environ) -> bool
+_sleep = time.sleep      # the one retry_after wait in deliver_text; tests replace this module attribute
 ```
 
-- `fetch_movers`: one GET `https://api.dexscreener.com/tokens/v1/solana/{mint,mint,...}` (at most 30 mints
-  per call). For each watchlist symbol keep the pair whose `baseToken.address` is that mint with the
-  highest `liquidity.usd`; return `{"symbol", "mint", "price", "h1", "h24", "liquidity_usd", "url"}` with
-  `h1`/`h24` in **percent** from `priceChange`. A symbol without a pair, or a failed call, yields None
-  values (never 0).
-- `mover_alerts` (pure): a meme alerts when `|h1| >= meme_h1_pct` or `|h24| >= meme_h24_pct`; a perps
-  symbol when `|chg_1h| * 100 >= perps_h1_pct` (`perps_health.market` values are fractions). Dedupe key
-  `symbol:up|down`; a key inside `cooldown_h` of its last alert is skipped; the hour's total is capped at
-  `max_per_hour`. `state` is JSON-able and kept in kv (`alert_state`). Text, for example: `🚀 FARTCOIN
-  +10.4% in 1h · $1.23 · 24h +18.0% · not held`.
-- `trade_alert`: `🟢 LONG SOL 10x · base · entry 187.42 · stop 184.90 (-$9.80) · liq 170.10` and `✅ CLOSED
-  SOL long +$18.40 (+1.9R) · trailing stop · held 2h10m` (from the combined position row). HTML-escaped.
-- `deliver_text`: the same owner-only checks as the desk (owner id numeric and equal to the chat id,
-  `getChat` says private and the id matches), one `sendMessage`, one honoured `retry_after` (at most 30 s).
-  Returns False on failure (logged, never raised, never retried in a loop).
+- `fetch_movers`: one streamed GET `https://api.dexscreener.com/tokens/v1/solana/{mint,mint,...}` per at
+  most 30 mints (no redirects, a 15 s timeout per read, the body capped at 4 MB; the answer is a list or
+  `{"pairs": [...]}`). A mint listed under two symbols is asked once; a value that is not a base58 Solana
+  address never goes into a URL. For each watchlist symbol keep the pair on chain `solana` whose
+  `baseToken.address` is that mint: a usable price first, then known liquidity, then the highest
+  `liquidity.usd` (ties keep the first seen). It returns one row per symbol, in watchlist order: `{"symbol",
+  "mint", "price", "h1", "h24", "liquidity_usd", "url"}` with `h1`/`h24` in **percent** from `priceChange`;
+  `symbol` is the watchlist key without control characters (at most 64 characters). A symbol without a
+  pair, a failed call or an implausible value (a price outside (0, 1e12], a change outside [-100, 1e7] %,
+  liquidity outside [0, 1e13], a url not under `https://dexscreener.com/`) yields None (never 0). It never
+  raises, and it blocks: a caller with an event loop runs it in a worker thread.
+- `mover_alerts` (pure: no clock, no I/O, the inputs are never changed): `acfg` is laid over the `alerts`
+  defaults; an unusable value falls back to its default, `max_per_hour` is clamped to 1..1000, and only
+  `enabled: false` disables. A meme alerts when `|h1| >= meme_h1_pct` or `|h24| >= meme_h24_pct`; BTC, ETH
+  or SOL when `|chg_1h| * 100 >= perps_h1_pct` (`perps_health.market` values are fractions: one outside
+  (-1, +1] is bad data and ignored, and other keys of `perps_market` are ignored). Thresholds are inclusive
+  (with a 1e-9 relative tolerance). Candidates go strongest first (move divided by threshold), at most one
+  per symbol per call. Dedupe key `SYMBOL:up|down`, shared by meme and perps symbols of the same name; a key
+  alerts again once `cooldown_h` has passed since its last alert. At most `max_per_hour` alerts go out in
+  any rolling 3600 s (`state["sent"]`); a candidate held back by the cap is not recorded, so it can go out
+  at a later call. The cap covers mover alerts only: `trade_alert` keeps no state.
+- Text: `🚀 FARTCOIN +10.4% in 1h · $1.23 · 24h +18.0% · not held` (🔻 for a fall). When both windows pass,
+  the 1h move leads. Meme prices: 2 decimals from $1, four significant digits below (`$0.0003989`),
+  scientific notation below 1e-8; perps prices use the desk's decimals; an unknown price prints `price
+  n/a` and the alert still goes out. The text ends `· held` only when the caller marked the row (a mover
+  row, or `perps_market[symbol]`) with `"held": True` or a positive count of open positions; anything else
+  ends `· not held`. The mark never changes whether an alert goes out.
+- `state` is `{"v": 1, "last": {key: epoch}, "sent": [epoch, ...]}`, plain JSON kept in kv (`alert_state`).
+  Every call checks and prunes it: it drops values that are not finite numbers, times more than 60 s in the
+  future, keys over 80 characters, expired keys and sends older than an hour, and keeps at most 512 keys
+  and 1,000 sends; a malformed state reads as empty. A non-finite `now` gives no alerts and the checked
+  state, unpruned; `enabled: false` gives no alerts and the pruned state.
+- `trade_alert`: an open, from the Position: `🟢 LONG SOL 10x · base · entry 187.42 · stop 184.90 (-$9.80) ·
+  liq 170.10` (🔴 for a short). A close, from the combined ClosedTrade row (piece 0): `✅ CLOSED SOL long
+  +$18.40 (+1.9R) · trailing stop · held 2h10m`; a book other than `base` is named, `✅ CLOSED SOL long ·
+  ride · +$18.40 (+1.9R) · trailing stop · held 2h10m`, so a second book's closes are never taken for the
+  main book's. A row with `partial` true reads `✂️ PARTIAL`, never `CLOSED`. The icon follows
+  `ClosedTrade.outcome`: ⚪ scratch, ✅ win, ❌ loss. Exit words: `stop_initial` stop loss, `stop_breakeven`
+  breakeven stop, `stop_trail` trailing stop, `trend_flip` trend-flip stop, `take_profit` take profit,
+  `partial` partial target, `time` time stop, `event` flattened before news, `liquidation` liquidated,
+  `manual` manual close, `risk_off` risk-off close, `end_of_data` end of data; an unknown code is cleaned
+  and escaped. Hold: `45s`, `35m`, `2h10m`. Fields are read defensively (a broken value prints n/a); only a
+  kind other than "open" or "close" raises ValueError. HTML-escaped.
+- `deliver_text`: the same owner-only checks as the desk: the token looks like `digits:chars`,
+  `TELEGRAM_OWNER_ID` is positive ASCII digits equal to `TELEGRAM_CHAT_ID`, the text is not blank and at
+  most 4096 characters, and `getChat` says the chat is private and has that id. One `sendMessage`
+  (`parse_mode=HTML`, `disable_web_page_preview`), confirmed only when `result.chat.id` is the owner's.
+  One honoured `retry_after` per message (the JSON `parameters` first, then the `Retry-After` header, at
+  most 30 s), shared by both calls and waited through `_sleep`. Replies are capped at 1 MB, with no
+  redirects. Returns False on failure (logged without the token or the URL, never raised, never retried in
+  a loop).
+- Importing the module installs, once per process, a filter on the `httpx` logger that masks
+  `api.telegram.org/bot<token>` in its request lines.
 - No matplotlib and no meme imports in this module.
 
 ### 6.20 ctmc/desk.py and ctmc/checkin.py — the desk report
@@ -2191,57 +2282,167 @@ class DeskReport:
     caption: str             # HTML caption for the chart, <= 1000 characters
     chart: bytes | None
     plain: str               # tag-free preview
-    healthy: bool            # meme runner heartbeat fresh (unchanged meaning)
+    healthy: bool            # meme runner heartbeat fresh: paper true, rounded age 0..45 s (unchanged meaning)
     perps_healthy: bool      # perps_health.paper is true and 0 <= now - ts <= 45
     complete: bool           # the separate Jupiter study finished (unchanged meaning)
 def build(root: Path, now: float, cfg: dict, *, movers: list[dict] | None = None, vm: dict | None = None) -> DeskReport
 def deliver(report: DeskReport, client: httpx.Client, env=os.environ) -> bool
 def vm_stats(root: Path) -> dict          # /proc load, memory, uptime; disk of the data volume
+_PROC = Path("/proc")    # where vm_stats reads; tests point it at a fake root
+_sleep = time.sleep      # deliver's 1.1 s spacing and its retry_after wait; tests replace it
 ```
 
-- `build` never uses the network: `checkin.py` calls `alerts.fetch_movers` with its own client and passes
-  the movers in. If the perps part fails (bad settings, missing database), the report renders "Perps
-  unavailable: <reason>" and the rest still sends. With `perps: false` (or `enabled: false`) it renders
-  "Perps disabled" and no chart.
-- Chart: section 6.17, from `store.bars(chart_tf)` (the engine saves every closed bar), with `hours =
-  report.chart_hours`, the `base` book's trades and positions, and the bars since `now - 3600 x
-  chart_hours - 250 x TF_SECONDS[chart_tf]`.
-- A watchlist coin is a **mover** when `|chg_1h| >= report.mover_h1_pct` or `|chg_24h| >=
-  report.mover_h24_pct` (percent); the Memes part lists movers first, marked, then the rest of the
-  watchlist.
-- Message layout, in order, with space and short lines (tables in `<pre>`, at most 32 characters wide so a
-  phone does not wrap them):
-  1. **Header**: `CTMC Desk · Paper` and the Pacific time.
-  2. **📈 Perps**: books table, R first (positions, expectancy in R with its 95% interval, then net
-     dollars); "too early to tell" while section 7's thresholds are unmet, and no "best book" line until
-     then; the `base` book's equity, today and 7-day P&L, fees and funding, open risk, and its
-     `RiskGate.status` line when entries are paused; open positions (side, leverage, entry, mark, uPnL,
-     stop and its kind, liquidation price); positions closed in the last hour with their exit reason and
-     R; exits by reason (stop-outs vs liquidations); the strongest skipped setup of the hour and why; the
-     shadow run's best and worst filter so far (n and mean R) only for filters with at least 100 removed
-     setups including 30 losses (6.13), else "too early to rank filters".
-  3. **🌐 Market**: per symbol price, 1h and 24h change, trend arrows `1w 1d 4h 1h 15m` (unknown `·`),
-     funding per 8h, OI change 1h, buyer share, regime; liquidations or "n/a (price-shock guard only)";
-     the next high-impact event (with its source); the top headline; Polymarket lines.
-  4. **🐸 Memes**: watchlist movers (DexScreener 1h/24h for `report.meme_watchlist`), candidates and top
-     skip reasons, paper meme cash and open positions (the old check-in lines, compacted).
-  5. **🩺 Health** (last): perps engine and meme runner heartbeats, bar venue, readiness, clock skew, feed
-     status per source and kind (trades per symbol, named from `FeedStatus.symbol`), VM load, memory,
-     disk and uptime, process CPU and RSS, version (`CTMC_VERSION`), restarts in 24h, the last parity
-     agreement, and "No real orders".
-- Every dynamic string is HTML-escaped. Unknown values print `n/a`. Prices use thousands separators (BTC 0
-  decimals, ETH and SOL 2). Fractions from health print as percents.
-- `deliver`: the same owner-only checks as before. Send the chart with `sendPhoto` (multipart, caption,
-  `parse_mode=HTML`), then each part with `sendMessage` (`parse_mode=HTML`, `disable_web_page_preview`),
-  1.1 s apart, honouring one `retry_after` (at most 30 s) per message. If the chart fails, still send the
-  text ("chart unavailable"). The report counts as sent only when every part is confirmed `ok` from the
-  owner's chat id; a part that still fails is logged, not raised.
+- `build` reads local files only, under `root`: `perps.sqlite` (read-only), `perps-intel.sqlite`
+  (read-only, and only when it exists), `perps-parity.json`, `paper.sqlite`, `paper-candidates.sqlite` and
+  `jupiter-study.sqlite`. It never uses the network: `checkin.py` calls `alerts.fetch_movers` with its own
+  client and passes the movers in. It never raises. Every part, and every block inside a part, is guarded:
+  a failure renders `<name> unavailable: <reason>` (the reason cleaned, the data folder's path removed, the
+  token masked) and the rest still sends; a failure outside the parts gives a one-part report, `CTMC Desk ·
+  Paper` and `Report unavailable: <reason>`. The flags come from a context read once, so a failing part
+  cannot change them. `build` takes no title: `checkin.py` adds one (below).
+- Bad perps settings or an unreadable database render `Perps unavailable: <reason>`; without a database,
+  `Perps unavailable: there is no perps database yet (the engine creates it on its first start)`. `perps:
+  false` and `enabled: false` are the same after `perps_config` (the defaults with `enabled: false`): the
+  Perps part says `Perps disabled in config.yaml: no paper trading and no chart.`, there is no chart, and
+  the Market part says `No market snapshot: perps are disabled in config.yaml.`
+- Chart: section 6.17, drawn only when `report.chart` is true, from `store.bars(chart_tf)` (the engine
+  saves every closed bar), with `hours = report.chart_hours`, the `base` book's stored pieces and open
+  positions, the bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]`, and every configured
+  book's equity of the last 7 days. Without a picture, the Perps part ends with an italic note such as
+  `Chart unavailable: nothing to draw yet, or matplotlib is missing.`
+- Caption: `<b>CTMC Desk · Paper</b> · Fri Dec 18 10:00 PST`, the last heartbeat's prices (`BTC 98,530 ·
+  ETH 3,372.00 · SOL 195.62`), `Base equity $1,012.40 · today +$12.40`, and `<i>15m candles, last 24h ·
+  base entries and exits · 7-day equity by book</i>`; lines are dropped from the end until it fits 1000
+  characters.
+- A watchlist coin is a **mover** when `|h1| >= report.mover_h1_pct` or `|h24| >= report.mover_h24_pct`
+  (percent, inclusive).
+- Message layout. Each part starts a new message. Blocks inside a part are separated by a blank line and
+  packed to at most 3,900 characters (room for the chart note); a block too long for one message is split
+  between lines, and a `<pre>` table cut in two is closed and reopened. Tables are in `<pre>`, ASCII, at
+  most 32 characters wide (cut before escaping) so a phone does not wrap them. In order:
+  1. **Header**, on top of the first part: `CTMC Desk · Paper` and `Fri Dec 18 · 10:00 PST`.
+  2. **📈 Perps**:
+     - Books, R first: a table `Book Pos Avg R Net` (positions, expectancy in R, net dollars) with a
+       `95% a to b` row under each book that has an interval; books without a close are counted, `N more
+       books without a close yet`. Until a book is judged (section 7) the block ends `Too early to tell:
+       base has N of 100 positions and M of 30 losses.`, and then `Best book: <name> <R> (95% a to b) on N
+       positions`.
+     - Base book: equity (the heartbeat's when fresh, else a stored sample at most 15 minutes old) and
+       realized P&L, today and 7 days, fees and funding paid or received over 7 days, open risk and the
+       number open, and `⏸ <RiskGate.status>` when entries are paused. The desk works that status out
+       itself from stored rows (open positions, finished positions, day net, open risk) with the base
+       book's risk settings, falling back to `perps_health.books.base.paused`.
+     - Open positions (base, at most 6), each as `🟢 SOL long 10x · open 2h10m · since 07:00`, then `Entry
+       187.42 · mark 189.10`, `uPnL +$8.96 · +0.9R` and `Stop 184.90 trailing · liq 170.10`; then `Other
+       books: 3 open (ride 2, quick 1)`. The mark is the heartbeat's price when fresh, else a stored ctx
+       mark at most 2 minutes old, else the latest stored 1m close of the last 3 minutes, else n/a (and
+       uPnL n/a).
+     - Closed last hour (base, finished positions, newest first, at most 8): `✅ SOL long +$18.40 · +1.9R`,
+       then `   trailing stop · held 2h10m` (❌ loss, ➖ scratch, 💥 liquidation).
+     - Exits by reason (base, all time): losses, wins and scratches by cause, one count per finished
+       position: `Losses: 3 stopped out · 1 time stop · 1 liquidated`, `Wins: 1 trailing stop · 1 target`,
+       and `Scratches: 1 breakeven stop` when there are any. A loss by any code in `STOP_REASONS` (the
+       initial, breakeven and trailing stops and the trend flip) counts as `stopped out`. A liquidation is
+       always counted on its own, even at 0 (`Losses: none · 0 liquidated`). The other causes read initial
+       stop, breakeven stop, trailing stop, trend flip, target, partial target, time stop, event exit,
+       manual, risk-off and end of data, in `EXIT_REASONS` order. Then a table `Exit N Avg R Net` from
+       `summarize()["by_reason"]`, which counts the pieces of finished positions (a partial target and the
+       final exit of one position are two rows). A position still open after a partial is in neither yet.
+     - Best skip this hour: the highest-scoring base skip of the last hour (the codes `used`, `replayed`
+       and `shutdown` are bookkeeping and ignored), `SOL long · score 68 · funding crowded · 09:41`; else
+       `perps_health.best_skip_1h`; else `No skipped setups this hour.`
+     - Filters (shadow run): `Best filter` (the lowest `removed_mean_r`) and `Worst filter` (the highest),
+       each with the number removed and the mean R, only for filters with at least 100 removed setups
+       including 30 losses (6.13); with one such filter, `Only ranked filter`; else `Too early to rank
+       filters: <code> has N of 100 removed and M of 30 losses.` or `Too early to rank filters: no shadow
+       results yet.`
+  3. **🌐 Market**, from `perps_health.market`: three tables (price, 1h and 24h change; trend arrows `1w
+     1d 4h 1h 15m` (unknown `·`) and regime; funding per 8h, OI change 1h, buyer share). When the heartbeat
+     is stale the tables keep its last values under `Snapshot 2h 0m old · engine offline or stale`. Then
+     the liquidations of the last hour per symbol, or `Liquidations: n/a (price-shock guard only)`; the
+     next high-impact event in three lines (label and source, title, `Thu Dec 17 05:30 PST · in 19h 30m`)
+     from the intel file, else `perps_health.intel.next_event`, else the `events.file` calendar, or
+     `Nothing high-impact in the next 7 days`; the newest headline (assets and age, then the title); up to
+     three Polymarket lines. Each falls back to `n/a`.
+  4. **🐸 Memes**: the watchlist (`Watchlist · 2 movers` or `Watchlist · no movers`; movers first with 🚀
+     or 🔻, quiet coins with ▫️, at most 12 lines; rows matched to `report.meme_watchlist` by mint, then by
+     symbol; `Watchlist prices n/a: WIF, FARTCOIN` when no rows were passed), candidates and the top skip
+     reasons, the paper meme runner (entries, cash, open positions and the last hour: the old check-in
+     lines, compacted), and the separate Jupiter study.
+  5. **🩺 Health** (last):
+     - Heartbeats: `Perps engine · running · beat 4s ago · up 3d 20h`, or `OFFLINE or stale · last beat 2h
+       0m ago`, `disabled in config.yaml`, `says it is disabled (restart it after enabling perps)`, why
+       there is none, or why it cannot be trusted (`heartbeat in the future: check the clock`, `heartbeat
+       not marked paper: check the engine`); the meme runner likewise, with its leader-quote ages.
+     - Engine, whenever a heartbeat exists (a stale one shows its last values): `Bar venue hyperliquid ·
+       clock skew 0.3s` (the largest `|skew_s|`), `Ready · BTC ✓ · SOL waiting: 1w`, `Errors 1h 0 · loop
+       lag 12 ms · decisions 1h 12` and `Engine CPU 3.1% · RSS 142 MB`.
+     - Feeds: `Feeds · all 14 ok` or `Feeds · 3 of 14 down`, then one line per source, sources with a
+       problem first, without a table. Down feeds are grouped by reason and age, `binance ✗ candles, liq
+       down 6h · blocked in this region (HTTP 451)` (the reason cut at a word to 60 characters); the
+       source's working feeds follow on one ✓ line, and a source whose feeds all work is a single line,
+       `hyperliquid ✓ candles · trades BTC ETH SOL · ctx · book · funding`. Trades are named per symbol
+       from `FeedStatus.symbol`, `liquidations` is shortened to `liq`, and a kind equal to its source's
+       name is left out (`polymarket ✓`). Rows come from `perps_health.feeds`, else from
+       `store.feed_statuses()` plus the intel monitors' `status()`. When the heartbeat is stale the title
+       adds `as of the last beat, 2h 0m ago`, ages count on to now, and each ✓ line ends with its oldest
+       age, `· 2h old`.
+     - VM: load and CPUs, memory and swap, the data volume's disk, uptime (`vm_stats`, or `vm` when given).
+     - `Version <CTMC_VERSION> · engine <perps_health.version> · restarts 24h: N`; the engine's version
+       shows only when it differs. A restart is a start in kv `perps_starts` within the last 24 hours with
+       an earlier start on record: while fewer than 50 starts are kept, the oldest is the first start ever
+       and does not count.
+     - `Parity 98.2% · Thu Dec 17 13:00 PST` from `perps-parity.json` (`agreement`, 0..1, and `ts`), or
+       from `perps_health.parity` when that file does not exist; `Parity n/a · not run yet`, `Parity n/a ·
+       not enough stored bars yet (1w)` for `{"status": "insufficient_seeds", "missing": [...]}`, `Parity
+       n/a · unreadable result file`, or `Parity n/a · unknown result format`.
+     - `No real orders · paper only`, added outside the guarded part so it always shows.
+- Every dynamic string is cleaned and HTML-escaped. Unknown values print `n/a`. Prices go through
+  `charts.price_label` (thousands separators; BTC 0 decimals, ETH and SOL 2). Results are signed money
+  (`+$18.40`); table money is whole dollars, or K/M when it would not fit; R has one decimal; fractions
+  from health print as percents.
+- Times are in `timezone` (Pacific). One date style everywhere, the chart's included: `Fri Dec 18 10:00
+  PST`. A time inside a line is `07:00` today, `Thu 14:00` within 6 days, `Thu Dec 10 14:00` before that.
+  How long a position is or was open: `45s`, `35m`, `2h10m`, `76h05m` (past a day it stays in hours), as in
+  the trade alerts. Ages and spans of the system (beats, uptime, countdowns): `4s`, `12m`, `2h 10m`, `3d
+  20h`.
+- `deliver`: owner-only: `TELEGRAM_BOT_TOKEN` not empty and free of `/?#% `, `TELEGRAM_OWNER_ID` ASCII
+  digits equal to `TELEGRAM_CHAT_ID`, and `getChat` says the chat is private and has that id. Then the
+  chart with `sendPhoto` (multipart, the caption cut by whole lines to 1000 characters, `parse_mode=HTML`),
+  then each part with `sendMessage` (`parse_mode=HTML`, `disable_web_page_preview`), 1.1 s apart, honouring
+  one `retry_after` (at most 30 s) per message. If the chart is not confirmed, the text still goes out with
+  `Chart unavailable: Telegram did not take the picture.` added to the first part (or sent first, on its
+  own, when it does not fit). A message counts only when `result.chat.id` is the owner's; every part is
+  tried, and `deliver` returns True only when every part is confirmed. Failures are logged without the
+  token, never raised; a filter on the `httpx` logger masks the token in its request lines.
 - `checkin.py` keeps its CLI (`--send`, `--startup`), the names `message()` and `deliver()` used by
-  existing tests, and duplicate suppression, now keyed on `(healthy, perps_healthy, complete)`. On open it
-  runs `PRAGMA table_info(sent)` and, if `perps_healthy` is missing, `ALTER TABLE sent ADD COLUMN
-  perps_healthy INTEGER` (old rows read NULL, so the first new report is never suppressed); a test starts
-  from the 3-column file the VM already has. It adds `--preview DIR` to write `desk.png`, `desk.html` and
-  `desk.txt` locally.
+  existing tests, and duplicate suppression, now keyed on `(healthy, perps_healthy, complete)`. Every run
+  prints the plain text.
+  - `--startup` builds the same report and adds `· Startup` to the title in the first part, the caption
+    and the plain text: `CTMC Desk · Paper · Startup`. The hourly report has no label.
+  - `message(root, now, title)` still returns `(plain, healthy, complete)`; `perps_healthy` is only on the
+    DeskReport.
+  - `deliver(text, client, env=os.environ) -> None` takes a DeskReport or plain text (escaped and split at
+    line ends into parts of at most 3,900 characters) and sends it through `desk.deliver`. It raises
+    `ValueError("owner not configured")` before touching the client, `ValueError("nothing to send")`, and
+    `ValueError("delivery unconfirmed")` when any part is not confirmed.
+  - `--send` skips a report whose flags equal those of the last row sent less than 45 minutes ago (it
+    prints `Duplicate suppressed`). `data/checkins.sqlite` is opened with a 90 s lock wait and `BEGIN
+    IMMEDIATE`, so a second sender waits for the first and then sees its row; after 90 s it exits with
+    `Check-in state unavailable: another check-in is still sending (no answer within 90 s)`. On open it runs
+    `PRAGMA table_info(sent)` and, if `perps_healthy` is missing, `ALTER TABLE sent ADD COLUMN
+    perps_healthy INTEGER` (old rows read NULL, so the first new report is never suppressed; a second run
+    adding the column first is tolerated); a test starts from the 3-column file the VM already has. A
+    failed delivery exits with `Telegram delivery failed: <reason>` and records nothing, so the next run
+    sends every part again.
+  - With a watchlist, `ctmc.alerts` is imported lazily and `fetch_movers` is called with the check-in's own
+    client (12 s timeout, no redirects); any failure gives no movers, and the report says `Watchlist
+    prices n/a`.
+  - `.env` is loaded through `ctmc.env._load_dotenv`, falling back to `ctmc.__main__._load_dotenv` until
+    Phase 4 adds `ctmc/env.py`.
+  - `--preview DIR` writes `desk.png` (removing an old one when there is no chart), `desk.html` (a
+    phone-width page that looks like the messages; the newline after each `</pre>` is dropped there only,
+    since Telegram needs it) and `desk.txt`.
 
 ### 6.21 engine.py and cli.py
 
@@ -2273,7 +2474,7 @@ both.
   "paper": true, "disabled": true}`, log once and sleep until stopped (exiting would make the container
   restart in a loop); open the store (a foreign or other-version file raises `StoreError` and the engine
   stops with that message, 6.12); restore every book's broker; record the start (`kv perps_starts`,
-  last 50); choose the venue; pick the seam U = 00:00 UTC yesterday, or 00:00 UTC of the day that holds
+  see below); choose the venue; pick the seam U = 00:00 UTC yesterday, or 00:00 UTC of the day that holds
   `perps_last_bar[symbol]` when that is earlier and open positions exist; seed every timeframe up to U
   from `store.bars(src=venue)` topped up from REST (6.14), feeding the seeded 5m bars to the volume
   baseline (10m from `resample(seeded_5m, "10m", until=U)`); then **replay** the 1m bars from U to now,
@@ -2320,10 +2521,27 @@ both.
   book's `expire_pending(now)` every second. Trade alerts for `alerts.trade_books` are queued as
   positions open and close.
 - **Funding**: section 6.14. `costs.funding: false` turns funding off.
-- **Alerts** (when `alerts.enabled` and the Telegram owner settings exist): every `alerts.poll_s`,
-  `movers()` and `alerts.mover_alerts`; delivery runs in a worker thread so it never blocks the loop; a
-  failed send is logged and dropped. The engine never calls `getUpdates` (the meme runner owns the Telegram
-  long-poll).
+- **Alerts** (when `alerts.enabled` and the Telegram owner settings exist), per 6.19:
+  - Every `alerts.poll_s`: `movers()`, then `alerts.mover_alerts(movers, perps_market, state, now,
+    pcfg["alerts"])` with the state read from kv `alert_state`, then the returned state written back to
+    `alert_state` and each text delivered. `fetch_movers` and `deliver_text` block (synchronous httpx, a
+    15 s timeout per read and no overall deadline), so both run in a worker thread, never on the loop, and a
+    poll is skipped while the previous one is still running.
+  - `perps_market` is the heartbeat's `market` rows with `perps_market[symbol]["held"]` set to the number of
+    open positions on that symbol in the `alerts.trade_books` books (0 when none), so "held" agrees with the
+    trade alerts the owner has seen. Without the mark every perps alert says `not held`, even while a book
+    is long. Meme rows carry no mark: the perps process does not read the meme runner's files, so a meme
+    alert says `not held`.
+  - Trade alerts for `alerts.trade_books`: `trade_alert("open", book, position)` when a position opens;
+    `trade_alert("close", book, row)` when one closes, where `row` is the piece itself for a partial close
+    (it reads `✂️ PARTIAL`) and, for the final close, the position's combined row (piece 0: the row of
+    `broker.recent_positions()` with the closing piece's `id`). The final piece alone would show only that
+    piece's net, R and hold. `max_per_hour` caps mover alerts only (6.19): trade alerts go out as positions
+    open and close. The engine may append each trade alert's send time to `state["sent"]`, so a busy
+    trading hour leaves less room for mover alerts.
+  - Delivery is `notify(text)` in the worker thread; a failed send is logged and dropped, never retried in a
+    loop. Tests replace `alerts._sleep` (the one `retry_after` wait) rather than wait.
+  - The engine never calls `getUpdates` (the meme runner owns the Telegram long-poll).
 - Tasks: hub, flush (1 s), decisions, funding, heartbeat and health (10 s), equity (5 min), ctx sample (1
   min), prune (daily, in batches), news, Polymarket, alerts. Shutdown on SIGINT/SIGTERM drops pending
   orders (journaled), leaves positions open and saved.
@@ -2348,8 +2566,36 @@ both.
 ```
 
   Any value may be null (unknown). `liq_1h` is null when liquidations are unavailable. `paused` is the
-  book's `RiskGate.status` line (6.8). `parity` comes from `data/perps-parity.json` (6.18). Health also
-  lists unfilled gaps of the last 24 hours, lost gaps, and the BarStore's late counters.
+  book's `RiskGate.status` line (6.8). What the desk reads (6.20): `ts` and `paper` (fresh means `paper`
+  is true and `0 <= now - ts <= 45`; the engine beats every 10 s); `disabled`;
+  `started_at` (uptime); `version` (shown when it differs from the check-in's `CTMC_VERSION`); `venue`;
+  `books.base.equity` (only while fresh) and `books.base.paused` (a fallback for the desk's own status
+  line); every `market[symbol]` key above except `volume_z` (kept, with "Snapshot N old", when the beat is
+  stale), where `trends` values are the integers 1, 0 and -1, `readiness` lists the short names of what a
+  symbol still waits for (`["1w"]`, `[]` when ready; the desk shows four, each cut to 8 characters) and
+  `skew_s` is in seconds; `intel` (a fallback when the intel file cannot be read); `feeds`, one row per
+  source, kind and symbol (the desk shows the first 40), `age_s` in seconds and `detail` the reason a row
+  is not `ok`; `errors_1h`, `loop_lag_ms`, `decisions_1h`, `cpu_pct_1h` (percent) and `rss_mb`;
+  `best_skip_1h` (a fallback); and `parity`, copied from `data/perps-parity.json` (6.18) as `{"ts",
+  "agreement"}` and read only when that file does not exist. Health may also carry the unfilled gaps of the
+  last 24 hours, the lost gaps and the BarStore's late counters; no keys are fixed for them yet, and the
+  desk shows none of them.
+- **What the desk and the alerts need from the engine** (6.19, 6.20), besides the heartbeat:
+  - kv `perps_starts`: a JSON list of start times in epoch seconds, oldest first; each start appends one
+    and the list keeps the last 50 (the desk also reads `{"ts": ...}` items). While fewer than 50 are
+    kept, the desk takes the oldest as the first start ever, not a restart.
+  - kv `alert_state`: the state `mover_alerts` returns, saved after every poll (above).
+  - `data/perps-parity.json`, written atomically by `perps parity` (6.18): `agreement` (a fraction, 0..1)
+    and `ts` (when the check ran, epoch seconds), or `{"status": "insufficient_seeds", "missing": [...]}`;
+    the desk reads at most 64 kB of it.
+  - Stored rows the desk reads: every closed piece and open position of every book (the broker saves
+    them, 6.10); equity samples of every configured book (the 5-minute task; the desk's equity fallback
+    takes one at most 15 minutes old, and the chart shows 7 days); ctx samples every minute (the mark
+    fallback takes one at most 2 minutes old); the closed `1m` and `report.chart_tf` bars; every decision
+    with its `side`, `score`, `code` and `reason` (the best skip); the shadow outcomes (the filter ranking);
+    and the feed status rows with `FeedStatus.symbol`.
+  - The heartbeat is written with `paper: true` and a `ts` from the engine's clock; a heartbeat dated in
+    the future reads as a clock fault on the desk.
 - **CLI**: `python -m ctmc perps run`, `perps status [--probe]`, `perps report [--days N]`, `perps download
   --symbols BTC,ETH,SOL --start YYYY-MM-DD --end YYYY-MM-DD --dest DIR` (fetches `history.backtest_files`),
   `perps backtest --data DIR --start ... --end ... [--books a,b] [--out DIR] [--check] [--force]`, `perps

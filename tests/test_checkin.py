@@ -203,6 +203,19 @@ def test_preview_writes_the_chart_page_and_text(home, tg, capsys):
     assert tg.calls == []
 
 
+def test_the_preview_page_has_no_extra_blank_line_after_a_table_and_telegram_text_is_unchanged():
+    """The page shows text with pre-wrap, so the line break Telegram swallows after </pre> would
+    show there as an empty line. Only the page drops it: the parts Telegram gets stay as they are."""
+    part = "<b>📈 Perps</b>\n<b>Books</b>\n<pre>Book   Pos\nbase     3</pre>\nToo early to tell.\n\n" \
+           "<b>Exits</b>\n<pre>Exit  N</pre>\n\n<b>Filters</b>\n<pre>x</pre>"
+    rep = desk.DeskReport([part], "<b>CTMC Desk · Paper</b>", b"\x89PNG stub", "plain", True, True, False)
+    page = checkin._page(rep)
+    assert "base     3</pre>Too early to tell." in page                 # the next line follows the table
+    assert "<pre>Exit  N</pre>\n<b>Filters</b>" in page                # one blank line between blocks stays
+    assert "</pre>\n\n" not in page and "<pre>x</pre></div>" in page
+    assert rep.parts == [part]                                         # Telegram's text is untouched
+
+
 def test_preview_without_a_chart_removes_an_old_picture(home, tg):
     out = home / "preview"
     out.mkdir()

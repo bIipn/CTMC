@@ -36,6 +36,14 @@ MAX_LINE_POINTS = 1500           # an equity curve is thinned to about this many
 MAX_PANELS = 6                   # candle panels that still read on a phone; config allows 3 symbols
 PANEL_GAP_PX = 105               # room between panels for the next panel's title
 LEFT, RIGHT, TOP, BOTTOM = 0.045, 0.885, 0.885, 0.045      # the right margin holds the price scale
+SCALE_GAP_PX = 60                # comfortable room between two price-scale labels (a label is ~20 px tall)
+SCALE_MIN_PX = 40                # not closer than this (a label's height of air) unless nothing wider fits
+SCALE_LABELS = 4                 # labels a 280 px panel reads best with (up to 5 when nothing else fits)
+SCALE_EDGE_PX = 12               # a level this close to a panel edge would print half outside it
+ROUND_STEPS = (1.0, 2.0, 2.5, 5.0)                            # price levels a trader reads at a glance
+SCALE_STEPS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0)   # finer, only if no round step is SCALE_GAP_PX apart
+TAG_CLEAR_PT = 24                # a scale label nearer the last-price tag than this is hidden under it
+LABEL_PT, LABEL_GAP_PT = 13, 5   # an open position's entry / stop label, and its gap from the line
 
 # dark palette (GitHub dark)
 BG, PANEL, BORDER, TEXT, MUTED = "#0d1117", "#161b22", "#30363d", "#e6edf3", "#8b949e"
@@ -190,7 +198,7 @@ def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None,
             first.xaxis.set_major_formatter(mpl.dates.DateFormatter("%H:%M" if span_h <= 24 else "%a %H:%M", tz=zone))
         else:
             first.xaxis.set_major_locator(mpl.dates.DayLocator(tz=zone))
-            first.xaxis.set_major_formatter(mpl.dates.DateFormatter("%a %d", tz=zone))
+            first.xaxis.set_major_formatter(_day_formatter(mpl, zone))
         last.set_xlabel(f"time ({abbrev})", color=MUTED, fontsize=14)
         fig.legend(handles=_key(mpl), loc="upper center", bbox_to_anchor=(0.46, 0.962), ncol=4, fontsize=14,
                    frameon=False, labelcolor=TEXT, handlelength=2.2, columnspacing=1.8, borderaxespad=0,
@@ -202,12 +210,27 @@ def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None,
     _draw_equity(eq, curves, mpl, x_of, f"Paper equity by book · last {days:g} days")
     eq.set_xlim(x_of(end - days * DAY_S), x_of(end))
     eq.xaxis.set_major_locator(mpl.dates.DayLocator(tz=zone))
-    eq.xaxis.set_major_formatter(mpl.dates.DateFormatter("%a %d", tz=zone))
+    eq.xaxis.set_major_formatter(_day_formatter(mpl, zone))
 
     fig.text(LEFT, 0.99, _plain(title, 60), ha="left", va="top", fontsize=24, fontweight="bold", color=TEXT)
-    fig.text(0.965, 0.988, datetime.fromtimestamp(end, zone).strftime("%a %d %b %H:%M ") + abbrev,
-             ha="right", va="top", fontsize=16, color=MUTED)
+    fig.text(0.965, 0.988, f"{_day(datetime.fromtimestamp(end, zone))} "
+             f"{datetime.fromtimestamp(end, zone):%H:%M} {abbrev}", ha="right", va="top", fontsize=16, color=MUTED)
     return fig
+
+
+def _day(dt: datetime) -> str:
+    """Fri Dec 18: the report's one date style (US order, weekday, no zero-padded day)."""
+    return f"{dt:%a %b} {dt.day}"
+
+
+def _day_formatter(mpl: SimpleNamespace, zone):
+    """Day ticks labelled in the report's date style, in the owner's timezone (a bad tick: no label)."""
+    def label(v, _pos=None) -> str:
+        try:
+            return _day(mpl.dates.num2date(v, tz=zone))
+        except (ValueError, OverflowError, TypeError):
+            return ""
+    return mpl.FuncFormatter(label)
 
 
 def _equity_figure(series, title, tz, mpl: SimpleNamespace):
@@ -250,7 +273,8 @@ def _draw_panel(ax, p: SimpleNamespace, mpl: SimpleNamespace, x_of: Callable[[fl
     ys += [v for _, entry, stop in m["lines"] for v in (entry, stop) if v is not None]
     lo, hi = min(ys), max(ys)
     pad = (hi - lo) * 0.06 or hi * 0.002
-    ax.set_ylim(lo - pad, hi + pad)
+    labels = _position_labels(sym, m["lines"])
+    ax.set_ylim(*_label_room(ax, lo - pad, hi + pad, labels))
 
     half = p.step * 0.36 / DAY_S
     min_body = (hi - lo) * 0.004 or hi * 1e-5           # a doji still shows as a thin bar
@@ -290,28 +314,30 @@ def _draw_panel(ax, p: SimpleNamespace, mpl: SimpleNamespace, x_of: Callable[[fl
                               linewidths=3.2, zorder=7)
             dots.set_gid(f"exits:{outcome}")
 
-    tag = {"boxstyle": "round,pad=0.25", "fc": PANEL, "ec": "none", "alpha": 0.85}
     for side, entry, stop in m["lines"]:
         line = ax.axhline(entry, color=ENTRY_LINE, ls="--", lw=1.8, zorder=4.5)
         line.set_gid("position:entry")
-        ax.text(0.012, entry, f"{side} entry {price_label(sym, entry)}", transform=ax.get_yaxis_transform(),
-                ha="left", va="bottom", fontsize=13, color=ENTRY_LINE, bbox=tag, zorder=8)
         if stop is not None:
             line = ax.axhline(stop, color=STOP_LINE, ls="--", lw=1.8, zorder=4.5)
             line.set_gid("position:stop")
-            ax.text(0.012, stop, f"stop {price_label(sym, stop)}", transform=ax.get_yaxis_transform(),
-                    ha="left", va="top", fontsize=13, color=STOP_LINE, bbox=tag, zorder=8)
+    # opaque and flush with the panel's left edge, so no line shows through the text or peeks out beside it
+    tag = {"boxstyle": "round,pad=0.25", "fc": PANEL, "ec": "none"}
+    for price, above, text, color in labels:
+        ax.annotate(text, xy=(0.0, price), xycoords=ax.get_yaxis_transform(),
+                    xytext=(LABEL_PT * 0.25 + 0.75, LABEL_GAP_PT if above else -LABEL_GAP_PT),
+                    textcoords="offset points", ha="left", va="bottom" if above else "top",
+                    fontsize=LABEL_PT, color=color, bbox=tag, zorder=8)
 
     first_open, last_close = rows[0][1], rows[-1][4]
     shown_h = (rows[-1][0] + p.step - rows[0][0]) / 3600.0
     ax.set_title(f"{p.label} {p.tf} · {price_label(sym, last_close)} · {(last_close / first_open - 1) * 100:+.2f}% "
                  f"{shown_h:.3g}h", loc="left", color=TEXT, fontsize=17, fontweight="bold", pad=8)
-    ax.annotate(price_label(sym, last_close), xy=(1.0, last_close), xycoords=("axes fraction", "data"),
-                xytext=(6, 0), textcoords="offset points", ha="left", va="center", fontsize=14, fontweight="bold",
-                color=BG, annotation_clip=False, zorder=9,
-                bbox={"boxstyle": "round,pad=0.3", "fc": UP if rows[-1][4] >= rows[-1][1] else DOWN, "ec": "none"})
-    ax.yaxis.set_major_locator(mpl.MaxNLocator(nbins=_nbins(ax, 6)))
-    ax.yaxis.set_major_formatter(mpl.FuncFormatter(lambda v, _pos: price_label(sym, v)))
+    last = ax.annotate(price_label(sym, last_close), xy=(1.0, last_close), xycoords=("axes fraction", "data"),
+                       xytext=(6, 0), textcoords="offset points", ha="left", va="center", fontsize=14,
+                       fontweight="bold", color=BG, annotation_clip=False, zorder=9,
+                       bbox={"boxstyle": "round,pad=0.3", "fc": UP if rows[-1][4] >= rows[-1][1] else DOWN, "ec": "none"})
+    last.set_gid("last-price")
+    _price_scale(ax, mpl, lambda v: price_label(sym, v), avoid=last_close)
 
 
 def _draw_equity(ax, curves: dict[str, list[tuple[float, float]]], mpl: SimpleNamespace,
@@ -337,8 +363,7 @@ def _draw_equity(ax, curves: dict[str, list[tuple[float, float]]], mpl: SimpleNa
     pad = (hi - lo) * 0.12 or max(abs(hi) * 0.002, 1.0)
     ax.set_ylim(lo - pad, hi + pad * 3)                  # head room for the legend
     places = 0 if hi - lo >= 20 else 2
-    ax.yaxis.set_major_locator(mpl.MaxNLocator(nbins=_nbins(ax, 5)))
-    ax.yaxis.set_major_formatter(mpl.FuncFormatter(lambda v, _pos: f"{v:,.{places}f}"))
+    _price_scale(ax, mpl, lambda v: f"{v:,.{places}f}")
 
 
 def _key(mpl: SimpleNamespace) -> list:
@@ -354,11 +379,94 @@ def _key(mpl: SimpleNamespace) -> list:
             line([], [], color=STOP_LINE, ls="--", lw=2, label="stop")]
 
 
-def _nbins(ax, most: int) -> int:
-    """How many price-scale steps fit the panel's height at this font size, so a short panel
-    does not stack its labels on top of each other."""
-    height_px = ax.get_position().height * ax.figure.get_figheight() * ax.figure.dpi
-    return max(3, min(most, int(height_px // 36)))
+def _height_px(ax) -> float:
+    return ax.get_position().height * ax.figure.get_figheight() * ax.figure.dpi
+
+
+def _price_scale(ax, mpl: SimpleNamespace, fmt: Callable[[float], str], avoid: float | None = None) -> None:
+    """A price scale that reads on a phone: a few levels (see _scale_ticks) and, when `avoid` is the last
+    close, its tag's neighbour left blank, since the tag covers it and shows the price better anyway."""
+    lo, hi = ax.get_ylim()
+    clear_px = TAG_CLEAR_PT * ax.figure.dpi / 72.0
+    ticks = _scale_ticks(lo, hi, _height_px(ax), avoid, clear_px)
+    if ticks:
+        ax.set_yticks(ticks)
+    else:                                        # a range too odd for the rule: matplotlib's own few steps
+        ax.yaxis.set_major_locator(mpl.MaxNLocator(nbins=3))
+
+    def label(v, _pos=None) -> str:
+        if avoid is not None:
+            try:                                 # measured at draw time, in the pixels the tag covers
+                (_, y), (_, y_last) = ax.transData.transform([(0.0, v), (0.0, avoid)])
+                if abs(y - y_last) < clear_px:
+                    return ""
+            except Exception:
+                pass
+        return fmt(v)
+    ax.yaxis.set_major_formatter(mpl.FuncFormatter(label))
+
+
+def _scale_ticks(lo: float, hi: float, height_px: float, avoid: float | None = None,
+                 clear_px: float = 0.0) -> list[float]:
+    """Price-scale levels for a panel `height_px` tall: three to five labels clear of the panel's edges and
+    SCALE_MIN_PX apart or more (the widest gap there is when no step allows that). Preferred in this order:
+    SCALE_GAP_PX apart, a round step (1, 2, 2.5 or 5 x 10^k) over a finer one (1.5, 3, 4, 6, 8), then the
+    wider gap while still tight, else at most SCALE_LABELS labels and then as many as fit. A level within
+    clear_px of `avoid` is not counted, because its label is hidden under the last-price tag. [] when
+    nothing fits."""
+    span = hi - lo
+    if not (math.isfinite(span) and span > 0 and height_px > 0):
+        return []
+    px = height_px / span
+    unit = 10.0 ** math.floor(math.log10(span / 5))
+    best: list[float] = []
+    best_key: tuple | None = None
+    for scale in (unit / 10, unit, unit * 10):
+        for m in SCALE_STEPS:
+            step = m * scale
+            ticks = [i * step for i in range(math.ceil(lo / step), math.floor(hi / step) + 1)
+                     if SCALE_EDGE_PX <= (i * step - lo) * px <= height_px - SCALE_EDGE_PX]
+            shown = [t for t in ticks if avoid is None or abs(t - avoid) * px >= clear_px]
+            if not 3 <= len(shown) <= 5:
+                continue
+            gap = step * px
+            crowded, tight = gap < SCALE_MIN_PX, gap < SCALE_GAP_PX
+            key = (crowded, -gap if crowded else 0.0, tight, m not in ROUND_STEPS, -gap if tight else 0.0,
+                   len(shown) > SCALE_LABELS, -len(shown), step)
+            if best_key is None or key < best_key:
+                best, best_key = ticks, key
+    return best
+
+
+def _position_labels(sym: str, lines: list) -> list[tuple[float, bool, str, str]]:
+    """(price, above, text, color) for each open position's entry and stop label. Each label sits on the
+    far side of its line from the other line, so the two never collide however close the stop is."""
+    out = []
+    for side, entry, stop in lines:
+        stop_above = stop is not None and (stop > entry or (stop == entry and side == "short"))
+        entry_above = not stop_above if stop is not None else side == "long"
+        out.append((entry, entry_above, f"{side} entry {price_label(sym, entry)}", ENTRY_LINE))
+        if stop is not None:
+            out.append((stop, stop_above, f"stop {price_label(sym, stop)}", STOP_LINE))
+    return out
+
+
+def _label_room(ax, lo: float, hi: float, labels: list) -> tuple[float, float]:
+    """The y range widened just enough that every position label, drawn outside its line, stays inside
+    the panel instead of running over the title above or the times below."""
+    height_px = _height_px(ax)
+    need = (LABEL_PT * 1.75 + LABEL_GAP_PT) * ax.figure.dpi / 72.0 + 3.0     # box, gap and margin in px
+    ups = [price for price, above, _, _ in labels if above]
+    downs = [price for price, above, _, _ in labels if not above]
+    if not labels or height_px <= 3 * need:
+        return lo, hi
+    for _ in range(8):                           # a wider range makes each pixel worth more price
+        per_px = (hi - lo) / height_px
+        if ups:
+            hi = max(hi, max(ups) + need * per_px)
+        if downs:
+            lo = min(lo, min(downs) - need * per_px)
+    return lo, hi
 
 
 def _style(ax) -> None:

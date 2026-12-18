@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, time as dtime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -304,6 +304,20 @@ def _age(seconds: Any) -> str:
     return f"{s}s"
 
 
+def _hold(seconds: Any) -> str:
+    """2h10m, 35m, 45s: how long a position is or was open, in the trade alerts' own style, so the desk
+    and the close alert of the same position say the same thing."""
+    s = _num(seconds)
+    if s is None or s < 0 or s > 1e9:
+        return "n/a"
+    s = int(s)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    return f"{s // 3600}h{s % 3600 // 60:02d}m"
+
+
 def _local(ts: float, zone: ZoneInfo) -> datetime | None:
     try:
         return datetime.fromtimestamp(ts, zone)
@@ -311,17 +325,17 @@ def _local(ts: float, zone: ZoneInfo) -> datetime | None:
         return None
 
 
-def _stamp(ts: Any, zone: ZoneInfo, weekday: bool = True) -> str:
-    """Tue Dec 22 05:30 PST (weekday) or Dec 17 13:00 PST."""
+def _stamp(ts: Any, zone: ZoneInfo) -> str:
+    """Tue Dec 22 05:30 PST: the report's one date style, US order with the weekday, like the chart."""
     t = _num(ts)
     dt = _local(t, zone) if t is not None else None
     if dt is None:
         return "n/a"
-    return f"{dt:%a %b} {dt.day} {dt:%H:%M %Z}" if weekday else f"{dt:%b} {dt.day} {dt:%H:%M %Z}"
+    return f"{dt:%a %b} {dt.day} {dt:%H:%M %Z}"
 
 
 def _when(ts: Any, now: float, zone: ZoneInfo) -> str:
-    """07:00 today, Thu 14:00 this week, Dec 10 14:00 before that."""
+    """07:00 today, Thu 14:00 this week, Thu Dec 10 14:00 before that."""
     t = _num(ts)
     dt = _local(t, zone) if t is not None else None
     today = _local(now, zone)
@@ -331,7 +345,7 @@ def _when(ts: Any, now: float, zone: ZoneInfo) -> str:
         return f"{dt:%H:%M}"
     if 0 <= now - t < 6 * 86400:
         return f"{dt:%a %H:%M}"
-    return f"{dt:%b} {dt.day} {dt:%H:%M}"
+    return f"{dt:%a %b} {dt.day} {dt:%H:%M}"
 
 
 def _midnight(now: float, zone: ZoneInfo) -> float:
@@ -896,7 +910,10 @@ def _position_lines(ctx: SimpleNamespace, p: Any) -> list[str]:
         r = upnl / r_usd if upnl is not None and r_usd else None
     kind = _STOP_KIND.get(p.stop_reason, _esc(p.stop_reason, 16))
     head = f"{'🟢' if side == 'long' else '🔴'} {html.escape(sym)} {side} {f'{lev:g}x' if lev else 'n/a'}"
-    return [f"<b>{head}</b> · opened {_when(p.opened_at, ctx.now, ctx.zone)}",   # bold: positions stay apart
+    opened = _num(p.opened_at)
+    held = _hold(ctx.now - opened) if opened is not None else "n/a"
+    since = f"open {held} · since {_when(opened, ctx.now, ctx.zone)}" if held != "n/a" else "open n/a"
+    return [f"<b>{head}</b> · {since}",                         # bold: positions stay apart
             f"Entry {price_label(sym, p.entry)} · mark {price_label(sym, mark)}",
             f"uPnL {_smoney(upnl)} · {_r(r)}",
             f"Stop {price_label(sym, p.stop)} {kind} · liq {price_label(sym, p.liq_price)}"]
@@ -937,7 +954,7 @@ def _closed_block(ctx: SimpleNamespace) -> str:
         reason = _EXIT_LONG.get(p.reason, _esc(p.reason, 20))
         held = _num(p.closed_at) - _num(p.opened_at) if _num(p.opened_at) is not None else None
         lines.append(f"{mark} {_esc(p.symbol, 8)} {_esc(p.side, 6)} {_smoney(p.net)} · {_r(p.r_multiple)}")
-        lines.append(f"   {reason} · held {_span(held)}")
+        lines.append(f"   {reason} · held {_hold(held)}")
     if len(closed) > 8:
         lines.append(f"and {len(closed) - 8} more")
     return "\n".join(lines)
@@ -959,12 +976,52 @@ def _exits_block(ctx: SimpleNamespace) -> str:
         label = _EXIT_SHORT.get(code) or _ascii(code, 13)
         table.append(f"{label[:13]:<13}{_count(row.get('n')):>4}{_r(row.get('avg_r')):>7}"
                      f"{_tmoney(row.get('net'), 8):>8}")
+    lines += _outcome_lines(positions_from_pieces(pieces))
     lines.append(_pre(table))
-    finished = positions_from_pieces(pieces)
-    stops = sum(1 for p in finished if p.reason in STOP_REASONS)
-    liqs = _num(summary.get("liquidations"))
-    lines.append(f"Stop-outs {stops} · liquidations {int(liqs) if liqs is not None else 'n/a'}")
     return "\n".join(lines)
+
+
+# what closed a position, in words: any stop that closed a loser is a stop-out; a winner says which stop
+_LOSS_WORD = {**{code: "stopped out" for code in STOP_REASONS}, "time": "time stop"}
+_CAUSE_WORD = {"stop_initial": "initial stop", "stop_breakeven": "breakeven stop", "stop_trail": "trailing stop",
+               "trend_flip": "trend flip", "take_profit": "target", "partial": "partial target",
+               "time": "time stop", "event": "event exit", "manual": "manual", "risk_off": "risk-off",
+               "end_of_data": "end of data"}
+
+
+def _outcome_lines(finished: list) -> list[str]:
+    """Losses, wins and scratches by cause, one count per finished position (never per piece), so the
+    owner reads straight off whether losses come from stops or from liquidation. The liquidation count
+    always shows, even at 0; a liquidation is a loss whatever its R."""
+    order = {code: i for i, code in enumerate(EXIT_REASONS)}
+    groups: dict[str, dict[str, list[int]]] = {"loss": {}, "win": {}, "scratch": {}, "unknown": {}}
+    liquidated = 0
+    for p in finished:
+        code = str(p.reason or "")
+        if code == "liquidation":
+            liquidated += 1
+            continue
+        try:
+            outcome = p.outcome
+        except Exception:                       # a damaged row (no net, no R) is not guessed at
+            outcome = "unknown"
+        group = groups.get(outcome, groups["unknown"])
+        word = (_LOSS_WORD.get(code) if outcome == "loss" else None) or _CAUSE_WORD.get(code) \
+            or _ascii(code, 16) or "unknown"
+        rank, n = group.get(word, [len(order), 0])
+        group[word] = [min(rank, order.get(code, len(order))), n + 1]
+
+    def causes(group: dict[str, list[int]]) -> str:
+        return " · ".join(f"{n} {html.escape(word)}" for word, (_, n) in
+                          sorted(group.items(), key=lambda item: (item[1][0], item[0])))
+
+    losses = causes(groups["loss"])
+    lines = [f"Losses: {losses} · {liquidated} liquidated" if losses
+             else f"Losses: {liquidated} liquidated" if liquidated else "Losses: none · 0 liquidated",
+             f"Wins: {causes(groups['win']) or 'none'}"]
+    lines += [f"{name}: {causes(groups[key])}" for key, name in (("scratch", "Scratches"), ("unknown", "Unknown"))
+              if groups[key]]
+    return lines
 
 
 def _skip_block(ctx: SimpleNamespace) -> str:
@@ -1488,10 +1545,20 @@ def _engine_block(ctx: SimpleNamespace) -> str:
     return "\n".join(lines)
 
 
-def _feed_rows(ctx: SimpleNamespace) -> tuple[list[tuple[str, str, bool, float | None, str]], str]:
-    """(source, label, ok, age, detail) per feed, and a note: the heartbeat's list, else the stored rows.
-    A stale heartbeat's ages are counted on to now (a feed 2 s old at a beat two hours ago is two hours
-    old), and the note says the states are the last beat's."""
+class _Feed(NamedTuple):
+    """One feed's state, its text already cut to printable ASCII."""
+    source: str
+    kind: str
+    symbol: str
+    ok: bool
+    age: float | None
+    detail: str
+
+
+def _feed_rows(ctx: SimpleNamespace) -> tuple[list[_Feed], str]:
+    """Every feed's state and a note: the heartbeat's list, else the stored rows. A stale heartbeat's
+    ages are counted on to now (a feed 2 s old at a beat two hours ago is two hours old), and the note
+    says the states are the last beat's."""
     rows = []
     feeds = ctx.health.get("feeds") if isinstance(ctx.health, Mapping) else None
     if isinstance(feeds, list) and feeds:
@@ -1504,11 +1571,10 @@ def _feed_rows(ctx: SimpleNamespace) -> tuple[list[tuple[str, str, bool, float |
         for f in feeds[:40]:
             if not isinstance(f, Mapping):
                 continue
-            label = " ".join(x for x in (_ascii(f.get("kind"), 17), _ascii(f.get("symbol"), 8)) if x)
             age = _num(f.get("age_s"))
             age = age + lag if age is not None and age >= 0 and lag is not None else None
-            rows.append((_ascii(f.get("source"), 31) or "?", label or "?", f.get("ok") is True,
-                         age, _ascii(f.get("detail"), 120)))
+            rows.append(_Feed(_ascii(f.get("source"), 31) or "?", _ascii(f.get("kind"), 17),
+                              _ascii(f.get("symbol"), 8), f.get("ok") is True, age, _ascii(f.get("detail"), 120)))
         return rows, note
     statuses: list = []
     if ctx.store is not None:
@@ -1520,59 +1586,81 @@ def _feed_rows(ctx: SimpleNamespace) -> tuple[list[tuple[str, str, bool, float |
             except Exception:
                 pass
     for st in statuses[:40]:
-        label = " ".join(x for x in (_ascii(getattr(st, "kind", ""), 17), _ascii(getattr(st, "symbol", ""), 8)) if x)
         last = _num(getattr(st, "last_ts", None))
         age = ctx.now - last if last is not None and last <= ctx.now else None
-        rows.append((_ascii(getattr(st, "source", ""), 31) or "?", label or "?", getattr(st, "ok", False) is True,
-                     age, _ascii(getattr(st, "detail", ""), 120)))
+        rows.append(_Feed(_ascii(getattr(st, "source", ""), 31) or "?", _ascii(getattr(st, "kind", ""), 17),
+                          _ascii(getattr(st, "symbol", ""), 8), getattr(st, "ok", False) is True, age,
+                          _ascii(getattr(st, "detail", ""), 120)))
     return rows, ""
 
 
-def _feed_line(row: tuple) -> str:
-    _, label, ok, age, _ = row
-    return f" {label[:16]:<17}{'ok' if ok else 'down':>6}{_age(age):>8}"
+_FEED_SHORT = {"liquidations": "liq"}     # the long kind name, cut so a source's line fits a phone
+
+
+def _feed_kinds(source: str, rows: list[_Feed], sep: str) -> str:
+    """'candles · trades BTC ETH SOL · ctx': kinds in first-seen order, one kind's symbols together; a kind
+    that only repeats its source's name says nothing and is left out."""
+    merged: dict[str, list[str]] = {}
+    for row in rows:
+        symbols = merged.setdefault(_FEED_SHORT.get(row.kind, row.kind), [])
+        if row.symbol and row.symbol not in symbols:
+            symbols.append(row.symbol)
+    labels = [" ".join(x for x in (kind, *symbols) if x) for kind, symbols in merged.items()
+              if symbols or kind not in ("", source)]
+    return _cut_words(sep.join(labels), 150)
+
+
+def _cut_words(text: str, limit: int) -> str:
+    """Text of at most limit characters, cut at a word and ending in ... when it is longer."""
+    if len(text) <= limit:
+        return text
+    out = ""
+    for word in text.split():
+        longer = f"{out} {word}" if out else word
+        if len(longer) > limit - 3:
+            break
+        out = longer
+    return (out or text[: limit - 3]).rstrip(" ,;:·-") + "..."
 
 
 def _feeds_block(ctx: SimpleNamespace) -> str:
-    """Feed status per source. What is wrong comes first: sources with a down feed lead, down feeds lead
-    their source, and a reason shared by several feeds is said once under them, not once per feed."""
+    """Feed status, one line per source, problems first: what is down, for how long and why (a reason
+    shared by several feeds is said once), then the source's working rest on one ✓ line. A source whose
+    feeds all work is a single ✓ line. While the engine is not beating, a ✓ line says how old it is."""
     rows, note = _feed_rows(ctx)
     if not rows:
         return "<b>Feeds</b>\nNo feed status yet."
-    down = sum(1 for row in rows if not row[2])
+    down = sum(1 for row in rows if not row.ok)
     summary = f"{down} of {len(rows)} down" if down else f"all {len(rows)} ok"
-    title = " · ".join(x for x in ("<b>Feeds</b>", summary, note) if x)
-    groups: dict[str, list] = {}
+    title = " · ".join(x for x in ("<b>Feeds</b>", summary, html.escape(note)) if x)
+    sources: dict[str, list[_Feed]] = {}
     for row in rows:
-        groups.setdefault(row[0], []).append(row)
-    table = []
-    for source, group in sorted(groups.items(), key=lambda item: all(row[2] for row in item[1])):
-        table.append(source)
-        reasons: dict[str, list] = {}
+        sources.setdefault(row.source, []).append(row)
+    lines = []
+    for source, group in sorted(sources.items(), key=lambda item: all(row.ok for row in item[1])):
+        reasons: dict[str, list[_Feed]] = {}
         for row in group:
-            if not row[2]:
-                reasons.setdefault(row[4], []).append(row)
+            if not row.ok:
+                reasons.setdefault(row.detail, []).append(row)
         for detail, same in reasons.items():
-            table += [_feed_line(row) for row in same]
-            if detail:
-                table += ["   " + line for line in _wrap(detail, 29, 2)]
-        table += [_feed_line(row) for row in group if row[2]]
-    return title + "\n" + _pre(table)
-
-
-def _wrap(text: str, width: int, most: int) -> list[str]:
-    """Word-wrapped lines for a narrow table (a short bracketed note stays whole, so a status code is not
-    split from its label); the last line ends in ... when the text does not fit."""
-    lines: list[str] = []
-    words = re.findall(r"\([^()]{0,%d}\)|\S+" % max(width - 2, 1), text)
-    while words and len(lines) < most:
-        line = words.pop(0)[:width]
-        while words and len(line) + 1 + len(words[0]) <= width:
-            line += " " + words.pop(0)
-        lines.append(line)
-    if words and lines:
-        lines[-1] = lines[-1][: width - 3].rstrip() + "..."
-    return lines
+            ages: dict[str, list[_Feed]] = {}
+            for row in same:
+                ages.setdefault(_age(row.age), []).append(row)
+            spans = []
+            for age, alike in ages.items():
+                kinds = _feed_kinds(source, alike, ", ")
+                spans.append(" ".join(x for x in (kinds, "down", age if age != "n/a" else "(age n/a)") if x))
+            why = _cut_words(detail, 60)
+            lines.append(f"{source} ✗ {_cut_words(' · '.join(spans), 150)}" + (f" · {why}" if why else ""))
+        fine = [row for row in group if row.ok]
+        if fine:
+            text = f"{source} ✓ {_feed_kinds(source, fine, ' · ')}".rstrip()
+            if not ctx.perps_healthy:                    # nothing fresh proves these are still working
+                ages_ = [row.age for row in fine]
+                oldest = max(ages_) if all(a is not None for a in ages_) else None
+                text += f" · {_age(oldest)} old" if oldest is not None else " · age n/a"
+            lines.append(text)
+    return "\n".join([title, *(html.escape(line) for line in lines)])
 
 
 def _vm_values(ctx: SimpleNamespace) -> dict:
@@ -1653,7 +1741,7 @@ def _parity_line(ctx: SimpleNamespace) -> str:
     if agreement is None or not 0 <= agreement <= 1:
         return "Parity n/a · unknown result format"
     ts = _num(data.get("ts"))
-    when = f" · {_stamp(ts, ctx.zone, weekday=False)}" if ts else ""
+    when = f" · {_stamp(ts, ctx.zone)}" if ts else ""
     return f"Parity {agreement * 100:.1f}%{when}"
 
 

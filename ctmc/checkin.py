@@ -152,11 +152,13 @@ pre {{ font: 13px/1.35 ui-monospace, Menlo, Consolas, monospace; margin: 0; whit
 
 
 def _page(rep: desk.DeskReport) -> str:
-    """A phone-width page that looks like the Telegram messages (the parts are our own escaped HTML)."""
+    """A phone-width page that looks like the Telegram messages (the parts are our own escaped HTML).
+    A browser already breaks the line after a <pre> block, so the newline that follows one in the text
+    is dropped here (only here: Telegram needs it), or every table would gain a blank line."""
     blocks = []
     if rep.chart:
         blocks.append(f'<div class="msg"><img src="desk.png" alt="desk chart">{rep.caption}</div>')
-    blocks += [f'<div class="msg">{part}</div>' for part in rep.parts]
+    blocks += ['<div class="msg">' + part.replace("</pre>\n", "</pre>") + "</div>" for part in rep.parts]
     return _PAGE.format(body="\n".join(blocks))
 
 
