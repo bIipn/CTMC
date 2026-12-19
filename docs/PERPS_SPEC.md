@@ -970,6 +970,13 @@ window starts, 0 inside one; None when none is known). With fixed windows or the
 are None: fixed windows block entries and never move a position (6.5). The caller computes it once per
 symbol per closed 1m bar, after the bar is in the store, with the event state for `bar.t + 60`.
 
+Shared per bar close (rule 8): `build_snapshot`, `exit_inputs` and the windows signals and levels read
+keep each indicator value on its `BarSeries` (`memo`), keyed by the exact fixed window the indicator
+reads (its first and last bar and its length), so the snapshot, the exits and every book read one
+computation per window, and a 15m or 1h value is recomputed only when that timeframe closes a bar. The
+values are exactly those of the plain indicators on the same tails; a new bar, a refused late bar, a
+cleared gap or a new store (a venue switch, a restart) can never be served an older value.
+
 ### 6.7 signals.py — the owner's method, made explicit
 
 ```python
@@ -3360,7 +3367,7 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
   APIs and the Phase 2 follow-up. Revision 2.6: requirements 8, 13, 14 and 15 are met by `timing.Sequencer`,
   6.11b, which `engine.py` drives as 6.11b says, and requirement 5 is the `events` callable it gives it;
   `engine.py` meets 1 to 8 and 11 to 15 (each marked **met** below); 9, 10 and 16 are checks on the VM before
-  the first deploy, and `cli.py` (the probe of 9) does not exist yet. The engine must:
+  the first deploy, and `cli.py` now provides the probe of 9 (`perps status --probe`, below). The engine must:
   1. total liquidations by `Liquidation.ts`, the venue's time, never by their arrival: OKX records can
      come 20 minutes late, and once a batch came over an hour and a half late (6.14); **met**: each record
      goes into the 5-minute bucket of its own time, buckets kept in time order, one older than 6 hours dropped;
@@ -3532,17 +3539,96 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
   parity [--days N]`, `perps compare --mine FILE [--days N]`. One runner per database
   (`data/perps-runner.sqlite` lock, like the meme runner). `--probe` asks every configured venue once and
   prints which answer from this machine.
+  **As built** (`ctmc/perps/cli.py`; where this paragraph and the code disagree, the code wins): `--config FILE`
+  (default `config.yaml`, before or after the command) is read with `yaml.safe_load` and validated by
+  `config.perps_config`; an invalid section exits 2 with the setting's name (a VM config that still sets
+  `stale_after_s.liquidations` or `blocked_retry_hours` is caught here, requirement 16), and a missing file means
+  the defaults. `.env` is loaded through `ctmc.env`. Exit codes: 0 done, 1 a runtime failure (no store, a
+  `StoreError`, a download error, a busy lock, nothing answers a probe), 2 a refused request (usage, `--live`,
+  a bad date, an in-repo path). Dates are UTC, `YYYY-MM-DD` (midnight) or `YYYY-MM-DDTHH:MM`; `--end` is
+  exclusive (the midnight after the last day), and download and backtest both use `first_day = date(start)`,
+  `last_day = date(end - 1 s)`. Heavy modules are imported inside the command that needs them.
+  - `run [--minutes N] [--data-dir DIR] [--no-alerts]`: refuses `--live` and `--i-understand-the-risk` before
+    anything is built; holds an exclusive SQLite transaction on `DIR/perps-runner.sqlite` for the whole run (a
+    second runner on the same directory exits 1; the OS frees the lock if the process dies); builds
+    `httpx.AsyncClient(timeout=20, follow_redirects=False)`, `FeedHub(pcfg, http)`, `NewsMonitor` (its section
+    with `stale_after_s` and `after_min` = the longest event window's after-minutes) and `PolymarketWatch` on
+    `DIR/perps-intel.sqlite`, `PerpsStore(DIR/perps.sqlite)`, and, unless `--no-alerts`, a synchronous
+    `httpx.Client(timeout=15)` for `notify = alerts.deliver_text` and `movers = alerts.fetch_movers` (None
+    when `report.meme_watchlist` is empty); then `asyncio.run(engine.run())`, which installs the SIGINT and
+    SIGTERM handlers and starts the hub and the monitors itself. `--minutes N` calls `engine.stop()` N minutes
+    after the start (the seeding included), so a smoke run can go into a temporary `--data-dir`. A
+    `StoreError` (from the store or from `start`) prints its message and exits 1; a `ValueError` (paper only,
+    `CTMC_PERPS_LIVE`) exits 2. The clients and the store are closed after the engine's own shutdown.
+  - `status [--probe] [--timeout S] [--data-dir DIR]`: opens the store read-only and prints the heartbeat (fresh
+    when `paper` is true and it is at most 45 s old, as on the desk; disabled; or STALE), version, uptime, bar
+    venue, each book's health row, each symbol's market row with its readiness items (each cut to 32
+    characters), `blocked`, `rate_limits`, `notes`, the hourly counters, the parity rate, the feed rows of the
+    heartbeat (else the stored feed status rows, first 40), the number of starts and the open positions.
+    Without a store it says so and exits 1. `--probe` builds every source of `sources.bars` and
+    `sources.liquidations` from `feeds.hub.VENUE_CLASSES` with its websocket connect wrapped to record the
+    handshake and its host:port, and asks each once, all at once, public endpoints only: REST candles (1m, the
+    last 10 minutes, first symbol) for a bar venue, and one stream per venue (trades for a bar venue,
+    liquidations otherwise) held until its first message or `--timeout` (15 s). Failures are read through the
+    venues' own code (`Blocked`, `RateLimited`, the Bybit and OKX 403 rule, Binance's REST ping before a
+    stream), so a row says "refused for this region (... HTTP 451)", "rate limited", "failed (...)", "handshake
+    ok on host:443; no ... message" (normal for a calm liquidation stream) or "streams on host:port". It
+    then names the bar venue the hub would choose from here (the first of `sources.bars` whose REST answers)
+    and the liquidation streams that connect; it exits 1 when nothing answers.
+  - `report [--days N] [--data-dir DIR]`: per configured book, `stats.summarize` of the pieces closed in the last
+    N days (30) with the book's starting equity and its stored equity samples: positions, wins and losses, win
+    rate, expectancy R with its interval, net, max drawdown, liquidations and the verdict; the open positions per
+    book; base's top skip codes; and `backtest.format_losers(losers_by_exit(...))`.
+  - `download --symbols --start --end --dest [--warmup-days N] [--no-verify]`: `history.backtest_files` for each
+    symbol (warm-up from `backtest.warmup_days` unless given), `history.download` through
+    `httpx.AsyncClient(timeout=60, follow_redirects=False)`; prints how many files are ready (downloaded now or
+    already verified), not published (404) and failed their checksum (exit 1, run again to retry); a
+    `HistoryError` prints its message and exits 1.
+  - `backtest --data --start --end [--books a,b] [--symbols ...] [--out DIR] [--check] [--force]`: refuses (exit 2)
+    when `/proc/meminfo`'s MemTotal is under `backtest.min_mem_gib`, unless `--force`, which also lowers the
+    process to `nice 19` (an unknown MemTotal runs); refuses unknown books; then `load_data(data, symbols,
+    start, end, warmup_days)`, `Backtester(pcfg, data, books=..., calendar=load_calendar(events.file) or None,
+    check=...)`, `write_report(res, out)` (default `data/private/backtest-START-END`, git-ignored), a short
+    table per book and the losers-by-exit table. A `ValueError` (no 1m history: "run `perps download` first")
+    exits 1.
+  - `parity [--days N] [--data-dir DIR]`: `parity(pcfg, DIR/perps.sqlite, now - N days, now,
+    out=DIR/perps-parity.json, calendar=load_calendar(events.file))` (N = 7); prints the status, agreement,
+    counts, the normalized differences, the positions open at the start and the first mismatches, or what an
+    `insufficient_seeds` result is missing. No store: exit 2, nothing written.
+  - `events.file` is read relative to the working directory, else to the repository root, as the engine does.
 - **Entry point**: at the very top of `ctmc/__main__.py`, before its heavy imports: `if sys.argv[1:2] ==
   ["perps"]: from ctmc.perps.cli import main; sys.exit(main(sys.argv[2:]))`. The perps process never
   imports the meme stack. `_load_dotenv` moves to `ctmc/env.py` and is re-exported from
   `ctmc/__main__.py`.
+  As built: the dispatch follows the module docstring, `from __future__` and `import sys`, so `python -m ctmc
+  perps ...` loads only `ctmc`, `ctmc.env` and `ctmc.perps.cli` before the command runs, and the run path adds
+  `ctmc.alerts` and `ctmc.perps.*`; a test checks that `perps --help` and importing the CLI, the engine, the
+  backtester, the hub, news, Polymarket and alerts load none of `ctmc.models`, `ctmc.storage`, `ctmc.report`,
+  `ctmc.strategy`, `ctmc.config`, `ctmc.runner`, `ctmc.desk` or `rich`. `ctmc/__main__.py` imports
+  `_load_dotenv` from `ctmc.env`, so `from ctmc.__main__ import _load_dotenv` is the same function.
 - `perps compare` puts the owner's own exported trades next to the books, locally: a CSV whose columns are
   matched case-insensitively with common aliases (open/close time, symbol, side, entry, exit, size or
   notional, leverage, realized PnL, fees). It prints, to the terminal only, trades, win rate, average win
   and loss, profit factor, average hold, losses split into stop-outs and liquidations, and P&L by Pacific
   hour for the owner and for each book. The file is never copied into the database or the repository; a
   path inside the repository is refused unless it is under `data/private/` (git-ignored).
-
+  As built (`perps compare --mine FILE [--days N] [--tz ZONE] [--data-dir DIR]`): the path is resolved (links
+  followed) and refused (exit 2) when it lies in the repository outside `data/private/`, is not a file or is
+  over 50 MB; the file is opened read-only once and never written, copied or logged. The delimiter is sniffed
+  (`,`, `;` or tab); a header is normalized (lower case, a parenthesised unit such as "(USDT)" dropped, other
+  characters to `_`) and matched against `cli.ALIASES` (open and close time, symbol, side, entry, exit, size,
+  notional, leverage, realized PnL, fees and a close type or reason column). A file without a time column, or
+  without a PnL column and the entry, exit and side to compute one, is refused. A row's net is its realized
+  PnL as exported, else (exit - entry) x size x direction - fees; a row without a close (or open) time or a
+  net is skipped and counted. Times are epoch s, ms, µs or ns, or ISO-like text; text without a zone is read
+  in `--tz` (UTC). A loss ended in a liquidation when its reason names one (liquidat, liq, ADL, forced) and
+  in a stop-out when it names a stop (stop, stop loss, SL, triggered); without a reason column the losses are
+  shown as "the export does not say how they ended". The books' rows are `stats.positions_from_pieces` of
+  the pieces closed in the window (a stop is any `STOP_REASONS` code). The table gives, for "you" and each
+  book, trades, win rate, average win and loss, profit factor, average hold in hours, net and the losses by
+  ending; then P&L by the hour the trade opened in the desk's `timezone` (Pacific). The owner's P&L is
+  labelled as exported (exchanges differ on whether fees are already off); the books' is after fees,
+  slippage and funding.
 ---
 
 ## 7. Evaluation protocol (decided before any result is seen)
@@ -3693,15 +3779,29 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
   `websockets>=14`: a refused handshake then carries its body, which the region-block check of Bybit,
   OKX and Binance reads (6.14).
 - The Dockerfile takes `ARG GIT_SHA` into `ENV CTMC_VERSION`; the workflow passes the commit (done).
-- `deploy/docker-compose.yml` adds a `perps` service (`python -m ctmc perps run`, same data volume,
-  `restart: unless-stopped`, SIGINT stop, log limits, `mem_limit: 350m` on the 1 GiB VM). It ships with
-  the phase 4 commit, never before the CLI exists. The hourly `checkin` service keeps its command and
-  now sends the desk report.
+- The VM's compose file gains a `perps` service (`python -m ctmc perps run`, same data volume,
+  `restart: unless-stopped`, SIGINT stop, log limits, `mem_limit: 350m` on the 1 GiB VM). The hourly
+  `checkin` service keeps its command and now sends the desk report.
+  As built: the service ships as `deploy/docker-compose.perps.example.yml`, a secret-free example of the VM's
+  compose file (the runner and the check-in exactly as `deploy/docker-compose.yml` has them, plus `perps` with
+  `env_file: ctmc.env`, `./data:/app/data`, `restart: unless-stopped`, `stop_signal: SIGINT`,
+  `stop_grace_period: 45s`, json-file logs of 3 x 10 MB and `mem_limit: 350m`, which plain `docker compose`
+  honours); secrets stay in `ctmc.env` on the VM. `deploy/docker-compose.yml` is unchanged apart from a comment
+  pointing at the example. The deploy workflow copies `deploy/docker-compose.yml` over the VM's file and runs
+  `up -d --remove-orphans`, so a `perps` service added only on the VM is removed by the next deploy unless it
+  is also listed in `deploy/docker-compose.yml` (or the workflow stops copying the file); `docs/PERPS.md` says so.
+  Deploying new code to the VM is the owner's Run workflow step.
 - If an earlier out-of-band tester left a `data/perps.sqlite` on the VM, the engine refuses it
   (`StoreError`, 6.12); move it aside before the first start.
 - Keep `data/` on the VM's local disk (WAL needs shared memory; never Azure Files).
 - Before the first deploy, check from the VM which venues answer (`perps status --probe`); a US region
-  normally reaches Hyperliquid only.
+  normally reaches Hyperliquid only. As built: `docker compose run --rm --no-deps runner python -m ctmc perps
+  status --probe` once an image with the CLI is on the VM (6.21 CLI).
 - Before the first start, check the VM's `config.yaml` (it is not in git): delete
   `stale_after_s.liquidations` and `blocked_retry_hours` if either is still set, since both are refused
-  as unknown settings (section 4) and the engine would not start.
+  as unknown settings (section 4) and the engine would not start. As built: every `perps` command validates
+  the config first and prints the refused setting's name, so `perps status` shows the problem without
+  starting the desk.
+- The operator guide is `docs/PERPS.md` (what the desk does, running it locally and on the VM, these checks,
+  downloads and backtests off the VM, parity, compare, reading the desk and `perps status`, troubleshooting);
+  README's "Perps paper desk" section links it.

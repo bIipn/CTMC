@@ -352,10 +352,15 @@ monitor:
   equity_snapshot_seconds: 60
 
 # ── Perps paper desk (BTC, ETH, SOL longs and shorts; paper only) ─────────
-# Every default lives in ctmc/perps/config.py; anything set here is laid over it.
-# Design and rules: docs/PERPS_SPEC.md.
+# Every default lives in ctmc/perps/config.py; anything set here is laid over it, and an unknown
+# name is refused (the desk will not start), so check spelling against that file.
+# Operator guide: docs/PERPS.md. Design and rules: docs/PERPS_SPEC.md.
+# Never set stale_after_s.liquidations or blocked_retry_hours: both were removed and are refused.
+# sources.bars defaults to [binance, hyperliquid]: from a US region Binance answers HTTP 451 and the
+# desk moves to Hyperliquid at once (`python -m ctmc perps status --probe` shows what answers).
+# Secrets never go here: the Telegram settings come from ctmc.env / .env.
 perps:
-  enabled: true
+  enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
   report:
     meme_watchlist:            # shown in the hourly desk report and watched for instant mover alerts
       WIF:      EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm

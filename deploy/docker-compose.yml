@@ -1,4 +1,7 @@
 # Lives on the VM at /opt/ctmc/docker-compose.yml. Secrets live next to it in ctmc.env (never in git).
+# The perps paper desk service is in deploy/docker-compose.perps.example.yml (see docs/PERPS.md).
+# Note: the Run workflow copies THIS file to the VM and runs `up -d --remove-orphans`, so a service
+# added only on the VM is removed by the next deploy unless it is also listed here.
 services:
   runner:
     image: ghcr.io/biipn/ctmc:latest

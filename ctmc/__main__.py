@@ -26,10 +26,16 @@
 """
 from __future__ import annotations
 
+import sys
+
+# The perps paper desk has its own command line and never imports the meme stack below (docs/PERPS_SPEC.md
+# 6.21): dispatch before the heavy imports.
+if sys.argv[1:2] == ["perps"]:
+    from ctmc.perps.cli import main as _perps_main
+    sys.exit(_perps_main(sys.argv[2:]))
+
 import argparse
 import asyncio
-import os
-import sys
 import time
 
 import httpx
@@ -43,18 +49,9 @@ from ctmc.kol.registry import Kol, Registry
 from ctmc.safety.checker import SafetyChecker
 from ctmc.signals.hype import HypeChecker
 from ctmc.strategy.engine import Trader
+from ctmc.env import _load_dotenv  # noqa: F401  (moved to ctmc/env.py; re-exported for older imports)
 
 con = Console()
-
-
-def _load_dotenv(path: str = ".env") -> None:
-    try:
-        for line in open(path, encoding="utf-8"):
-            k, sep, v = line.strip().partition("=")
-            if sep and not k.startswith("#") and v:
-                os.environ.setdefault(k.strip(), v.strip())
-    except FileNotFoundError:
-        pass
 
 
 def _badge(ok: bool) -> str:

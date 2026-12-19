@@ -48,3 +48,9 @@ docker compose stop                # stop it (clean shutdown)
 ```
 
 Everything the bot remembers is in `/opt/ctmc/data`. Back that folder up before you delete the VM.
+
+## Perps paper desk
+
+The BTC/ETH/SOL perpetuals paper desk runs as its own `perps` service next to the runner. How to add it from
+`deploy/docker-compose.perps.example.yml`, the checks to run on the VM before its first start
+(`python -m ctmc perps status --probe`) and troubleshooting: [docs/PERPS.md](../docs/PERPS.md).

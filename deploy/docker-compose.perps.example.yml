@@ -1,0 +1,51 @@
+# EXAMPLE ONLY: the VM's compose file with the perps paper desk added. Secret-free on purpose.
+#
+# The real file lives only on the VM, at /opt/ctmc/docker-compose.yml, and is never committed with
+# anything private in it. Every secret (Telegram bot token, owner and chat ids, API keys) stays in
+# ctmc.env next to it on the VM, which the GitHub Actions deploy writes from the repository secrets.
+# Nothing in this file is a secret, and nothing here may become one: no keys, addresses or IPs.
+#
+# To add the desk on the VM: copy the `perps` service below into /opt/ctmc/docker-compose.yml, then
+#   cd /opt/ctmc && docker compose up -d perps && docker compose logs -f perps
+# Operator guide (checks before the first start, troubleshooting): docs/PERPS.md.
+#
+# Paper only: `python -m ctmc perps run` refuses --live, and no wallet or exchange key is ever read.
+services:
+  runner:                     # the meme-coin paper runner, unchanged
+    image: ghcr.io/biipn/ctmc:latest
+    command: ["python", "-m", "ctmc", "run", "--market-only"]
+    env_file: ctmc.env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  checkin:                    # the hourly desk report (perps + market + memes + health), unchanged
+    image: ghcr.io/biipn/ctmc:latest
+    command: ["sh", "-c", "sleep 120; while true; do python -m ctmc.checkin --send; sleep 3600; done"]
+    env_file: ctmc.env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    depends_on: [runner]
+    logging:
+      driver: json-file
+      options: {max-size: "2m", max-file: "2"}
+
+  perps:                      # the BTC/ETH/SOL perpetuals paper desk, 24/7
+    image: ghcr.io/biipn/ctmc:latest
+    command: ["python", "-m", "ctmc", "perps", "run"]
+    env_file: ctmc.env        # TELEGRAM_* for trade and mover alerts; CTMC_PERPS_LIVE must stay unset
+    volumes:
+      - ./data:/app/data      # data/perps.sqlite, perps-intel.sqlite, perps-runner.sqlite (local disk only)
+    restart: unless-stopped
+    stop_signal: SIGINT       # a clean stop: waiting orders dropped, positions left open and saved
+    stop_grace_period: 45s    # time to flush the last bars and write the final heartbeat
+    mem_limit: 350m           # honoured by plain `docker compose`; the 1 GiB VM also runs runner + checkin
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

@@ -405,6 +405,26 @@ instead of the paper ones.
 is accepted. `VAULT` and `HACK` messages always reach you, whatever `notify.kinds` lists: in your Telegram chat,
 or on the Discord webhook when Telegram is not set up.
 
+## Perps paper desk
+
+A second, separate process trades BTC, ETH and SOL perpetual futures, long and short, around the clock, **on
+paper only**: it never signs or sends an order and reads no wallet or exchange key, and `perps run` refuses
+`--live`. Several books trade the same signals in their own simulated accounts, a shadow run measures every
+filter, and the hourly desk report (`python -m ctmc.checkin`) shows the results.
+
+```bash
+python -m ctmc perps run                              # the 24/7 paper desk (one runner per data directory)
+python -m ctmc perps status [--probe]                 # heartbeat, books, feeds; --probe: which venues answer here
+python -m ctmc perps report [--days 30]               # each book in R, and how the losers ended
+python -m ctmc perps download --symbols BTC,ETH,SOL --start 2024-01-01 --end 2025-01-01 --dest ~/ctmc-history
+python -m ctmc perps backtest --data ~/ctmc-history --start 2024-01-01 --end 2025-01-01   # off the VM
+python -m ctmc perps parity [--days 7]                # does a replay of the stored data decide the same?
+python -m ctmc perps compare --mine ~/exports/trades.csv   # your own trades beside the books, terminal only
+```
+
+Operator guide (running it locally and on the VM, the checks before the first start, backtests,
+troubleshooting): [docs/PERPS.md](docs/PERPS.md). Design contract: [docs/PERPS_SPEC.md](docs/PERPS_SPEC.md).
+
 ## Crash-safe
 
 Everything lives in `data/paper.sqlite` or `data/live.sqlite`: positions with ladder progress, every fill, the
