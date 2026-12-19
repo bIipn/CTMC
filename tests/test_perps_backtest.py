@@ -634,3 +634,108 @@ def test_a_shorter_window_reads_the_monthly_files_a_longer_download_wrote(tmp_pa
     assert times == list(range(d.seam, end, 60))                      # from the seam, every minute, to the end
     assert d.complete(start) and d.complete(d.seam)
     assert tf_end(d.seeds["1d"][-1].t, "1d") == d.seam                # the monthly 1d file, cut at the seam
+
+
+# --- adversarial review: honesty fixes ------------------------------------------------------------
+
+def test_a_position_open_across_a_real_gap_closes_risk_off_at_the_worse_of_its_stop_and_the_next_open(
+        tmp_path, scripted):
+    """Minutes missing from an unverified file are unknown: the stop may have been hit in them. The position
+    must not ride through as if nothing happened (unknown never helps, rule 2): like the live engine's lost
+    gap (6.14), it closes risk_off at the worse of its stop and the next price, marked gap_unreplayable."""
+    hole = set(range(START + 30 * 60, START + 40 * 60, 60))
+    write_history(tmp_path, symbols=("BTC",), drop={"BTC": hole}, unverified={("BTC", D)})
+    bt, res = _run(tmp_path, symbols=("BTC",))
+    nxt = _bar("BTC", START + 40 * 60, 60)
+    for book in BOOKS:
+        (trade,) = res.trades[book]
+        assert trade.reason == "risk_off" and trade.meta.get("gap_unreplayable") is True
+        assert trade.closed_at == START + 40 * 60
+        assert trade.exit < min(nxt.o, trade.entry)                # booked at the stop side, never better
+    assert res.meta["coverage"]["BTC"]["gap_minutes"] == len(hole)
+    assert res.meta["counts"]["gap_closes"] == len(BOOKS)
+
+
+def test_a_position_opened_after_a_gap_is_not_closed_by_it(tmp_path, scripted):
+    hole = set(range(START + 1 * 60, START + 3 * 60, 60))          # before the 23:05 fill
+    write_history(tmp_path, symbols=("BTC",), drop={"BTC": hole}, unverified={("BTC", D)})
+    scripted.FIRE = {START + 3600 + 5 * 60: ("BTC",)}               # 00:05: decided long after the hole
+    bt, res = _run(tmp_path, symbols=("BTC",))
+    for book in BOOKS:
+        assert all(t.reason != "risk_off" for t in res.trades[book])
+
+
+def test_a_backtest_never_runs_past_the_data_it_was_given(tmp_path):
+    """Minutes after load_data's end were never streamed; inside a complete file they would read as
+    confirmed empty (no trades) and the report would claim a period the data does not cover."""
+    write_history(tmp_path, symbols=("BTC",))
+    data = load_data(tmp_path, ("BTC",), START, START + 1800, WARMUP)
+    with pytest.raises(ValueError, match="past the data"):
+        Backtester(PCFG, data, books=BOOKS, end=END)
+    bt = Backtester(PCFG, data, books=BOOKS, end=START + 1200)       # a shorter run is fine
+    assert bt.end == START + 1200
+
+
+def test_a_missing_first_1m_file_of_a_listed_symbol_is_a_gap_not_a_listing(tmp_path):
+    """BTC has years of seeded history, so its absent 1m file of the seam day is missing data, not "not
+    listed yet": the report must list it as a gap and never claim BTC's history starts after it."""
+    write_history(tmp_path, symbols=("BTC",), absent={("BTC", DM1)})
+    data = load_data(tmp_path, ("BTC",), START, END, WARMUP)
+    files = data["BTC"].info["files"]["1m"]
+    assert files["not_listed"] == 0 and files["missing"] == [f"daily/klines/BTCUSDT/1m/BTCUSDT-1m-{DM1}.zip"]
+    bt, res = _run(tmp_path, symbols=("BTC",))
+    cov = res.meta["coverage"]["BTC"]
+    assert cov["listed_from"] is None and "1m" not in cov["not_listed_files"]
+    assert cov["gaps"] and cov["gaps"][0]["file"].endswith(f"{DM1}.zip")
+    assert cov["gap_minutes"] == 1440 and cov["cleared_minutes"] == 0
+
+
+def test_diff_journals_never_pairs_decisions_days_apart():
+    """A trigger id names a level and comes back after a rearm, so the same (book, trigger, action) can be
+    decided again days later. Pairing in time order alone would count a live entry and a replay entry two
+    days apart as agreement (a retest difference). Rows pair only within the retest window plus two
+    minutes; farther apart each is unpaired and compared on its own."""
+    B = START + STEP
+    live = [_dec("base", "t1", "enter", B + 60, maker=True), _dec("base", "t2", "skip", B, "score")]
+    replay = [_dec("base", "t1", "enter", B + 2 * 86400, maker=True),
+              _dec("base", "t2", "skip", B + 3 * 86400, "score")]
+    out = diff_journals(live, replay, STEP)
+    assert out["agreed"] == 0 and out["disagreements"] == 4 and out["differences"]["retest_fills"] == 0
+    near = diff_journals(live, [_dec("base", "t1", "enter", B + 25 * 60, maker=True),
+                                _dec("base", "t2", "skip", B, "score")], STEP)
+    assert (near["agreed"], near["disagreements"], near["differences"]["retest_fills"]) == (2, 0, 1)
+    wide = diff_journals(live, replay, STEP, window_s=4 * 86400)
+    assert wide["agreed"] == 2
+
+
+def test_parity_compares_the_same_window_on_both_sides(tmp_path, scripted, monkeypatch):
+    """The live journal is read for [first boundary, end); the replay also decides at a boundary equal to
+    the end (its entries could never fill). Those replay rows have no live counterpart by construction and
+    must not count as disagreements."""
+    path = tmp_path / "perps.sqlite"
+    _parity_store(path)
+    scripted.FIRE = {START + STEP: ("BTC",), P_END: ("BTC",)}     # the second one is refused: BTC is open
+    monkeypatch.setattr(backtest, "Backtester", _Keep)
+    parity(PCFG_BTC, path, P_START, P_END, clock=lambda: 1.0, calendar=[])
+    decisions = _Keep.last.decisions
+    assert any(d.ts == P_END and d.trigger_id for d in decisions)
+    st = PerpsStore(path)
+    for d in decisions:
+        st.record_decision(d)
+    st.close()
+    res = parity(PCFG_BTC, path, P_START, P_END, clock=lambda: 2.0, calendar=[])
+    assert (res["agreement"], res["disagreements"]) == (1.0, 0)
+
+
+def test_a_normalization_reads_only_the_other_side_near_the_row():
+    """A live row of the same trigger days earlier is not the other side of a replay row: it must not explain
+    the replay row away as a live-only input (here the live spread of an entry three days before)."""
+    B = START + STEP
+    live = [_dec("base", "x", "enter", B, spread=0.0004), _dec("base", "y", "skip", B, "event",
+                                                                blockers={"event": "CPI"})]
+    replay = [_dec("base", "x", "skip", B + 3 * 86400, "room"), _dec("base", "y", "enter", B + 3 * 86400)]
+    out = diff_journals(live, replay, STEP)
+    assert out["differences"]["live_only_inputs"] == 1               # only the live event skip, on its own
+    assert out["disagreements"] == 3 and [m["trigger_id"] for m in out["mismatches"]].count("x") == 2
+    near = diff_journals(live, [_dec("base", "x", "skip", B, "room"), _dec("base", "y", "enter", B + 60)], STEP)
+    assert near["differences"]["live_only_inputs"] == 4 and near["disagreements"] == 0

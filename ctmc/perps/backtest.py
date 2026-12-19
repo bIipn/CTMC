@@ -17,7 +17,9 @@ Rules kept here, and why:
   * A minute missing from a complete 1m file (it exists, its checksum marker matches, it was read with no
     malformed row) had no trades: it goes to `Sequencer.empty` in its own turn. A minute of a missing,
     failed, unverified or damaged file is a real gap and blocks entries (6.6 rule 5); it is listed in
-    `meta`. The leading run of missing files is "not listed yet": history guesses no listing date.
+    `meta`. The leading run of missing files is "not listed yet": history guesses no listing date (unless
+    the symbol has seeded bars: then it was listed and an absent 1m file is missing). A position open across
+    a real gap closes risk_off at the worse of its stop and the next open, as live closes a lost gap.
   * OI and funding are known only from their time: a ctx sample at a boundary carries the newest open
     interest whose `known_at <= now` (never older than OI_MAX_AGE_S, else unknown), and a settlement is
     handed to the Sequencer before its minute, at the previous close.
@@ -72,6 +74,7 @@ MARK_MAX_AGE_S = 900.0        # an open position's mark older than this skips th
 CTX_LEAD_S = 7200             # ctx samples before the start, so oi_1h_ago is known at the first decision
 LACKING = ["news", "order book", "liquidations", "polymarket"]   # live-only inputs (6.18 meta, 6.6 rule 7)
 UNTRUSTED_WINDOW_S = 12 * 3600   # parity: a disagreement this soon after an untrusted bar is put down to it
+PAIR_WINDOW_S = 30 * 60 + 120    # parity: rows of one trigger farther apart are different decisions
 _PLAN_CODES = frozenset({"", "stop", "band", "leverage", "cost", "loss_cap", "notional", "room", "moved",
                          "margin"})
 _LIVE_ONLY_CODES = frozenset({"security", "cascade", "event"})
@@ -386,6 +389,12 @@ def load_data(dir: Path, symbols, start: float, end: float, warmup_days: int) ->
             there = [f.path for f in files if f.status in ("ok", "unverified")]
             got = history.read_klines(there) if there else []
             seeds[tf] = [b for b in got if b.closed and tf_end(b.t, tf) <= seam]
+        if any(seeds.values()):
+            # listed by the seam (its seeded bars say so): an absent 1m file from the seam on is missing
+            # data, a real gap, never "not listed yet"
+            for f in m1:
+                if f.status == "not_listed":
+                    f.status = "missing"
         oi = _Pairs()
         for known_at, value in history.read_metrics(
                 [f.path for f in scanned.get("metrics", []) if f.status in ("ok", "unverified")]):
@@ -438,6 +447,9 @@ class Backtester:
         self.start, self.end = _minute_up(s), _minute_down(e)
         if not self.end > self.start:
             raise ValueError("the backtest needs an end after its start")
+        short = [sym for sym in symbols if data[sym].end is not None and self.end > data[sym].end]
+        if short:              # unstreamed minutes in a complete file would read as confirmed empty
+            raise ValueError(f"the backtest end {_iso(self.end)} is past the data loaded for {', '.join(short)}")
         self.seam = seam_of(self.start)
         self.calendar = list(calendar or [])
         self.check = bool(check)
@@ -520,6 +532,8 @@ class Backtester:
         ctx_i = {sym: 0 for sym in self.symbols}
 
         last: dict[str, Bar] = {}
+        hole: dict[str, int] = {}                          # symbol -> first minute of a real gap not yet closed
+        listed = {sym: any(self.data[sym].seeds.values()) for sym in self.symbols}   # it traded by the seam
         merged = heapq.merge(*[_tagged(self.data[sym].bars_1m(), i) for i, sym in enumerate(self.symbols)],
                              key=lambda item: (item[0], item[1]))
         head = next(merged, None)
@@ -550,13 +564,20 @@ class Backtester:
             for sym in self.symbols:
                 bar = got.get(sym)
                 if bar is not None:
+                    if hole.pop(sym, None) is not None and not replaying:
+                        # minutes nobody saw (a missing, unverified or damaged file): the stop may have been
+                        # hit in them, so a position open across them closes risk_off at the worse of its
+                        # stop and this open, as the live engine closes a gap it can never backfill (6.14)
+                        rep = seq.risk_off(sym, float(bar.o), float(t), opened_before=float(t))
+                        self._counts["gap_closes"] += len(rep.closed)
+                        self._absorb(rep)
                     self._absorb(seq.bar_1m(sym, bar))
-                    if sym not in last and bar.t > self.seam:
+                    if sym not in last and bar.t > self.seam and not listed[sym]:
                         cov[sym]["listed_from"] = _iso(bar.t)        # its history starts after the seam
                     last[sym] = bar
                     cov[sym]["bars_1m"] += 1
                     continue
-                if sym not in last:
+                if sym not in last and not listed[sym]:
                     continue                    # before the symbol's first bar: not listed yet, nothing to clear
                 complete = self.data[sym].complete
                 if complete is not None and complete(t):
@@ -564,6 +585,7 @@ class Backtester:
                     cov[sym]["cleared_minutes"] += 1
                 else:
                     cov[sym]["gap_minutes"] += 1
+                    hole.setdefault(sym, t)
             now = t + 60
             self._add_ctx(state, now, ctx_rows, ctx_i)
             if not replaying:
@@ -1073,12 +1095,16 @@ def _boundary(ts: float, step: int) -> int:
 
 
 def diff_journals(live: Sequence[Decision], replay: Sequence[Decision], step: int,
-                  untrusted: Mapping[str, Sequence[int]] | None = None) -> dict:
+                  untrusted: Mapping[str, Sequence[int]] | None = None, *,
+                  window_s: float | None = None) -> dict:
     """The live journal against the replay's, by (book, trigger_id, action) (6.18). Decisions without a
     trigger id (a `replayed` note) are not compared, but a live `replayed` note marks its boundary as one
-    where a stream outage turned bars into a late batch. Each difference inherent to the two paths is
-    normalized and counted; the rest are disagreements."""
+    where a stream outage turned bars into a late batch. Rows pair in time order, but only within
+    `window_s` of each other (default: the 30-minute retest window plus 120 s): a trigger id comes back
+    after a rearm, so rows farther apart are different decisions and each is compared on its own. Each
+    difference inherent to the two paths is normalized and counted; the rest are disagreements."""
     untrusted = untrusted or {}
+    window = float(window_s) if window_s is not None else PAIR_WINDOW_S
     diffs = Counter({"retest_fills": 0, "late_boundary_fills": 0, "untrusted_bars": 0, "live_only_inputs": 0,
                      "late_batch_after_outage": 0})
     outage = {(d.variant, _boundary(d.ts, step)) for d in live if d.code == "replayed"}
@@ -1114,7 +1140,8 @@ def diff_journals(live: Sequence[Decision], replay: Sequence[Decision], step: in
         b = _boundary(d.ts, step)
         if (d.variant, b) in outage or (side == "replay" and b in outage_any):
             return "late_batch_after_outage"
-        other = by_id.get((d.variant, d.trigger_id), {}).get("replay" if side == "live" else "live", [])
+        other = [x for x in by_id.get((d.variant, d.trigger_id), {}).get("replay" if side == "live" else "live", [])
+                 if abs(x.ts - d.ts) <= window]          # the other side of this row: near it, never days away
         lv = [d] if side == "live" else other
         if any(x.code in _LIVE_ONLY_CODES or set(x.blockers or {}) & _LIVE_ONLY_CODES for x in lv):
             return "live_only_inputs"
@@ -1127,8 +1154,8 @@ def diff_journals(live: Sequence[Decision], replay: Sequence[Decision], step: in
         return None
 
     for k, (lrows, rrows) in groups.items():
-        n = min(len(lrows), len(rrows))
-        for a, b in zip(lrows[:n], rrows[:n]):
+        pairs, lone_l, lone_r = _pair_in_window(lrows, rrows, window)
+        for a, b in pairs:
             if a.action == "enter" and _minute_down(a.ts) != _minute_down(b.ts):
                 if maker(a) or maker(b):
                     diffs["retest_fills"] += 1
@@ -1140,7 +1167,7 @@ def diff_journals(live: Sequence[Decision], replay: Sequence[Decision], step: in
                                        "live_ts": a.ts, "replay_ts": b.ts, "why": "fill time differs"})
                     continue
             agreed += 1
-        for side, rows in (("live", lrows[n:]), ("replay", rrows[n:])):
+        for side, rows in (("live", lone_l), ("replay", lone_r)):
             for d in rows:
                 why = explain(d, side)
                 if why is not None:
@@ -1152,6 +1179,28 @@ def diff_journals(live: Sequence[Decision], replay: Sequence[Decision], step: in
     return {"agreed": agreed, "disagreements": len(mismatches), "compared": compared,
             "agreement": agreed / compared if compared else None, "differences": dict(diffs),
             "mismatches": sorted(mismatches, key=lambda m: (m.get("ts") or m.get("live_ts") or 0, m["book"]))}
+
+
+def _pair_in_window(lrows: list, rrows: list, window: float) -> tuple[list, list, list]:
+    """Pair two time-ordered lists in order, a pair only when its rows are at most `window` apart; the rest
+    stay unpaired on their side."""
+    pairs, lone_l, lone_r = [], [], []
+    i = j = 0
+    while i < len(lrows) and j < len(rrows):
+        a, b = lrows[i], rrows[j]
+        if abs(a.ts - b.ts) <= window:
+            pairs.append((a, b))
+            i += 1
+            j += 1
+        elif a.ts < b.ts:
+            lone_l.append(a)
+            i += 1
+        else:
+            lone_r.append(b)
+            j += 1
+    lone_l.extend(lrows[i:])
+    lone_r.extend(rrows[j:])
+    return pairs, lone_l, lone_r
 
 
 def _copy_store(src: Path, dst: Path) -> None:
@@ -1242,7 +1291,10 @@ def _parity(pcfg: dict, store: PerpsStore, start: float, end: float, clock, cale
     books = set(result.trades)
     first = next_boundary(s, pcfg["decision_tf"])                 # the replay decides from this boundary on
     live = [d for d in store.decisions(since=first, limit=None) if d.ts < e and d.variant in books]
-    diff = diff_journals(live, result.decisions, TF_SECONDS[pcfg["decision_tf"]], untrusted)
+    replay = [d for d in result.decisions if first <= d.ts < e]   # the same window: a decision at e has no live row
+    retest = max(int(variant_config(pcfg, b)["strategy"]["retest_minutes"]) for b in books)
+    diff = diff_journals(live, replay, TF_SECONDS[pcfg["decision_tf"]], untrusted,
+                         window_s=retest * 60 + 120)
     held = {(t.variant, t.id) for t in store.trades(since=s) if t.opened_at < s}
     held |= {(p.variant, p.id) for p in store.positions() if p.opened_at < s}
     open_at_start = Counter(book for book, _ in held)             # the replay starts flat: say so
@@ -1251,7 +1303,7 @@ def _parity(pcfg: dict, store: PerpsStore, start: float, end: float, clock, cale
            "venue": venue, "compared": diff["compared"], "agreed": diff["agreed"],
            "disagreements": diff["disagreements"], "differences": diff["differences"],
            "mismatches": diff["mismatches"][:50], "live_decisions": len(live),
-           "replay_decisions": len(result.decisions), "empty_minutes": max(0, empty_minutes),
+           "replay_decisions": len(replay), "empty_minutes": max(0, empty_minutes),
            "untrusted_bars": sum(len(v) for v in untrusted.values()),
            "positions_open_at_start": dict(sorted(open_at_start.items())),
            "events": result.meta["events"]}
