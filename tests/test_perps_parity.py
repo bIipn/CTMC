@@ -1,17 +1,20 @@
 """Live and backtest parity across the perps modules (docs/PERPS_SPEC.md section 8).
 
-One synthetic market is fed to the desk two ways:
+One synthetic market is fed to the desk two ways, both through the shared timing module (timing.Sequencer,
+6.11b), which owns the order of the steps: the live driver hands it trades, a tick every second and the
+hub's backfill; the backtest driver hands it bars minute by minute and closes each minute:
 
 * live (6.21): every timeframe seeded from the candles REST returns at the start (later candles, an
   overlapping page and the forming candle included: the seam keeps them out), the 1m bars from the seam to
-  the start replayed, then every trade streamed through BarStore.on_trade with a flush at minute end +
-  grace, expiries every second, the waiting entries cancelled at the start of every blackout minute
-  (before its trades fill) and one decision run per boundary after the flush. A trade that comes a
+  the start replayed, then every trade streamed (the BarStore first, then the fills and the tick), a tick
+  every second that flushes at minute end + grace and runs each minute's turn (expiries, then the waiting
+  entries cancelled in a blackout minute, before its trades fill) and one decision run per boundary after
+  the flush, every book event at or after a boundary held until that boundary is decided. A trade that comes a
   whole minute or more after the last minute with trades is held, as the hub holds it (6.14): SETTLE_S
   after its minute began the venue's bars are replayed, the silent minutes go to clear_gap (on_empty) and
   only then do the held trades go out;
 * backtest (6.18): every timeframe seeded from its own history, the warm-up 1m bars, then the 1m bars
-  replayed minute by minute (steps 1b to 5), a minute the file shows empty going to clear_gap.
+  replayed minute by minute (steps 0 to 5), a minute the file shows empty going to clear_gap.
 
 From the seam on, both must build the same closed bars on every timeframe and the same readiness, and give
 the same Snapshots, Setups and Decisions for the same books. A decision is made as of the end of its
@@ -38,14 +41,15 @@ from datetime import datetime, timedelta, timezone
 from functools import cache
 
 from ctmc.perps.bars import BarStore, align, resample, tf_end
-from ctmc.perps.book import Book, ShadowBook, decide_all
+from ctmc.perps.book import Book, ShadowBook
 from ctmc.perps.config import perps_section_config, variant_config
-from ctmc.perps.events import REAL_SOURCES, EventCalendar
-from ctmc.perps.features import InputState, build_snapshot, exit_inputs, readiness, snapshot_inputs
+from ctmc.perps.events import EventCalendar
+from ctmc.perps.features import InputState, build_snapshot, readiness
 from ctmc.perps.feeds.hub import SETTLE_S
-from ctmc.perps.indicators import VolumeBaseline, atr, rolling_volume, trend_state
-from ctmc.perps.models import TF_SECONDS, TIMEFRAMES, Bar, ExitInputs, MarketCtx, Trade
+from ctmc.perps.indicators import VolumeBaseline, rolling_volume, trend_state
+from ctmc.perps.models import TF_SECONDS, TIMEFRAMES, Bar, MarketCtx, Trade
 from ctmc.perps.signals import Strategy
+from ctmc.perps.timing import Sequencer
 
 PCFG = perps_section_config({})
 SYMBOLS = tuple(PCFG["symbols"])                 # config order: BTC, ETH, SOL
@@ -279,9 +283,10 @@ def _last_end(store: BarStore, sym: str, tf: str) -> int | None:
 
 class Desk:
     """One desk: the BarStore, the volume baselines, the input state, the books, the shadow run and the
-    strategy, plus a journal of everything they did in the order it happened."""
+    strategy, driven through one timing.Sequencer (6.11b) in live or backtest mode, plus a journal of
+    everything they did in the order it happened."""
 
-    def __init__(self, ctx_source: str, books: tuple[str, ...] = BOOKS) -> None:
+    def __init__(self, ctx_source: str, books: tuple[str, ...] = BOOKS, mode: str = "backtest") -> None:
         self.store = BarStore(SYMBOLS, venue=VENUE)
         self.baseline = {sym: _baseline() for sym in SYMBOLS}
         self.state = InputState(venue=VENUE)
@@ -292,17 +297,18 @@ class Desk:
         self.shadow = ShadowBook(PCFG, self.books)
         self.strategy = Strategy(PCFG["strategy"], PCFG["risk"], PCFG["costs"], DECISION_TF, tz=TZ)
         self.calendar = EventCalendar(PCFG["events"])
-        self.journal: list[tuple] = []          # (book, symbol, kind, object)
+        self.journal: list[tuple] = []          # (book, symbol, kind, object), copied the moment it happens
         self.shadow_out: list = []
-        self.minute_states: dict[int, dict] = {}    # minute -> the event state as of its start
         self.points: dict[int, dict] = {}       # boundary -> what its decision runs saw and did
         self.rechecks: dict[int, dict] = {lag: {} for lag in RECHECK_LAGS}   # lag -> boundary -> (snaps, setups)
         self.rechecked: set[int] = set()        # the times the rechecks ran
-        self.waiting: dict[str, int] = {}       # symbol -> the boundary whose decision waits for its bar
         self.gap_closed: dict[str, int] = {}    # symbol -> the end of the last decision bar clear_gap closed
         self.late_runs: list[tuple] = []        # (when, boundary, symbol): decisions run after the boundary's
+        self.held_at_clear: list[tuple] = []    # (when, book events the sequencer held) as each clear began
         self.at_open: dict[tuple, tuple] = {}   # (boundary, symbol) -> (snapshot, setups) once its minute began
         self.seeded: dict = {}
+        self.seq = Sequencer(PCFG, self.books, self.shadow, self.store, self.baseline, self.state, self.strategy,
+                             lambda t: self.calendar.state(t, None), mode=mode, sink=self._entry)
 
     # -- seeding --
 
@@ -332,141 +338,39 @@ class Desk:
         for sym in SYMBOLS:
             self.state.ctx[sym].append(MarketCtx(sym, float(t), self.ctx_source, open_interest=_oi(sym, t)))
 
-    # -- the steps shared by live and the backtest --
+    # -- what the sequencer did --
 
-    def warm(self, sym: str, t: int, mk: Market, books: bool) -> None:
-        """A replayed 1m bar before the start: the BarStore and the baseline (and, live, the books, which
-        hold nothing yet)."""
-        item = mk.minutes[sym].get(t)
-        if item is None:
-            if t in mk.empty[sym]:
-                self.clear(sym, t, t + 60, books=books)
-            return
-        bar = item[0]
-        if books:
-            self.fill(sym, bar.o, t, bar)
-        self.closed(sym, self.store.on_bar_1m(sym, bar), books=books, exits=False)
+    def _entry(self, entry: tuple) -> None:
+        """The sequencer's sink: every result copied the moment it happens (a position opened and checked in
+        the same call must be journaled as it opened)."""
+        book, sym, kind, obj = entry
+        if kind == "shadow":
+            self.shadow_out.append(copy.deepcopy(obj))
+        else:
+            self.journal.append((book, sym, kind, copy.deepcopy(obj)))
 
-    def clear(self, sym: str, start: int, end: int, books: bool = True) -> None:
-        """The venue confirmed [start, end) had no trades (live: on_empty after the hub's backfill; a
-        backtest: a complete file without those minutes). clear_gap closes the periods those minutes
-        completed (6.1), and what it closed is routed like any other closed bar."""
-        out = self.store.clear_gap(sym, start, end)
-        for b in out.get(DECISION_TF, ()):
-            self.gap_closed[sym] = tf_end(b.t, DECISION_TF)
-        self.closed(sym, out, books=books)
+    def absorb(self, rep) -> None:
+        """A Report: the decision batches it ran (with what the store says about each symbol then), the
+        symbols journaled replayed, and the decision bars clear_gap closed."""
+        for batch in rep.batches:
+            point = self._point(batch.now)
+            for sym in batch.symbols:
+                self._note(point, sym, batch.now)
+                point["inputs"][sym] = copy.deepcopy(batch.inputs[sym])
+            point["snaps"].update(copy.deepcopy(batch.snaps))
+            point["setups"].extend(copy.deepcopy(batch.setups))
+            point["decide"].extend(copy.deepcopy(batch.decisions))
+            if batch.late:
+                self.late_runs.extend((batch.at, batch.now, sym) for sym in batch.symbols)
+        for b, sym in rep.skipped:
+            point = self._point(b)
+            self._note(point, sym, b)
+            point["skips"].extend(copy.deepcopy(d) for _, s, kind, d in rep.entries
+                                  if kind == "decision" and s == sym and d.code == "replayed" and d.ts == b)
 
-    def closed(self, sym: str, out: dict, books: bool = True, exits: bool = True) -> None:
-        """Bars a BarStore call closed: 5m feeds the baseline, 15m re-arms ids (6.18 step 3); then every
-        book and the shadow run see each 1m bar with its exit inputs (step 4)."""
-        for b in out.get("5m", ()):
-            tail = self.store.closed(sym, "5m", 3)
-            assert tail[-1].t == b.t
-            found = rolling_volume(tail)
-            if found is not None:
-                self.baseline[sym].add(*found)
-        if not books:
-            return
-        for b in out.get("15m", ()):
-            atr_15m = atr(self.store.closed(sym, "15m", 141), 14)
-            for book in self.books:
-                book.rearm(sym, b.c, atr_15m, tf_end(b.t, "15m"))
-        for bar in out.get("1m", ()):
-            if exits:
-                event = self.calendar.state(bar.t + 60, None)
-                in_event = event["blackout"] is True and event["source"] in REAL_SOURCES
-                xin = exit_inputs(self.store, sym, event, pcfg=PCFG)
-            else:                                   # the warm-up: no book holds anything yet
-                assert all(not b.broker.positions and not b.pending for b in self.books)
-                in_event, xin = False, ExitInputs()
-            for book in self.books:
-                for trade in book.on_bar_1m(sym, bar, xin, in_event):
-                    self.journal.append((book.name, sym, "closed", copy.deepcopy(trade)))
-            self.shadow_out.extend(copy.deepcopy(self.shadow.on_bar_1m(sym, bar, xin, in_event)))
-
-    def minute_state(self, minute: int) -> dict:
-        """The event state as of a minute's start: its blackout cancels the waiting entries and its real
-        window sets the fills' in_event (6.18 steps 1b and 2, 6.21)."""
-        state = self.minute_states.get(minute)
-        if state is None:
-            state = self.minute_states[minute] = self.calendar.state(minute, None)
-        return state
-
-    def cancel(self, minute: int) -> None:
-        """While the event state is a blackout (any source; an unknown state counts as one, 6.6), every
-        book's cancel_entries runs before the minute's fills, so an entry queued before a window opened
-        never fills inside it (6.11)."""
-        if self.minute_state(minute).get("blackout") is False:
-            return
-        for book in self.books:
-            for d in book.cancel_entries(minute):
-                self.journal.append((book.name, d.symbol, "decision", copy.deepcopy(d)))
-
-    def fill(self, sym: str, px: float, ts: float, bar: Bar | None = None) -> None:
-        state = self.minute_state(int(ts) // 60 * 60)
-        in_event = state["blackout"] is True and state["source"] in REAL_SOURCES
-        for book in self.books:
-            res = book.fill_pending(sym, px, ts, bar=bar, in_event=in_event)
-            for d in res.decisions:
-                self.journal.append((book.name, sym, "decision", copy.deepcopy(d)))
-            for pos in res.opened:
-                self.journal.append((book.name, sym, "opened", copy.deepcopy(pos)))
-            for trade in res.closed:
-                self.journal.append((book.name, sym, "closed", copy.deepcopy(trade)))
-        self.shadow_out.extend(copy.deepcopy(self.shadow.fill_pending(sym, px, ts, bar=bar, in_event=in_event)))
-
-    def tick(self, sym: str, px: float, ts: float) -> None:
-        for book in self.books:
-            for trade in book.on_tick(sym, px, px, ts, False):
-                self.journal.append((book.name, sym, "closed", copy.deepcopy(trade)))
-
-    def expire(self, now: float) -> None:
-        for book in self.books:
-            if book.pending:
-                for d in book.expire_pending(now):
-                    self.journal.append((book.name, d.symbol, "decision", copy.deepcopy(d)))
-
-    def decide(self, now: int, order: tuple[str, ...]) -> None:
-        """The decision run of the boundary `now` (6.21): one batch of the symbols whose decision bar closed
-        at `now`. Every other symbol waits for its bar: one may still close within decision_max_delay_s
-        (live, when the hub's backfill confirms its last minutes empty) and is then decided in a batch of
-        its own, as of `now`. A bar that clear_gap closed waits for that batch in a backtest as well, so
-        both paths batch it alike."""
-        self.add_ctx(now)
-        self.points[now] = {"snaps": {}, "inputs": {}, "setups": [], "skips": [], "decide": [], "ready": {},
-                            "tails": {}, "gaps": {}}
-        batch = []
-        for sym in order:
-            if _last_end(self.store, sym, DECISION_TF) == now and self.gap_closed.get(sym) != now:
-                batch.append(sym)
-            else:
-                self.waiting[sym] = now
-        self._run(now, batch)
-
-    def late(self, at: float, sym: str) -> None:
-        """Decide a waiting symbol whose decision bar has closed since its boundary's run, as of that bar's
-        end however late this is, in a batch of its own."""
-        then = self.waiting.get(sym)
-        if then is None or _last_end(self.store, sym, DECISION_TF) != then:
-            return
-        assert at - then <= MAX_DELAY, "a decision bar that closed too late was decided"
-        del self.waiting[sym]
-        self.late_runs.append((at, then, sym))
-        self._run(then, [sym])
-
-    def give_up(self, then: int) -> None:
-        """decision_max_delay_s after the boundary `then`: every book journals each symbol whose decision
-        bar has still not closed as replayed (6.21)."""
-        point = self.points.get(then)
-        for sym, b in list(self.waiting.items()):
-            if b != then:
-                continue
-            del self.waiting[sym]
-            self._note(point, sym, then)
-            for book in self.books:
-                d = book.note_skip(sym, then, "replayed", "decision bar too old: no entries")
-                point["skips"].append(copy.deepcopy(d))
-                self.journal.append((book.name, sym, "decision", copy.deepcopy(d)))
+    def _point(self, now: int) -> dict:
+        return self.points.setdefault(now, {"snaps": {}, "inputs": {}, "setups": [], "skips": [], "decide": [],
+                                            "ready": {}, "tails": {}, "gaps": {}})
 
     def _note(self, point: dict, sym: str, now: int) -> None:
         """What the store says about `sym` when it is decided or skipped: readiness as of `now`, the last
@@ -475,25 +379,31 @@ class Desk:
         point["tails"][sym] = {tf: tuple(self.store.closed(sym, tf, 3)) for tf in TIMEFRAMES}
         point["gaps"][sym] = self.store.gaps(sym, now - 3 * 3600)
 
-    def _run(self, now: int, batch: list[str]) -> None:
-        """One batch as of the boundary `now`: snapshots, evaluate, decide_all and the shadow run."""
-        point = self.points[now]
-        self.state.events = self.calendar.state(now, None)
-        snaps, setups = {}, []
-        for sym in batch:
-            self._note(point, sym, now)
-            kw = snapshot_inputs(self.state, sym, now, PCFG)
-            snaps[sym] = build_snapshot(sym, now, self.store, PCFG, self.baseline[sym], **kw)
-            point["inputs"][sym] = copy.deepcopy(kw)
-            setups.extend(self.strategy.evaluate(snaps[sym], self.store))
-        point["snaps"].update(copy.deepcopy(snaps))
-        point["setups"].extend(copy.deepcopy(setups))
-        decisions = decide_all(self.books, setups, snaps, now, SYMBOLS)
-        point["decide"].extend(copy.deepcopy(decisions))
-        for d in decisions:
-            self.journal.append((d.variant, d.symbol, "decision", copy.deepcopy(d)))
-        for setup in setups:
-            self.shadow.consider(setup, snaps[setup.symbol], now)
+    # -- the drivers' calls, each a Sequencer call --
+
+    def bar(self, sym: str, bar: Bar, now: float | None = None) -> None:
+        self.absorb(self.seq.bar_1m(sym, bar, now=now))
+
+    def clear(self, sym: str, start: int, end: int, now: float | None = None) -> None:
+        """The venue confirmed [start, end) had no trades (live: on_empty after the hub's backfill; a
+        backtest: a complete file without those minutes). clear_gap closes the periods those minutes
+        completed (6.1), and a decision bar among them is decided as of its end in a batch of its own."""
+        self.held_at_clear.append((now, self.seq.deferred()))
+        rep = self.seq.empty(sym, start, end, now=now)
+        for symbol, out in rep.bars:
+            for b in out.get(DECISION_TF, ()):
+                self.gap_closed[symbol] = tf_end(b.t, DECISION_TF)
+        self.absorb(rep)
+
+    def warm(self, sym: str, t: int, mk: Market) -> None:
+        """A replayed 1m bar before the start: the BarStore and the baseline, the books only after the
+        replay's last processed bar."""
+        item = mk.minutes[sym].get(t)
+        if item is None:
+            if t in mk.empty[sym]:
+                self.clear(sym, t, t + 60)
+            return
+        self.bar(sym, item[0])
 
     def recheck_at_open(self, b: int, sym: str) -> None:
         """Recompute `sym`'s decision of the boundary `b` just after its first trade of minute b went into the
@@ -534,15 +444,19 @@ def _runs(minutes: list[int]) -> list[tuple[int, int]]:
 
 
 def run_live(tag: str = "main", end: int = E, books: tuple[str, ...] = BOOKS, check: bool = False) -> Desk:
-    """6.21: seed from the candles, replay the 1m bars to the start, then the hub."""
+    """6.21: seed from the candles, replay the 1m bars to the start (the books act after LAST_BAR, nothing
+    is decided), then the hub: every trade through Sequencer.trade, a tick every second that flushes and
+    decides what is due, and the hub's backfill of a held symbol through bar_1m and empty."""
     mk = market(tag)
-    desk = Desk(VENUE, books)
+    desk = Desk(VENUE, books, mode="live")
     for sym in SYMBOLS:
         desk.seed(sym, mk.candles[sym], tuple(reversed(SEEDED)))        # REST pages come back in any order
     desk.note_seeded()
+    desk.seq.begin_replay({sym: LAST_BAR - 60 for sym in SYMBOLS})
     for t in range(U, S, 60):           # the replay: steps 1-4, no decisions; the books only after LAST_BAR
         for sym in SYMBOLS:
-            desk.warm(sym, t, mk, books=t >= LAST_BAR)
+            desk.warm(sym, t, mk)
+    desk.seq.end_replay(S)
     desk.prefill_ctx()
     events = []
     for i, sym in enumerate(SYMBOLS):
@@ -558,8 +472,9 @@ def run_live(tag: str = "main", end: int = E, books: tuple[str, ...] = BOOKS, ch
                     and all(m in mk.empty[sym] for m in range(mark + 60, t, 60)))
             held = []
             for j, trade in enumerate(item[1]):
-                # the first trade of a boundary minute reaches us after the decision run at boundary + grace
-                recv = trade.ts + (GRACE + 0.5 if j == 0 and t % STEP == 0 else 0.0)
+                # a boundary minute's first trade comes at the boundary itself, before the decision run: the
+                # sequencer holds its fill (and every later book event) until the boundary is decided
+                recv = trade.ts
                 if hold and recv < t + SETTLE_S:
                     held.append((trade, recv))
                 else:
@@ -567,21 +482,12 @@ def run_live(tag: str = "main", end: int = E, books: tuple[str, ...] = BOOKS, ch
             if hold:
                 events.append((t + SETTLE_S, 4, i, 0, "backfill", sym, (mark, t, held)))
             mark = t
-    for t in range(S, end, 60):
-        events.append((t, 0, 0, 0, "minute", None, t))      # a blackout minute cancels before its trades
-        events.append((t + 60 + GRACE, 1, 0, 0, "flush", None, t + 60 + GRACE))
-    for b in BOUNDARIES:
-        if b <= end:
-            events.append((b + GRACE, 2, 0, 0, "decide", None, b))
-            events.append((b + MAX_DELAY, 9, 0, 0, "deadline", None, b))
     events.sort(key=lambda e: e[:4])
+    ctx_due = [b for b in BOUNDARIES if b <= end]       # the ctx sample of each boundary, taken at its run
 
     def deliver(sym: str, trade: Trade, recv: float) -> None:
         minute = int(trade.ts) // 60 * 60
-        desk.closed(sym, desk.store.on_trade(sym, trade, recv_ts=recv))
-        desk.state.last_trade_ts[sym] = trade.ts
-        desk.fill(sym, trade.px, trade.ts)
-        desk.tick(sym, trade.px, trade.ts)
+        desk.absorb(desk.seq.trade(sym, trade, recv, now=recv))
         if check and minute % STEP == 0:
             desk.recheck_at_open(minute, sym)
             if minute not in desk.rechecked:
@@ -589,28 +495,20 @@ def run_live(tag: str = "main", end: int = E, books: tuple[str, ...] = BOOKS, ch
 
     k = 0
     for second in range(S, end + int(MAX_DELAY) + 2):
-        desk.expire(second)                                            # step(): every second
+        while ctx_due and ctx_due[0] <= second:
+            desk.add_ctx(ctx_due.pop(0))                              # the boundary's ctx sample, as it begins
+        desk.absorb(desk.seq.tick(second, flush=SYMBOLS))             # step(): flush, turns, decisions
         while k < len(events) and events[k][0] < second + 1:
             recv, _, _, _, kind, sym, item = events[k]
             k += 1
-            if kind == "minute":
-                desk.cancel(item)
-            elif kind == "flush":
-                for s in SYMBOLS:
-                    desk.closed(s, desk.store.flush(s, item, grace_s=GRACE))
-            elif kind == "decide":
-                desk.decide(item, SYMBOLS)
-            elif kind == "deadline":
-                desk.give_up(item)
-            elif kind == "backfill":                                   # the hub's _filled, then _release
+            if kind == "backfill":                                     # the hub's _filled, then _release
                 start, upto, held = item
                 rows = mk.minutes[sym]
-                for t in range(start, upto, 60):                       # the venue's bars: the store has them
+                for t in range(start + 60, upto, 60):                  # the venue's bars after the last delivered
                     if t in rows:
-                        desk.closed(sym, desk.store.on_bar_1m(sym, rows[t][0]))
-                for a, b in _runs([t for t in range(start, upto, 60) if t not in rows]):
-                    desk.clear(sym, a, b)                              # on_empty
-                desk.late(recv, sym)            # a decision bar this closed is decided before the trades go out
+                        desk.bar(sym, rows[t][0], now=recv)
+                for a, b in _runs([t for t in range(start + 60, upto, 60) if t not in rows]):
+                    desk.clear(sym, a, b, now=recv)                    # on_empty: a bar it closes is decided now
                 for trade, r in held:
                     deliver(sym, trade, r)
             else:
@@ -622,39 +520,35 @@ def run_live(tag: str = "main", end: int = E, books: tuple[str, ...] = BOOKS, ch
 
 def run_backtest(tag: str = "main", order: tuple[str, ...] = SYMBOLS, cut: int | None = None, end: int = E,
                  books: tuple[str, ...] = BOOKS, check: bool = False) -> Desk:
-    """6.18: seed each timeframe from its own history, warm up to the start, then replay minute by minute."""
+    """6.18: seed each timeframe from its own history, warm up to the start (the books never act), then
+    replay minute by minute: begin_minute, each symbol's bar_1m (or empty for a minute the file shows
+    empty), then close_minute, which decides a boundary."""
     mk = market(tag, cut)
     desk = Desk("history", books)
     for sym in order:
         desk.seed(sym, mk.seeds[sym], SEEDED)
     desk.note_seeded()
+    desk.seq.begin_replay({sym: S - 60 for sym in SYMBOLS})
     for t in range(U, S, 60):                                          # [U, start): the store and baselines only
         for sym in order:
-            desk.warm(sym, t, mk, books=False)
+            desk.warm(sym, t, mk)
+    desk.seq.end_replay(S)
     desk.prefill_ctx()
     for t in range(S, end, 60):
-        desk.expire(t)                                                 # step 1b
-        desk.cancel(t)                                                 # step 1b: a blackout minute
+        desk.absorb(desk.seq.begin_minute(t))                          # steps 1 and 1b
         for sym in order:
             item = mk.minutes[sym].get(t)
             if item is None:
                 if t in mk.empty[sym]:
-                    desk.clear(sym, t, t + 60)                         # a complete file without this minute
+                    desk.clear(sym, t, t + 60)                         # step 0: a complete file without it
                 continue
-            bar = item[0]
-            desk.fill(sym, bar.o, t, bar)                              # step 2
-            out = desk.store.on_bar_1m(sym, bar)                       # step 3
-            desk.state.last_trade_ts[sym] = bar.t + 60                 # 6.6 rule 7
-            desk.closed(sym, out)                                      # steps 3 and 4
+            desk.bar(sym, item[0])                                     # steps 2 to 4
         now = t + 60
         if now % STEP == 0:
-            desk.expire(now)            # live expires every second, so before the decision run at now + grace
-            desk.decide(now, order)                                    # step 5
-            for sym in order:
-                desk.late(now, sym)     # a bar clear_gap closed: its own batch, as live after the hub's backfill
-            desk.give_up(now)
-            if check:
-                desk.recheck(now)
+            desk.add_ctx(now)                                          # 6.6 rule 6: ctx at each decision
+        desk.absorb(desk.seq.close_minute(t))                          # step 5
+        if now % STEP == 0 and check:
+            desk.recheck(now)
     return desk
 
 
@@ -1016,6 +910,9 @@ def test_a_decision_bar_whose_last_minute_was_empty_closes_at_its_boundary_in_bo
     # live it closed after the run at 14:10 + grace and in time for a decision; a backtest, at its boundary
     assert lv.late_runs == [(b + SETTLE_S, b, "SOL")] and GRACE < SETTLE_S <= MAX_DELAY
     assert bt.late_runs == [(b, b, "SOL")]
+    # live, BTC's and ETH's 14:10 trades had come in before SOL's batch: their fills and ticks were held, so
+    # SOL was decided against the books as of 14:10 (6.21 requirement 14), and nothing waits now
+    assert dict(lv.held_at_clear)[b + SETTLE_S] > 0 and lv.seq.deferred() == 0
 
 
 def test_a_decision_computed_late_is_identical_as_of_the_end_of_its_bar():

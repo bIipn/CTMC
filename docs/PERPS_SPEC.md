@@ -86,6 +86,25 @@ trailed up later no longer gives a spurious close. History (6.16) and the movers
 built code does. 6.18 and 6.21 now list requirements for the backtester and the engine, which are still
 to be built. Section 8 lists the new test cases, and section 9 the checks before the first deploy.
 
+**Revision 2.6** (in progress): the shared timing hooks, built before the backtester and the engine so
+both decide identically. `ctmc/perps/timing.py` (6.11b) owns the order of 6.18 steps 0 to 6 and of the
+engine's trade, tick, backfill and replay paths: a `Sequencer` is handed what happened (a trade, a venue 1m
+bar, a minute the venue confirmed empty, a funding settlement, a mark, the clock) and calls the BarStore,
+the volume baselines, the books and the ShadowBook in the contract order, makes the decisions as of each
+boundary and returns what they did. It settles the open timing questions of revision 2.5: a late batch
+decides against the book state as of the boundary because every book event at or after the boundary
+waits in an ordered queue until the boundary is decided (6.21 requirement 14, 6.18 requirement 2); a batch
+reads its inputs (the last trade, the ctx samples, the order book, the liquidation sources) as they stood at
+the boundary (6.21 requirement 15, which makes 6.18 requirement 3 unnecessary once the engine drives the
+Sequencer); funding rows are placed on the hour (6.21 requirement 8); late bars go to every book's and the
+shadow's `on_late_bar` (6.21 requirement 13); and the backtester's order, `in_event` and collection rules
+(6.18 requirement 1) are the Sequencer's. Two orders are now fixed where the spec read either way: a
+minute's funding settlements, for every symbol, come first in its turn, before any fill; and the minute
+turn of a boundary minute (its expiries and blackout cancels) comes after that boundary's decisions, live
+as in the backtest. The parity and end-to-end tests drive both paths through the Sequencer, and the live
+parity path now delivers a boundary minute's first trade before the decision run, so a fill really waits
+for a late batch.
+
 BTC, ETH and SOL perpetual futures, long and short, scanned around the clock and traded **on
 paper only**. Several books trade the same signals in separate simulated accounts. Each book
 differs from `base` in **one** setting, so a difference in results has one cause. A shadow run
@@ -167,6 +186,7 @@ ctmc/perps/
   paper.py         PerpsPaperBroker: isolated margin, fills, funding, liquidation (owns positions)
   book.py          Book, ShadowBook, decide_all(): the per-book pipeline the engine and the
                    backtester both drive
+  timing.py        Sequencer: the order and timing of the steps the engine and the backtester share
   store.py         PerpsStore: SQLite persistence (data/perps.sqlite)
   stats.py         statistics, bootstrap intervals, filter attribution, book comparison
   feeds/
@@ -197,6 +217,8 @@ reports it. Phase 2 is done and verified (revision 2.4), with one change to `con
 `stale_after_s.liquidations` is gone (4). Revision 2.5 changed two frozen files again: `config.py` drops
 `blocked_retry_hours` and ships the new `rss_poll_s` and `polymarket.url` defaults (4), and `Position` in
 `models.py` gains `stops` (3, 6.10).
+Revision 2.6 adds `timing.py` (6.11b), the shared timing hooks, ahead of the backtester and the engine; it
+changes no frozen file.
 Phase 3: backtest; alerts with desk and checkin (one owner). Phase 4 (integration owner): engine,
 cli, `ctmc/env.py`, the `perps` dispatch in `ctmc/__main__.py`, `config.yaml`, README,
 `docs/PERPS.md` and the compose `perps` service.
@@ -1618,7 +1640,8 @@ The engine and the backtester drive books **only** through this module; neither 
 exit manager directly (reading a book's state, such as `book.broker.positions` for a report, is fine).
 Every position change they cause goes through a Book method: a fill (`fill_pending`), a price check
 (`on_tick`, `on_mark`, `on_bar_1m`, `on_late_bar`), funding (`settle_funding`) or an immediate close
-(`close`).
+(`close`). Since revision 2.6 they call these methods through `timing.Sequencer` (6.11b), which owns the
+order and timing of the calls.
 
 - **Construction**: `Book(vcfg, pcfg, store)` builds its broker, its gate (`RiskGate(risk,
   pcfg["timezone"])`, which refuses an unknown time zone) and its exit manager. With a store it restores
@@ -1829,6 +1852,156 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
     returns `[]`. At most 500 shadows wait for a fill and 500 are open at once; past that the oldest is
     dropped with a warning, unrecorded. Open shadow trades at shutdown are dropped, never recorded (an
     unfinished trade has no outcome).
+
+### 6.11b timing.py — the shared timing of the engine and the backtester
+
+```python
+def decision_boundary(minute: int, tf: str) -> int | None    # minute + 60 when it ends a decision bar
+def is_boundary(now: float, tf: str) -> bool
+def next_boundary(t: float, tf: str) -> int                    # the first boundary strictly after t
+def is_fresh(boundary: float, now: float, max_delay_s: float) -> bool   # now - boundary <= max_delay_s
+def on_the_hour(ts: float) -> float                            # within 60 s of an hour: that hour
+def is_blackout(state) -> bool                                 # blackout on, or the state missing (6.6)
+def is_real_event(state) -> bool                               # in_event: a real calendar's blackout
+REPLAYED = "decision bar too old: no entries"
+@dataclass
+class Batch:                                                   # one decision batch, all as of `now`
+    now: int; at: float; symbols: list[str]; late: bool
+    inputs: dict[str, dict]; snaps: dict[str, Snapshot]; setups: list[Setup]; decisions: list[Decision]
+@dataclass
+class Report:                                                  # what one call did, in order
+    entries: list[tuple[str, str, str, object]]                # (book or "shadow", symbol, kind, object)
+    batches: list[Batch]; skipped: list[tuple[int, str]]       # (boundary, symbol) journaled replayed
+    bars: list[tuple[str, dict[str, list[Bar]]]]               # what each BarStore call closed
+    checked: list[tuple[str, int]]                             # 1m bars every book and the shadow processed
+class Sequencer:
+    def __init__(self, pcfg: dict, books: Sequence[Book], shadow: ShadowBook | None, bars: BarStore,
+                 baselines: Mapping[str, VolumeBaseline], state: InputState, strategy: Strategy,
+                 events: Callable[[float], dict | None], *, mode: str = "backtest",
+                 since: float | None = None, sink: Callable[[tuple], None] | None = None)
+    # both paths
+    def funding(self, symbol: str, ts: float, rate: float, interval_h: float, mark: float) -> None
+    def note_book(self, book: BookSnapshot) -> None
+    def begin_replay(self, last_bar: Mapping[str, int | None]) -> None
+    def end_replay(self, until: float) -> Report
+    def bar_1m(self, symbol: str, bar: Bar, *, now: float | None = None) -> Report
+    def empty(self, symbol: str, start: int, end: int, *, now: float | None = None) -> Report
+    def risk_off(self, symbol: str, px: float, ts: float, *, opened_before: float | None = None,
+                 now: float | None = None) -> Report
+    def finish(self, last: Mapping[str, tuple[float, float]]) -> Report
+    # the backtester
+    def begin_minute(self, minute: int) -> Report
+    def close_minute(self, minute: int) -> Report
+    # the engine
+    def trade(self, symbol: str, trade: Trade, recv_ts: float, *, now: float | None = None,
+              spread_frac: float | None = None) -> Report
+    def mark(self, symbol: str, mark: float, ts: float, *, now: float | None = None) -> Report
+    def tick(self, now: float, *, flush: Iterable[str] = ()) -> Report
+    def shutdown(self, now: float) -> Report
+    # views
+    def pending_boundary(self) -> int | None; def deferred(self) -> int
+    def inputs_as_of(self, now: float) -> InputState; def event_state(self, t: float) -> dict | None
+```
+
+The engine (6.21) and the backtester (6.18) drive books, the shadow run, the BarStore's book-facing
+results and the decisions **only** through a Sequencer; it in turn drives books only through 6.11's
+methods. It is plain synchronous code: time is what the caller passes in (no clock is read), there is no
+network and no asyncio, and it stores nothing of its own. `events(t)` returns the event state at t (live:
+`EventCalendar.state(t, news.upcoming(t))`, None passed on unchanged; a backtest:
+`EventCalendar.state(t, None)`); the answer for each t is kept (the last 256), so one minute reads one
+state. `mode` is `"live"` or `"backtest"` (ValueError otherwise); a `decision_tf` other than 1m, 5m or 15m
+is a ValueError. `sink`, when given, sees each Report entry the moment it happens (the alerts; a journal
+that must copy a position before a later step of the same call checks it). Report entries are the books'
+own objects: a stop-out's `post_exit_mfe_r` is written into its ClosedTrade later (6.11).
+
+- **Boundaries.** A decision bar of `decision_tf` (fixed lengths, epoch-aligned, so a local DST change
+  never moves one) closes when its last minute closes; minute T completes a boundary when `T + 60` is a
+  multiple of its length, and the decision is made as of that boundary, `now = tf_end(B)`. A decision is
+  fresh while the driver's clock is at most `min(decision_max_delay_s, decision bar)` past its boundary,
+  so a boundary is settled before the next begins. Boundaries at or before `since` (or the first time seen)
+  are never decided.
+- **The minute turn** of minute T runs before any price of minute T reaches a book: the settlements due by
+  T (`funding()` places a row within 60 s of an hour on that hour, rounds any other to the whole second,
+  and takes one settlement once; each is paid to every book and the shadow run in time order, then becomes
+  `InputState.settled[symbol]`), every book's `expire_pending(T)`, and, while `is_blackout(events(T))`,
+  every book's `cancel_entries(T)`. Turns run for every minute in order (`begin_minute`, a venue bar, or
+  live a trade or mark of the minute and each tick for minutes that began at least `grace_s` ago), so an
+  expiry or a cancel is stamped with its own minute in both paths. A settlement handed over after its
+  minute's turn ran is paid in the next turn (logged).
+- **A price** at ts (a live trade; the open of a venue bar): every book's `fill_pending(symbol, px, ts,
+  bar=..., spread_frac=..., in_event=...)`, then the ShadowBook's with the same `in_event`, which is
+  `is_real_event(events(minute start))`; a live trade then goes to every book's `on_tick(symbol, px, px,
+  ts, in_event)` with the state at the minute's **end**, the state that minute's bar check uses, so a stop a
+  tick fills pays the slippage the backtest's bar check would. A venue bar fills at its open only when no
+  trade of that minute reached the books.
+- **A closed bar.** `trade` (BarStore.on_trade with the hub's receive time), `bar_1m` (on_bar_1m),
+  `empty` (clear_gap) and `tick` (flush, for the symbols named) feed the BarStore first; then each 5m bar
+  closed adds its `rolling_volume` sample to the baseline, each 15m bar runs every book's `rearm(symbol,
+  close, ATR(15m), tf_end)`, each 1m bar goes through `exit_inputs(bars, symbol, events(t + 60),
+  pcfg=pcfg)` and every book's `on_bar_1m`, then the shadow's, with `in_event` from that state, and is
+  listed in `Report.checked` (the engine's `perps_last_bar`). A 1m bar at or before the symbol's last
+  closed minute is **late**: every book's `on_late_bar(symbol, bar, now)` and the shadow's, nothing else.
+  In backtest mode `bar_1m` also sets the trade time to the bar's end (6.6 rule 7).
+- **Decisions.** The boundary batch decides every symbol whose decision bar a bar closed: first the turn of
+  every earlier minute and every book's `expire_pending(now)`, then `inputs_as_of(now)` ->
+  `snapshot_inputs` -> `build_snapshot` -> `Strategy.evaluate` per symbol (in the order their bars closed),
+  `decide_all(books, setups, snaps, now, pcfg["symbols"])` and `ShadowBook.consider`. A symbol whose
+  decision bar a clear closed is decided right after it in a batch of its own, as of the same boundary, and
+  so is a symbol whose bar closes later while fresh (each `Batch.late`). A symbol not decided while fresh
+  is journaled by every book with `note_skip(symbol, now, "replayed", REPLAYED)` (`Report.skipped`) and is
+  never decided later. Backtest: `close_minute(T)` runs all of this at once when `T + 60` is a boundary,
+  journaling at once every symbol whose bar has not closed. Live: the boundary batch runs once every
+  symbol's bar has closed, or at `tick(now >= B + grace_s)` after its flush; a clear or a bar that closes a
+  waiting symbol decides it in the same call while fresh; any call whose clock (`now`) is past the
+  freshness settles the boundary first, journaling the rest.
+- **Book state as of the boundary** (6.21 requirement 14, 6.18 requirement 2): every book event at or
+  after the boundary not yet settled (a fill or tick at `ts >= B`, a mark, a late bar handled at or after
+  B, the turn of minute B and later, the rearm and exits of a bar that ends after B) waits in an ordered
+  queue, with the inputs it needs read when it came (`exit_inputs` from the store as it stood); work for a
+  bar that ends by B runs at once. When B is settled (every symbol decided or journaled) the queue runs in
+  the order it came, with the prices and times it carried: on paper a fill's result depends only on its
+  price and time, so only the moment it is reported moves (at most the freshness window). A late batch
+  therefore sees what the boundary batch saw plus the bars that ended by B, and the gate still runs again at
+  the fill (6.11). In a backtest the queue stays empty: each minute is closed before the next is fed. The
+  queue holds at most 50,000 events; past that the boundary is settled at once, its waiting symbols
+  journaled `replayed`.
+- **Inputs as of the boundary** (6.21 requirement 15): `inputs_as_of(now)` is a copy of the InputState with
+  the last trade time at or before now (kept per minute for the last 16 minutes with trades; inside a
+  minute the first trade is the lower bound), the ctx samples stamped at or before now, the newest order
+  book stamped at or before now (`note_book` keeps the last 64 per symbol), the liquidation sources
+  connected by now and `events(now)`; the liquidation totals already count only whole buckets that ended by
+  now (6.6 rule 4). So the 300 s look-ahead features.py allows for skew never reaches a decision.
+- **Restart replay** (6.21 Start) and the backtest's warm-up: between `begin_replay(last_bar)` and
+  `end_replay(until)` the BarStore and baselines take every bar, the books and the shadow act (turns,
+  fills at replayed opens, funding, rearm, exits) only for bars after `last_bar[symbol]` (None: every bar),
+  and nothing is decided or journaled; every boundary at or before `until` counts as replayed, and the next
+  is the first decided.
+- **The end.** `risk_off` closes each book's position on the symbol (opened before `opened_before`) at the
+  worse of its stop and `px` with `Book.close(..., "risk_off", meta={"gap_unreplayable": True})`, the
+  lost gap of 6.14 and the unreplayable restart of 6.21; `finish` settles any open boundary, runs the queue
+  and closes every position with `Book.close(symbol, last close, its time, "end_of_data")` (open shadow
+  trades are dropped); `shutdown` does the same settling and then every book's `drop_pending(now)`.
+
+**How the backtester drives it** (6.18): build the books, the shadow run, the BarStore, the baselines, the
+InputState and the Strategy; seed; `begin_replay({symbol: start - 60})`, `bar_1m` (or `empty` for a
+minute a complete file lacks) for every minute of `[U, start)`, `end_replay(start)`; hand over every
+settlement with `funding(...)` (mark = the previous close) before its minute; then for each minute T:
+`begin_minute(T)`, each symbol's `bar_1m(symbol, bar)` or `empty(symbol, T, T + 60)`, the ctx sample when
+`T + 60` is a boundary (6.6 rule 6), `close_minute(T)`; at the end `finish(last closes)`. Collect every
+Report.
+
+**How the engine drives it** (6.21): `mode="live"`; at start `begin_replay(perps_last_bar)`, `bar_1m(...,
+now=clock())` for the replayed bars (funding through `funding()`), `end_replay(clock())` (or `risk_off` for
+what cannot be replayed); then the FeedSink: `on_trade` -> `trade(symbol, trade, recv_ts, now=clock(),
+spread_frac=latest book)`; `on_bars` 1m -> `bar_1m(symbol, bar, now=clock())` for each bar (late ones
+included); `on_empty` -> `empty(symbol, start, end, now=clock())`; `on_gap_lost` -> `risk_off(symbol,
+next price, clock(), opened_before=end)`; `on_book` -> `note_book`; a mark from the ctx poll ->
+`mark(...)`; each settlement -> `funding(...)` before its hour begins; `step()` every second ->
+`tick(clock(), flush=symbols whose trade stream is up)`; shutdown -> `shutdown(clock())`; a venue switch
+-> a new Sequencer on the new BarStore, baselines and InputState with the same books. The engine still
+copies `hub.liq_sources()` into `InputState.liq_since` and appends the ctx samples; it saves
+`Report.bars`, moves `perps_last_bar` from `Report.checked` and feeds the alerts and health from
+`Report.entries`.
 
 ### 6.12 store.py — data/perps.sqlite
 
@@ -2601,13 +2774,18 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   files, 1d included) come back missing and mean "not listed yet", not a gap; the symbol's history
   starts at its first file that exists, and `meta` says so.
 - **Replay**, minute by minute from `start`, the symbols merged by time (`heapq.merge`); for each minute T,
-  per symbol in config order:
+  per symbol in config order. Since revision 2.6 `timing.Sequencer` (6.11b) runs these steps and the
+  backtester only feeds it: `begin_minute(T)` (steps 1 and 1b), each symbol's `bar_1m` (steps 2 to 4) or
+  `empty` (step 0), `close_minute(T)` (step 5) and at the end `finish` (step 6); 6.11b gives the call
+  sequence:
   0. A symbol without a bar at T in a complete file had no trades in that minute:
      `BarStore.clear_gap(symbol, T, T + 60)`; of steps 1 to 4 only 1b, which acts on whole books, runs
      for it. The 5m and 15m bars the clear closes are handled as in step 3; a decision bar it closes is
      decided in step 5, before the next minute's fills.
   1. Funding settlements with time <= T apply to positions opened before them (rate from the history,
-     mark = the previous close), in every book and in the shadow run.
+     mark = the previous close), in every book and in the shadow run; all of a minute's settlements, for
+     every symbol, come first in its turn, before any symbol's fill (revision 2.6, as live settles them when
+     the hour begins).
   1b. Every book: `expire_pending(T)` (a retest limit whose `expires_at <= T` is journaled `expired` and
      never fills at T); then, while the event state as of T has `blackout` True (any source; a missing
      state counts as a blackout, as in 6.6), every book's `cancel_entries(T)`, so an entry queued before
@@ -2638,8 +2816,10 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   6. At the end, every book closes each open position with `Book.close(symbol, last close, its time,
      "end_of_data")` (6.11); open shadow trades are dropped.
 - **Requirements for the backtester still to be built (revision 2.5).** `backtest.py` does not exist yet
-  (the tests' parity harness, `tests/test_perps_parity.py`, follows steps 1b to 5 for its one scenario).
-  When it is built it must:
+  (the tests' parity harness, `tests/test_perps_parity.py`, drives steps 0 to 5 for its one scenario
+  through `timing.Sequencer`, 6.11b). When it is built it must (revision 2.6: requirements 1 and 2 are the
+  Sequencer's, so a backtester that drives it as 6.11b says meets them; requirement 3 is no longer needed
+  once the engine drives the Sequencer too, since every batch then reads its inputs as of the boundary):
   1. keep the order above: `expire_pending` and, in blackout minutes, `cancel_entries` before the minute's
      fills; `in_event` passed to every `fill_pending`, the ShadowBook's included, and to every
      `on_bar_1m`; the returns of `fill_pending`, `on_bar_1m`, `settle_funding` and `on_late_bar` (the
@@ -2973,7 +3153,8 @@ class PerpsEngine:                                      # implements feeds.hub.F
 run in a worker thread); `movers` fetches the watchlist (normally `alerts.fetch_movers`). Tests inject
 both.
 
-- **Start** (rule 3): refuse unless paper mode; with `enabled: false`, write `perps_health` `{"ts",
+- **Start** (rule 3; the replay below runs through `Sequencer.begin_replay`, `bar_1m` and `end_replay`,
+  6.11b): refuse unless paper mode; with `enabled: false`, write `perps_health` `{"ts",
   "paper": true, "disabled": true}`, log once and sleep until stopped (exiting would make the container
   restart in a loop); open the store (a foreign or other-version file raises `StoreError` and the engine
   stops with that message, 6.12); build the books and the shadow run (each Book restores its broker and
@@ -2998,25 +3179,27 @@ both.
 - **Bars are saved**: every seeded and every closed 1m, 5m, 15m, 30m, 1h, 4h and 1d bar is saved
   (`store.save_bars`, `src` = the venue), so a restart and `parity` can seed from the store; 1d bars are
   never pruned (6.12).
-- **Trades**: every trade goes first to the BarStore with the hub's `recv_ts` (for a trade the hub held
-  during a backfill, the time it was received, never the time it is handled, so the skew stays true), and
-  the bars it closes are handled first, as below (a decision bar among them is decided in its boundary's
-  batch, Decisions). Then, **in this order**: (1) `fill_pending(symbol, px, ts, spread_frac=...,
-  in_event=...)` for every book, and `ShadowBook.fill_pending(symbol, px, ts, spread_frac=...,
-  in_event=...)` with the same `in_event`, so a live shadow fills at the same trade as the books, with the
-  same slippage (6.11); (2) every book's `on_tick` with the running low and high since the previous check
-  (checks are never throttled; only saving, health and alerts are); (3) every book's `on_mark` when a mark
-  arrives (marks come with the ctx samples, 6.14). `px` and `ts` are the trade's price and time,
-  `spread_frac` the latest book's and `in_event` the current minute's (6.11). What these calls return
-  (fills, Decisions, closed pieces, shadow outcomes) feeds the alerts and health. Every closed 1m bar
-  (closed by a trade, by flush or by a backfill) goes through `exit_inputs(bars, symbol, event,
-  pcfg=pcfg)` and every book's `on_bar_1m` (then the shadow's); after every book has processed it,
-  `perps_last_bar[symbol]` moves in its own transaction (6.12). Every closed 5m bar adds its
-  `rolling_volume` sample to the baseline; every closed 15m bar calls `rearm` on every book.
-- **Event windows**: each minute while the event state's `blackout` is True (any source; a missing state
-  counts as a blackout, 6.6), every book's `cancel_entries(now)` runs before that minute's trades reach
-  `fill_pending`, so an entry queued before a window opened never fills inside it (6.11). The minute's
-  `in_event` comes from the same state (real sources only, 6.5).
+- **Trades** (`Sequencer.trade` and `tick`, 6.11b): every trade goes first to the BarStore with the hub's
+  `recv_ts` (for a trade the hub held during a backfill, the time it was received, never the time it is
+  handled, so the skew stays true), and the bars it closes are handled first, as below (a decision bar
+  among them is decided in its boundary's batch, Decisions). Then, **in this order**: (1)
+  `fill_pending(symbol, px, ts, spread_frac=..., in_event=...)` for every book, and
+  `ShadowBook.fill_pending(symbol, px, ts, spread_frac=..., in_event=...)` with the same `in_event`, so a
+  live shadow fills at the same trade as the books, with the same slippage (6.11); (2) every book's
+  `on_tick` with the running low and high since the previous check (checks are never throttled; only
+  saving, health and alerts are); (3) every book's `on_mark` when a mark arrives (marks come with the ctx
+  samples, 6.14). `px` and `ts` are the trade's price and time, `spread_frac` the latest book's and
+  `in_event` the current minute's (6.11; the Sequencer takes the state at the minute's start for the fills
+  and at its end for `on_tick`, as for that minute's bar check, 6.11b). What these calls return (fills,
+  Decisions, closed pieces, shadow outcomes) feeds the alerts and health. Every closed 1m bar (closed by a
+  trade, by flush or by a backfill) goes through `exit_inputs(bars, symbol, event, pcfg=pcfg)` and every
+  book's `on_bar_1m` (then the shadow's); after every book has processed it, `perps_last_bar[symbol]`
+  moves in its own transaction (6.12). Every closed 5m bar adds its `rolling_volume` sample to the
+  baseline; every closed 15m bar calls `rearm` on every book.
+- **Event windows** (the minute turn of 6.11b): each minute while the event state's `blackout` is True
+  (any source; a missing state counts as a blackout, 6.6), every book's `cancel_entries(now)` runs before
+  that minute's trades reach `fill_pending`, so an entry queued before a window opened never fills inside
+  it (6.11). The minute's `in_event` comes from the same state (real sources only, 6.5).
 - **Liquidation sources**: `InputState.liq_since` is a copy of `hub.liq_sources()`, taken for every
   snapshot: a source leaves it when its stream disconnects and comes back with the reconnect time (6.14),
   so its 6-hour warm-up starts again (6.6 rule 4; requirement 6 below).
@@ -3038,7 +3221,8 @@ both.
   `ShadowBook.fill_pending`, `on_bar_1m`, `on_late_bar` and `settle_funding` collected (6.11).
 - **Requirements for the engine still to be built (revision 2.5)**, from the live check of every data feed
   against the real APIs and the Phase 2 follow-up. `engine.py` and `cli.py` do not exist yet; when built,
-  the engine must:
+  the engine must (revision 2.6: requirements 8, 13, 14 and 15 are met by `timing.Sequencer`, 6.11b, for
+  an engine that drives it as 6.11b says; requirement 5 is the `events` callable the engine gives it):
   1. total liquidations by `Liquidation.ts`, the venue's time, never by their arrival: OKX records can
      come 20 minutes late, and once a batch came over an hour and a half late (6.14);
   2. treat `hub.blocked()` as final for the run: show it in health and expect no retry (there is no
@@ -3078,7 +3262,9 @@ both.
       first start: both are refused as unknown (section 4, section 9).
 - **Venue switch** (`on_venue`): the contract of 6.14 (new BarStore, baseline and InputState, seeded from
   `store.bars(src=new)` plus REST to a new seam; `venue_switch` stale until ready).
-- **Decisions**: once per decision boundary, at `tf_end + grace_s` after every symbol was flushed, the
+- **Decisions** (since revision 2.6 made by `timing.Sequencer`, 6.11b, which also holds every book event at
+  or after a boundary until the boundary is decided, and the minute turn of a boundary minute until then):
+  once per decision boundary, at `tf_end + grace_s` after every symbol was flushed, the
   engine decides **as of the boundary**: `now = tf_end(B)` of the decision bar B, the `now` the backtest
   uses (6.18), for `snapshot_inputs`, `build_snapshot`, `evaluate`, `decide_all` and
   `ShadowBook.consider`, so the entries it queues fill at trades after `tf_end` and the decision equals
@@ -3317,6 +3503,22 @@ both.
   nothing, a position saved before the history existed reads an unmoved stop as the initial one and a
   moved one as unknown, a history that cannot be trusted fills nothing, and the real store keeps `stops`
   through a restart.
+- Revision 2.6 (`tests/test_perps_timing.py`, with spies for the books, the shadow run and the strategy,
+  and the real BarStore, features and decide_all): the minute that closes a decision bar and its boundary
+  for 1m, 5m and 15m, and each timeframe deciding only at its own boundaries; boundaries over the 25-hour
+  Los Angeles fall-back day; freshness, settlements on the hour and the event-state helpers; a minute's
+  order (funding placed on the hour, expiries, the blackout cancel, every book's fill then the shadow's
+  with the same `in_event`, then the bar with the state at its end) and a 15m rearm before the exits of
+  the bar that closed it; cancels in every blackout minute, a missing state included, and at the right UTC
+  minute on either side of a New York DST change; live, a late batch decided before the fill, tick, mark,
+  settlement and minute turn that came after the boundary, and inputs (ctx, book, last trade, liquidation
+  sources) as of the boundary where features.py alone would read later samples; a bar not closed while
+  fresh journaled `replayed` and never decided later; a backtest's cleared bar in its own batch and a lost
+  one journaled at the boundary; a boundary decided at once when every bar is in; the bounded queue; late
+  bars; the restart replay; `risk_off`, the end of data and a shutdown. The parity test drives both paths
+  through the Sequencer, and its live path now delivers a boundary minute's first trade before the
+  decision run, so BTC's and ETH's 14:10 fills wait for SOL's late batch; the end-to-end replay drives its
+  main, reference and twin desks through their own Sequencers.
 - No test is marked `xfail`: the 41 cases once kept as strict expected failures now pass as regular
   tests.
 

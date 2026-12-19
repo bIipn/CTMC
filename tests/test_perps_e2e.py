@@ -1,12 +1,13 @@
 """End to end: the whole Phase 2 desk over one synthetic market (spec 6.6 to 6.11, 6.18, section 8).
 
-One deterministic replay of BTC, ETH and SOL drives the real pipeline the way the backtest does (6.18):
-InputState and snapshot_inputs -> build_snapshot -> Strategy.evaluate -> decide_all over every book in the
-default config (base and its 14 variants) plus a ShadowBook -> cancel_entries in every blackout minute ->
-fill_pending at the next 1m open -> on_bar_1m exits -> closes -> stats.summarize. Two copies of the 15
-books see exactly the same inputs: a "main" desk on a SQLite store that is restarted half way (new Books
-on the same file) and a store-less "reference" desk that never stops, so any state a restart loses shows
-up as a difference.
+One deterministic replay of BTC, ETH and SOL drives the real pipeline the way the backtest does (6.18),
+through the shared timing module (timing.Sequencer in backtest mode, 6.11b): InputState and snapshot_inputs
+-> build_snapshot -> Strategy.evaluate -> decide_all over every book in the default config (base and its 14
+variants) plus a ShadowBook -> cancel_entries in every blackout minute -> fill_pending at the next 1m open ->
+on_bar_1m exits -> closes -> stats.summarize. Two copies of the 15 books see exactly the same inputs, each
+through its own Sequencer and BarStore: a "main" desk on a SQLite store that is restarted half way (new
+Books on the same file, a new Sequencer) and a store-less "reference" desk that never stops, so any state a
+restart loses shows up as a difference.
 
 The market is a seeded random walk per coin (the seeds were picked once so that the setups below
 happen; nothing is fitted to the code under test), and the event calendar is scripted around it:
@@ -45,13 +46,14 @@ from ctmc.perps.bars import BarStore, resample, tf_end
 from ctmc.perps.book import Book, ShadowBook, decide_all
 from ctmc.perps.config import perps_section_config, variant_config
 from ctmc.perps.events import REAL_SOURCES, EventCalendar
-from ctmc.perps.features import InputState, build_snapshot, exit_inputs, snapshot_inputs
+from ctmc.perps.features import InputState, exit_inputs
 from ctmc.perps.indicators import VolumeBaseline, atr, rolling_volume
 from ctmc.perps.models import SAFETY_BLOCKERS, STOP_REASONS, TF_SECONDS, Bar, MarketCtx, Plan, Reject, sign
 from ctmc.perps.risk import plan_trade, stop_floor, widen_stop
 from ctmc.perps.signals import Strategy, passes_variant
 from ctmc.perps.stats import summarize
 from ctmc.perps.store import PerpsStore
+from ctmc.perps.timing import Sequencer
 
 PCFG = perps_section_config({})
 SYMBOLS = tuple(PCFG["symbols"])
@@ -228,6 +230,18 @@ class _Run:
     marks: dict                    # (desk, now) -> {book: journal length before decide_all's Decisions}
 
 
+class _Twins(Sequencer):
+    """The twins of the fixed-window check: their exits and bar checks read a calendar with nothing on it,
+    so they see no event at all, where the reference desk sees the fixed windows."""
+
+    def __init__(self, *args, cal: EventCalendar, **kw) -> None:
+        super().__init__(*args, **kw)
+        self._cal = cal
+
+    def _bar_event(self, end: float) -> dict | None:
+        return self._cal.state(end, [])
+
+
 def _replay(path: str) -> _Run:
     clock_now = [float(U)]
 
@@ -235,23 +249,28 @@ def _replay(path: str) -> _Run:
         return clock_now[0]
 
     tapes = {sym: _tape(sym) for sym in SYMBOLS}
-    bars = BarStore(SYMBOLS, venue=VENUE)
     vb = PCFG["volume_baseline"]
-    base = {sym: VolumeBaseline(vb["tz"] or PCFG["timezone"], vb["weekday_samples"], vb["weekend_samples"],
-                                vb["min_samples"]) for sym in SYMBOLS}
-    for sym in SYMBOLS:
-        _seed_history(bars, sym, base[sym])
+
+    def store_and_baselines() -> tuple[BarStore, dict]:
+        bars = BarStore(SYMBOLS, venue=VENUE)
+        base = {sym: VolumeBaseline(vb["tz"] or PCFG["timezone"], vb["weekday_samples"], vb["weekend_samples"],
+                                    vb["min_samples"]) for sym in SYMBOLS}
+        for sym in SYMBOLS:
+            _seed_history(bars, sym, base[sym])
+        return bars, base
+
     strategy = Strategy(PCFG["strategy"], PCFG["risk"], PCFG["costs"], "5m")
     cal = EventCalendar(PCFG["events"])
     state = InputState(venue=VENUE)
     state.settled = {sym: (float(S - 4 * H), FUNDING_RATE, 8.0) for sym in SYMBOLS}
     state.ctx = {sym: deque(maxlen=25) for sym in SYMBOLS}
 
+    def events(t: float) -> dict | None:
+        return _events_at(cal, t)
+
     store = PerpsStore(path)
-    desks = {"main": _desk(store, clock), "ref": _desk(None, clock)}
     shadow_path = str(Path(path).with_name("shadow.db"))
     shadow_store = PerpsStore(shadow_path)
-    shadow = ShadowBook(PCFG, desks["ref"], store=shadow_store)
     run = _Run(path=path, shadow_path=shadow_path, tapes=tapes, log=[], boundaries={}, immediate={}, queued={},
                journal={"main": defaultdict(list), "ref": defaultdict(list), "twins": defaultdict(list)},
                closes={"main": defaultdict(list), "ref": defaultdict(list), "twins": defaultdict(list)},
@@ -259,116 +278,132 @@ def _replay(path: str) -> _Run:
                restart={}, replays={"bars": 0, "with_positions": 0, "failures": []}, funding={}, gap={},
                twins={}, seen_ids=set(), volume={}, blackout={}, marks={})
 
+    def sink(desk: str):
+        def record(entry: tuple) -> None:
+            book, _sym, kind, obj = entry
+            if kind == "decision":
+                run.journal[desk][book].append(obj)
+            elif kind == "closed":
+                run.closes[desk][book].append(obj)
+            elif kind == "shadow":
+                run.outcomes.append(obj)
+        return record
+
     def record(desk: str, decisions=(), closed=()) -> None:
         for d in decisions:
             run.journal[desk][d.variant].append(d)
         for c in closed:
             run.closes[desk][c.variant].append(c)
 
-    last_bar: dict[str, Bar] = {}
-    last_xin: dict[str, tuple] = {}
-    for t in range(U, E, 60):
-        clock_now[0] = float(t)
-        trading = t >= S
-        if t == RESTART_T:
-            store = _restart(run, desks, store, clock, last_bar, last_xin)
-        if t == WINDOW[0] - 60:                        # exits for this minute already see the window
-            desks["twins"] = copy.deepcopy(desks["ref"])
-            run.twins["open_at_start"] = {b.name: sorted(b.broker.positions) for b in desks["ref"]
-                                          if b.broker.positions}
-        if t == FUNDING_T:
-            _settle(run, desks, shadow, bars, t)
-            for sym in SYMBOLS:
-                state.settled[sym] = (float(t), FUNDING_RATE, 8.0)
-        if trading:
-            ev_t = _events_at(cal, t)
-            run.blackout[t] = ev_t is None or ev_t.get("blackout") is True     # no state at all fails closed
-            for desk, books in desks.items():
-                for b in books:
-                    record(desk, b.expire_pending(t))
-                    if run.blackout[t]:                # an event window opened since the decision
-                        record(desk, b.cancel_entries(t))
-        for sym in SYMBOLS:
-            bar = tapes[sym][t]
-            if trading:
-                if sym == GAP_SYMBOL and t == GAP_T:
-                    run.gap["before"] = {desk: {b.name: copy.deepcopy(b.broker.positions.get(sym))
-                                                for b in books} for desk, books in desks.items()}
-                for desk, books in desks.items():
-                    real = desk != "twins" and _in_event(ev_t)    # a queued close pays the event slippage
-                    for b in books:
-                        r = b.fill_pending(sym, bar.o, t, bar=bar, in_event=real)
-                        record(desk, r.decisions, r.closed)
-                run.outcomes.extend(shadow.fill_pending(sym, bar.o, t, bar=bar))
-                if sym == GAP_SYMBOL and t == GAP_T:
-                    run.gap["after_fills"] = {desk: {b.name: copy.deepcopy(b.broker.positions.get(sym))
-                                                     for b in books} for desk, books in desks.items()}
-            out = bars.on_bar_1m(sym, bar)
-            state.last_trade_ts[sym] = float(bar.t + 60)
-            for _b5 in out.get("5m", ()):
-                found = rolling_volume(bars.closed(sym, "5m", 3))
-                if found is not None:
-                    base[sym].add(*found)
-            if not trading:
-                continue
-            for b15 in out.get("15m", ()):
-                a = atr(bars.closed(sym, "15m", 141), 14)
-                end = tf_end(b15.t, "15m")
-                run.log.append(("rearm", sym, b15.c, a, end))
-                for books in desks.values():
-                    for b in books:
-                        b.rearm(sym, b15.c, a, end)
-            for b1 in out.get("1m", ()):
-                ev = _events_at(cal, b1.t + 60)
-                xin, in_ev = exit_inputs(bars, sym, ev), _in_event(ev)
-                if "twins" in desks:
-                    clear = cal.state(b1.t + 60, [])
-                    twin_xin = exit_inputs(bars, sym, clear)
-                for desk, books in desks.items():
-                    x, flag = (twin_xin, False) if desk == "twins" else (xin, in_ev)
-                    for b in books:
-                        record(desk, closed=b.on_bar_1m(sym, b1, x, flag))
-                run.outcomes.extend(shadow.on_bar_1m(sym, b1, xin, in_ev))
-                _replay_bar(run, desks["main"], sym, b1, xin, in_ev)
-                last_bar[sym], last_xin[sym] = b1, (xin, in_ev)
-        now = t + 60
+    # two desks fed the same bars, each through its own Sequencer (6.11b) and BarStore: "main" on the store
+    # file (restarted half way), "ref" store-less with the shadow run; the twins join for the fixed window
+    ref_books = _desk(None, clock)
+    shadow = ShadowBook(PCFG, ref_books, store=shadow_store)
+    bars_main, base_main = store_and_baselines()
+    bars_ref, base_ref = store_and_baselines()
+    seqs = {"main": Sequencer(PCFG, _desk(store, clock), None, bars_main, base_main, state, strategy, events,
+                              sink=sink("main")),
+            "ref": Sequencer(PCFG, ref_books, shadow, bars_ref, base_ref, state, strategy, events, sink=sink("ref"))}
+
+    def books_of() -> dict:
+        return {desk: seq.books for desk, seq in seqs.items()}
+
+    def add_ctx(now: int) -> None:
         if now >= S - H and now % 300 == 0:
             for sym in SYMBOLS:
                 oi = OPEN_INTEREST[sym] * (1 + 0.001 * (now - S) / 300)
                 state.ctx[sym].append(MarketCtx(sym, float(now), VENUE, open_interest=oi))
-        if now > S and now % 300 == 0 and now < E:
+
+    for seq in seqs.values():                   # before S: the store, the baselines and the trade times only
+        seq.begin_replay({sym: S - 60 for sym in SYMBOLS})
+    for t in range(U, S, 60):
+        clock_now[0] = float(t)
+        for sym in SYMBOLS:
+            for seq in seqs.values():
+                seq.bar_1m(sym, tapes[sym][t])
+        add_ctx(t + 60)
+    for seq in seqs.values():
+        seq.end_replay(S)                       # decisions from the first boundary after S
+
+    last_bar: dict[str, Bar] = {}
+    last_xin: dict[str, tuple] = {}
+    for t in range(S, E, 60):
+        clock_now[0] = float(t)
+        if t == RESTART_T:
+            store = _restart(run, seqs, store, clock, last_bar, last_xin)
+            old = seqs["main"]
+            seqs["main"] = Sequencer(PCFG, run.restart.pop("fresh"), None, old.bars, old.baselines, state,
+                                     strategy, events, since=RESTART_T, sink=sink("main"))
+        if t == WINDOW[0] - 60:                        # exits for this minute already see the window
+            ref = seqs["ref"]
+            seqs["twins"] = _Twins(PCFG, copy.deepcopy(ref.books), None, copy.deepcopy(ref.bars),
+                                   copy.deepcopy(ref.baselines), state, strategy, events, since=t, cal=cal,
+                                   sink=sink("twins"))
+            run.twins["open_at_start"] = {b.name: sorted(b.broker.positions) for b in ref.books
+                                          if b.broker.positions}
+        if t == FUNDING_T:
+            marks = {sym: bars_ref.closed(sym, "1m", 1)[-1].c for sym in SYMBOLS}
+            run.funding["held"] = sum(len(b.broker.positions) for b in seqs["main"].books)
+            run.funding["before"] = {desk: {b.name: _positions(b) for b in books} for desk, books in books_of().items()}
+            for seq in seqs.values():
+                for sym in SYMBOLS:
+                    seq.funding(sym, float(t), FUNDING_RATE, 8.0, marks[sym])
+        ev_t = _events_at(cal, t)
+        run.blackout[t] = ev_t is None or ev_t.get("blackout") is True     # no state at all fails closed
+        turns = {desk: seq.begin_minute(t) for desk, seq in seqs.items()}  # funding, expiries, cancels
+        if t == FUNDING_T:
+            _settled(run, seqs, turns, marks, t)
+        for sym in SYMBOLS:
+            bar = tapes[sym][t]
+            gap = sym == GAP_SYMBOL and t == GAP_T
+            if gap:
+                run.gap["before"] = {desk: {b.name: copy.deepcopy(b.broker.positions.get(sym)) for b in books}
+                                     for desk, books in books_of().items()}
+            reps = {desk: seq.bar_1m(sym, bar) for desk, seq in seqs.items()}
+            if gap:                                    # no entry filled at the gap's open in this run
+                assert not any(kind == "opened" for rep in reps.values() for _, _, kind, _ in rep.entries)
+                run.gap["after_fills"] = run.gap["before"]
+            for symbol, out in reps["ref"].bars:
+                for b15 in out.get("15m", ()):
+                    run.log.append(("rearm", symbol, b15.c, atr(bars_ref.closed(symbol, "15m", 141), 14),
+                                    tf_end(b15.t, "15m")))
+            ev = _events_at(cal, bar.t + 60)
+            xin, in_ev = exit_inputs(seqs["main"].bars, sym, ev), _in_event(ev)
+            _replay_bar(run, seqs["main"].books, sym, bar, xin, in_ev)
+            last_bar[sym], last_xin[sym] = bar, (xin, in_ev)
+        now = t + 60
+        add_ctx(now)
+        if now < E:
             clock_now[0] = float(now)
-            for desk, books in desks.items():
-                for b in books:
-                    record(desk, b.expire_pending(now))
-            state.events = _events_at(cal, now)
-            snaps, setups = {}, []
-            for sym in SYMBOLS:
-                snap = build_snapshot(sym, now, bars, PCFG, base[sym], **snapshot_inputs(state, sym, now, PCFG))
-                snaps[sym] = snap
-                setups.extend(strategy.evaluate(snap, bars))
-                last15 = math.fsum(tapes[sym][m].v for m in range(now - 900, now, 60))
-                older15 = math.fsum(tapes[sym][m].v for m in range(now - 1200, now - 300, 60))
-                run.volume[(now, sym)] = (snap.volume_z, base[sym].z(now, last15), base[sym].z(now - 300, older15))
-            run.boundaries[now] = (setups, snaps, state.events)
-            run.log.append(("decide", now))
-            run.seen_ids.update(st.trigger_id for st in setups)
-            for desk, books in desks.items():
-                made = decide_all(books, setups, snaps, now, SYMBOLS)
-                run.marks[(desk, now)] = {b.name: len(run.journal[desk][b.name]) for b in books}
-                record(desk, made)
+            reps = {desk: seq.close_minute(t) for desk, seq in seqs.items()}
+            batches = reps["ref"].batches
+            if batches:
+                (batch,) = batches
+                snaps, setups = batch.snaps, batch.setups
+                run.boundaries[now] = (setups, snaps, seqs["ref"].event_state(now))
+                run.log.append(("decide", now))
+                run.seen_ids.update(st.trigger_id for st in setups)
+                for sym in SYMBOLS:
+                    last15 = math.fsum(tapes[sym][m].v for m in range(now - 900, now, 60))
+                    older15 = math.fsum(tapes[sym][m].v for m in range(now - 1200, now - 300, 60))
+                    run.volume[(now, sym)] = (snaps[sym].volume_z, base_ref[sym].z(now, last15),
+                                              base_ref[sym].z(now - 300, older15))
+            for desk, rep in reps.items():
+                if not rep.batches:
+                    continue
+                (made,) = [b.decisions for b in rep.batches]
                 by_book = defaultdict(list)
                 for d in made:
                     by_book[d.variant].append(d)
+                books = seqs[desk].books
+                run.marks[(desk, now)] = {b.name: len(run.journal[desk][b.name]) - len(by_book[b.name]) for b in books}
                 run.immediate[(desk, now)] = by_book
                 run.queued[(desk, now)] = {b.name: {s: po.setup.trigger_id for s, po in b.pending.items()
                                                     if po.kind == "entry"} for b in books}
-            for st in setups:
-                shadow.consider(st, snaps[st.symbol], now)
-        if now == WINDOW[1] and "twins" in desks:
-            twins = desks.pop("twins")
+        if now == WINDOW[1] and "twins" in seqs:
+            twins = seqs.pop("twins").books
             run.twins.update({
-                "ref": {b.name: _positions(b) for b in desks["ref"]},
+                "ref": {b.name: _positions(b) for b in seqs["ref"].books},
                 "twins": {b.name: _positions(b) for b in twins},
                 "ref_closes": {name: list(rows) for name, rows in run.closes["ref"].items()},
                 "twin_closes": {name: list(rows) for name, rows in run.closes["twins"].items()},
@@ -376,13 +411,30 @@ def _replay(path: str) -> _Run:
                 "twin_journal": {name: list(rows) for name, rows in run.journal["twins"].items()},
             })
     clock_now[0] = float(E + 24 * H)
-    for desk, books in desks.items():           # whatever still waits lapses: every setup gets its Decision
-        for b in books:
+    for desk, seq in seqs.items():              # whatever still waits lapses: every setup gets its Decision
+        for b in seq.books:
             record(desk, b.expire_pending(E + 24 * H))
     store.close()
     shadow_store.close()
-    run.books = desks
+    run.books = books_of()
     return run
+
+
+def _settled(run: _Run, seqs: dict, turns: dict, marks: dict, t: int) -> None:
+    """The settlement at t was paid in the minute's turn, before its fills; the same settlement again,
+    straight to the books, pays nothing (funding_ts)."""
+    run.funding["closed"] = [obj for desk, rep in turns.items() if desk != "twins"
+                             for _, _, kind, obj in rep.entries if kind == "closed"]
+    run.funding["replay_closed"] = []
+    books = {desk: seq.books for desk, seq in seqs.items()}
+    run.funding["paid"] = {desk: {b.name: _positions(b) for b in bs} for desk, bs in books.items()}
+    run.funding["realized"] = {desk: {b.name: b.broker.realized for b in bs} for desk, bs in books.items()}
+    for desk, bs in books.items():
+        for b in bs:
+            for sym in SYMBOLS:
+                run.funding["replay_closed"].extend(b.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t)))
+    run.funding["replayed"] = {desk: {b.name: _positions(b) for b in bs} for desk, bs in books.items()}
+    run.funding["realized_after"] = {desk: {b.name: b.broker.realized for b in bs} for desk, bs in books.items()}
 
 
 def _replay_bar(run: _Run, books: list[Book], sym: str, bar: Bar, xin, in_ev: bool) -> None:
@@ -397,23 +449,22 @@ def _replay_bar(run: _Run, books: list[Book], sym: str, bar: Bar, xin, in_ev: bo
         run.replays["failures"].append((bar.t, sym))
 
 
-def _restart(run: _Run, desks: dict, store: PerpsStore, clock, last_bar: dict, last_xin: dict) -> PerpsStore:
-    """New Books on the same store file, as after a process restart, then the last bar replayed."""
-    old = desks["main"]
+def _restart(run: _Run, seqs: dict, store: PerpsStore, clock, last_bar: dict, last_xin: dict) -> PerpsStore:
+    """New Books on the same store file, as after a process restart, then the last bar replayed. The new
+    books are left in run.restart["fresh"] for the new main Sequencer."""
+    old, ref = seqs["main"].books, seqs["ref"].books
     run.restart["pending"] = {b.name: dict(b.pending) for b in old if b.pending}
     run.restart["old_positions"] = {b.name: _positions(b) for b in old}
     store.close()
     store = PerpsStore(run.path)
     fresh = _desk(store, clock)
-    desks["main"] = fresh
     now = float(RESTART_T)
     run.restart["positions"] = {b.name: _positions(b) for b in fresh}
-    run.restart["ref_positions"] = {b.name: _positions(b) for b in desks["ref"]}
+    run.restart["ref_positions"] = {b.name: _positions(b) for b in ref}
     run.restart["used"] = {b.name: {tid: b.used(tid, now) for tid in sorted(run.seen_ids)} for b in fresh}
-    run.restart["ref_used"] = {b.name: {tid: b.used(tid, now) for tid in sorted(run.seen_ids)}
-                               for b in desks["ref"]}
+    run.restart["ref_used"] = {b.name: {tid: b.used(tid, now) for tid in sorted(run.seen_ids)} for b in ref}
     run.restart["realized"] = {b.name: b.broker.realized for b in fresh}
-    run.restart["ref_realized"] = {b.name: b.broker.realized for b in desks["ref"]}
+    run.restart["ref_realized"] = {b.name: b.broker.realized for b in ref}
     replayed = []
     for sym, bar in last_bar.items():
         xin, in_ev = last_xin[sym]
@@ -422,35 +473,8 @@ def _restart(run: _Run, desks: dict, store: PerpsStore, clock, last_bar: dict, l
             replayed.extend(b.on_bar_1m(sym, bar, xin, in_ev))
     run.restart["replayed"] = replayed
     run.restart["after_replay"] = {b.name: _positions(b) for b in fresh}
+    run.restart["fresh"] = fresh
     return store
-
-
-def _settle(run: _Run, desks: dict, shadow: ShadowBook, bars: BarStore, t: int) -> None:
-    """Funding at t for every open position, then the same settlement again (a replay pays nothing)."""
-    run.funding["held"] = 0
-    run.funding["closed"] = []
-    run.funding["replay_closed"] = []
-    marks = {sym: bars.closed(sym, "1m", 1)[-1].c for sym in SYMBOLS}
-    before = {desk: {b.name: _positions(b) for b in books} for desk, books in desks.items()}
-    for desk, books in desks.items():
-        for b in books:
-            for sym in list(b.broker.positions):
-                run.funding["held"] += desk == "main"
-                run.funding["closed"].extend(b.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t)))
-    for sym in SYMBOLS:
-        run.outcomes.extend(shadow.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t)))
-    paid = {desk: {b.name: _positions(b) for b in books} for desk, books in desks.items()}
-    realized = {desk: {b.name: b.broker.realized for b in books} for desk, books in desks.items()}
-    for desk, books in desks.items():
-        for b in books:
-            for sym in SYMBOLS:
-                run.funding["replay_closed"].extend(b.settle_funding(sym, FUNDING_RATE, 8.0, marks[sym], float(t)))
-    run.funding["before"] = before
-    run.funding["paid"] = paid
-    run.funding["replayed"] = {desk: {b.name: _positions(b) for b in books} for desk, books in desks.items()}
-    run.funding["realized"] = realized
-    run.funding["realized_after"] = {desk: {b.name: b.broker.realized for b in books}
-                                     for desk, books in desks.items()}
 
 
 # --------------------------------------------------------------------------------------------- #
