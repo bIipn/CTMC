@@ -2731,27 +2731,36 @@ when drawing raises (logged); the caller then sends its text without a picture.
 @dataclass
 class BacktestData:
     symbol: str
-    bars_1m: Callable[[], Iterator[Bar]]          # streams 1m bars (time order)
-    seeds: dict[str, list[Bar]]                   # tf -> closed bars that end at or before replay start
-    oi: list[tuple[float, float]] = ...           # (known_at, open interest)
-    funding: list[tuple[float, float, float]] = ...
+    bars_1m: Callable[[], Iterator[Bar]]          # streams 1m bars from the seam (time order)
+    seeds: dict[str, list[Bar]]                   # tf -> closed bars that end at or before the seam
+    oi: Sequence[tuple[float, float]] = ...       # (known_at, open interest), compact arrays
+    funding: list[tuple[float, float, float]] = ...   # (ts, rate, interval_h)
+    seam: int | None = None; start: float | None = None; end: float | None = None; venue: str = "binance"
+    complete: Callable[[int], bool] | None = None # minute -> its 1m file is complete (None: every hole is a gap)
+    ctx: list[MarketCtx] | None = None            # recorded ctx samples (parity), used instead of oi
+    info: dict = ...                              # files, gaps, listing: copied into meta
 def load_data(dir: Path, symbols, start: float, end: float, warmup_days: int) -> dict[str, BacktestData]
 class Backtester:
     def __init__(self, pcfg: dict, data: dict[str, BacktestData], books: list[str] | None = None,
                  start: float | None = None, end: float | None = None, calendar: list[dict] | None = None,
-                 check: bool = False)
+                 check: bool = False, *, keep_decisions: bool = False)
     def run(self) -> BacktestResult
-def parity(pcfg: dict, store_path: Path, start: float, end: float,
-           out: Path | None = None) -> dict          # replay recorded live data, diff the journal
+class LookAheadError(AssertionError)             # check=True: a decision read something from after its time
+def parity(pcfg: dict, store_path: Path, start: float, end: float, out: Path | None = None, *,
+           clock=time.time, calendar: list[dict] | None = None) -> dict   # replay recorded live data, diff the journal
+def diff_journals(live, replay, step, untrusted=None) -> dict    # parity's diff, pure
+def losers_by_exit(trades: Mapping[str, Sequence[ClosedTrade]]) -> dict   # how each book's losers ended
+def format_losers(table: dict) -> str
 @dataclass
 class BacktestResult:
-    trades: dict[str, list[ClosedTrade]]
-    summary: dict[str, dict]
-    equity: dict[str, list[tuple[float, float]]]     # mark-to-market, 5-minute samples
+    trades: dict[str, list[ClosedTrade]]             # pieces, per book
+    summary: dict[str, dict]                         # stats.summarize + slippage_stress, starting_equity, compare
+    equity: dict[str, Sequence[tuple[float, float]]] # mark-to-market, 5-minute samples
     skips: dict[str, dict[str, int]]                 # per book: skip code -> count
     shadow: list[ShadowOutcome]
     attribution: dict
     meta: dict                                       # venue, coverage, readiness, settings, inputs lacking, events source
+    decisions: list[Decision] = []                   # only with keep_decisions (parity)
 def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.json, report.md, equity.png
 ```
 
@@ -2763,6 +2772,17 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   derivation chain. The seeded 5m bars feed the volume baseline in order (`rolling_volume`, as live,
   6.14). The 1m bars of `[U, start)` warm the BarStore and the volume baseline only: no fills, exits or
   decisions.
+- **Where `load_data` finds the files**: under `dir`, at the relative paths `history.backtest_files(symbol,
+  first replayed day, last day, warmup_days)` lists, which is the layout `history.download` writes (the site's
+  own paths, `monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01.zip`, `daily/metrics/...`,
+  `monthly/fundingRate/...`, each beside its `.sha256ok` marker). `start` is the first replayed time and `end`
+  the end (exclusive), both rounded to whole minutes. A file whose marker matches its sha256 is verified; one
+  without is used but never complete. Only files that can matter are looked at: seed timeframes before U,
+  1m files from U, metrics from `U - 2 h`, every funding file (a missing unused file is no gap). A month whose
+  listed daily files are not all there is read from its monthly file when that one is, and a missing monthly
+  file from the daily files of that month that are, so a window shorter than the download finds its files.
+  The seeds keep only bars that end by U; open interest is kept from `U - 2 h` (compact arrays) and funding
+  up to `end`. A symbol with no 1m file at all is a ValueError.
 - **Missing minutes**: a minute absent from a complete 1m file (monthly or daily: the file exists, was
   verified, and was read with no malformed row) had no trades on the venue: the backtester calls
   `BarStore.clear_gap` for it, as the live hub does after a REST backfill, in that minute's own turn of
@@ -2773,6 +2793,13 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   guesses no listing date, so the files from before a symbol was listed (the leading run of missing
   files, 1d included) come back missing and mean "not listed yet", not a gap; the symbol's history
   starts at its first file that exists, and `meta` says so.
+  As built: each 1m file is read once, whole, with `read_klines([path])`, whose counts say whether it was
+  complete and whose bars are streamed (one file at a time per symbol, overlapping-free because the list
+  comes from `kline_files`); a file with a malformed row, or that cannot be read, is not complete and is
+  listed in `meta` as damaged. Before a symbol's first bar nothing is cleared (it was not listed yet);
+  `meta.coverage[symbol]` gives `listed_from` (its first bar, when after U) and `not_listed_files` per kind. A
+  minute is complete only while its file is, and a file is judged before any of its minutes is (the merge
+  holds each symbol's next bar).
 - **Replay**, minute by minute from `start`, the symbols merged by time (`heapq.merge`); for each minute T,
   per symbol in config order. Since revision 2.6 `timing.Sequencer` (6.11b) runs these steps and the
   backtester only feeds it: `begin_minute(T)` (steps 1 and 1b), each symbol's `bar_1m` (steps 2 to 4) or
@@ -2815,29 +2842,51 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
      boundaries, and all of them before the fills of minute `now`.
   6. At the end, every book closes each open position with `Book.close(symbol, last close, its time,
      "end_of_data")` (6.11); open shadow trades are dropped.
-- **Requirements for the backtester still to be built (revision 2.5).** `backtest.py` does not exist yet
-  (the tests' parity harness, `tests/test_perps_parity.py`, drives steps 0 to 5 for its one scenario
-  through `timing.Sequencer`, 6.11b). When it is built it must (revision 2.6: requirements 1 and 2 are the
-  Sequencer's, so a backtester that drives it as 6.11b says meets them; requirement 3 is no longer needed
-  once the engine drives the Sequencer too, since every batch then reads its inputs as of the boundary):
-  1. keep the order above: `expire_pending` and, in blackout minutes, `cancel_entries` before the minute's
-     fills; `in_event` passed to every `fill_pending`, the ShadowBook's included, and to every
-     `on_bar_1m`; the returns of `fill_pending`, `on_bar_1m`, `settle_funding` and `on_late_bar` (the
-     books' and the shadow's) collected; every open position closed with `Book.close(..., "end_of_data")`
-     at the end. An event cancel frees the trigger id (6.11), so the same setup may be queued again once
-     the window is over, in both paths;
-  2. decide a symbol whose decision bar a clear closed (step 0) in its own batch right after the
-     boundary's batch, against the book state as of the boundary: no fill, exit or funding of minute `now`
-     comes before it, which is what the engine must match (6.21, requirement 14);
-  3. have `parity()` report apart, not as a disagreement, a live late-batch decision whose inputs (a ctx,
-     book or liquidation sample) are stamped after the boundary, until the engine reads such a batch's
-     inputs as of the boundary (6.21, requirement 15).
+- **Requirements for the backtester (revision 2.5), met by `backtest.py` (revision 2.6).** It drives
+  `timing.Sequencer` (6.11b) exactly as 6.11b's "How the backtester drives it" says, so requirements 1 and 2
+  are the Sequencer's and are met; requirement 3 is no longer needed once the engine drives the Sequencer too
+  (every batch reads its inputs as of the boundary):
+  1. met: `expire_pending` and, in blackout minutes, `cancel_entries` before the minute's fills; `in_event` to
+     every `fill_pending` (the ShadowBook's included) and every `on_bar_1m`; every Report entry collected
+     (fills, closes, decisions, shadow outcomes, funding and late-bar results); every open position closed
+     with `Book.close(..., "end_of_data")` at the end (`Sequencer.finish`). An event cancel frees the trigger
+     id (6.11), so the same setup may be queued again once the window is over, in both paths;
+  2. met: a symbol whose decision bar a clear closed (step 0) is decided in its own batch right after the
+     boundary's batch, against the book state as of the boundary;
+  3. not needed (above): `parity()` normalizes a late batch's membership instead (difference 5 below).
+- **As built, the driver's own steps**: settlements by the seam set `InputState.settled` (the known rate at
+  the first decision); later ones are handed to `Sequencer.funding` before their minute, at the previous 1m
+  close, and a symbol without a close yet only sets the known rate. The ctx sample of 6.6 rule 6 is appended
+  at every boundary from `start - 2 h` on, with the newest open interest whose `known_at <= now` and no older
+  than 900 s (older is unknown, never "unchanged"); `InputState.ctx` keeps 2 h of them. Equity is sampled
+  every 5 minutes after `close_minute` (`broker.equity` at each symbol's last 1m close; a sample whose open
+  position has no mark at most 900 s old is skipped) and once more at `end` after the end-of-data closes.
+  `summary[book]` is `stats.summarize(trades, starting_equity, timezone, equity_series=equity)` plus
+  `slippage_stress` (net at 1.5x and 2x), `starting_equity` and, with base among the books, `compare`
+  against base at the `1 - 0.05 / k` level (section 7). Books run store-less; the Books' clock reads the
+  replay time.
 - **No-look-ahead check** (in tests, and with `check=True`): at every decision, every bar it reads has
   `tf_end <= now` (`closed(..., until=now)` and the features cut make this hold even when the store
   already holds later bars, 6.1, 6.6); the OI used has `known_at <= now`; the funding rate used has a
   settlement time <= now.
+  As built, after each batch: no bar of any timeframe in the store ends after `now` and no 1m bar is forming,
+  the snapshot was taken at `now`, the ctx sample is stamped by `now`, the open interest it carries was known
+  by `now`, and `funding_settled` was settled by `now`; a failure raises `LookAheadError`.
+  `meta["check"]` counts the decisions checked.
 - **Streaming and memory**: nothing larger than the bounded BarStore is kept; target RSS <= 150 MB for a
   year of three symbols. Indicators are computed once per (symbol, tf, bar close) and shared.
+  As built: the 1m bars of the three symbols are merged with `heapq.merge`, one file per symbol in memory
+  at a time; open interest and the equity samples sit in float arrays (a year of 5-minute rows is about
+  1.7 MB a series); Report entries are dropped once counted, so only the closed pieces, the shadow
+  outcomes and (with `keep_decisions`) the decisions grow with the run. Shadow outcomes are slimmed as they
+  come: their features keep what the attribution and the reports read (bias, coverage, regime, level,
+  level_kind, target_kind, volume_z, oi_change_1h, funding_8h, stop_pct and any stop_pct_<basis>, the news
+  and Fed keys, and only the base plan in `features["books"]`); every book's verdict stays. Measured on
+  synthetic 1m files for BTC, ETH and SOL: `load_data` plus the merged stream of a year's 1.58 million bars
+  peaks at about 122 MB RSS in 9 s; three replayed days with every book and `check=True` peak at 131 MB and
+  take about 16 s a day (22 ms per snapshot and 1.5 ms per 1m bar's exit inputs, which recompute their
+  indicators per call, 6.6), so a year is a run of one and a half to two hours. A slimmed shadow outcome is
+  about 2 KB; a year of a market that sets up every few minutes holds enough of them to pass 150 MB.
 - **Where it runs**: off the VM. The CLI refuses when `MemTotal < backtest.min_mem_gib` unless `--force`,
   and then runs at `nice 19`. It never runs inside the perps service container.
 - `meta` lists the venue, the bars and indicators each symbol had at the first decision, OI and funding
@@ -2850,6 +2899,16 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   concentration, and the net at 1.5x and 2x the modelled slippage (`stats.slippage_stress`, 6.13), so a
   result that only survives the assumed costs is visible as such. Then the filter attribution and the
   book comparisons (6.13).
+  As built: `report.md` then lists each symbol's 1m bars, confirmed empty minutes, gap minutes, the start of
+  its history when earlier files were not listed yet, and the missing or damaged files by name; each book's
+  block gives R with its interval, dollars, the verdict with positions and losses, `viable` with gross and
+  cost bps, the concentration, net at 1x, 1.5x and 2x slippage, the drawdown, the top skip codes and the
+  comparison with base; then "How the losers ended" (`format_losers`: per book and per symbol, losers that
+  hit their stop, any of `STOP_REASONS`, that were liquidated, and that closed another way, by reason);
+  then the shadow attribution tables ("too early to rank filters" below 100 removed setups with 30 losses).
+  `summary.json` holds the meta, each book's summary, skips and last equity, the attribution and the
+  losers table (non-finite numbers as null). `equity.png` is `charts.equity_chart` of every book's samples,
+  left out of the returned paths when matplotlib cannot draw it. Every file is written atomically.
 - `parity`: replays the recorded live 1m bars, ctx samples and settlements of `data/perps.sqlite` (opened
   read-only and copied first) through the Backtester and diffs its decisions against the live journal by
   `(book, trigger_id, action)`. It seeds from `store.bars(src=venue)` with the same seam rule as live
@@ -2874,6 +2933,34 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   4. **Live-only inputs**: news, the order book, liquidations and Polymarket exist only live (`meta`
      lists them); a decision that differs only where one of them entered it is reported apart, not
      counted as a disagreement.
+  5. **Late-batch membership after an outage** (revision 2.6): a stream outage that turns a bar-closed
+     symbol into a late batch live changes which symbols share a batch (and so `decide_all`'s ranking), or
+     leaves a symbol journaled `replayed` that the backtest decided.
+
+  As built (`diff_journals`, pure): decisions without a trigger id are not compared. Rows are paired per
+  `(book, trigger_id, action)` in time order; a pair agrees, and a paired entry whose fill minute differs
+  counts as difference 1 when either plan is a maker (retest) fill, else as difference 2 within 120 s, else
+  as a disagreement. An unpaired row is put down to difference 5 when the live journal holds a `replayed`
+  note at its boundary (for that book; a replay-only row, any book), to difference 4 when the live side
+  carries a `security`, `cascade` or `event` code or blocker (the live calendar, the news and the
+  liquidation feed), or when a known live spread entered a plan code (`stop band leverage cost loss_cap
+  notional room moved margin`, or an entry) on both sides, to difference 3 within 12 h after a stored 1m
+  bar the broker would not trust on that symbol, and otherwise counts as a disagreement. `agreement` =
+  agreed / (agreed + disagreements). Live decisions are compared from the first boundary the replay decides
+  (`next_boundary(start)`). The store is copied with SQLite's backup API through a read-only connection
+  (immutable when no log lies beside it) and the copy opened read-only; the venue is the most common `src`
+  of the stored 1m bars in the window; seeds come from `store.bars(symbol, tf, src=venue)` (intraday from
+  `backtest.warmup_days` before the seam, 1d from 1700 days); a stored minute without a bar counts as
+  confirmed empty (counted in `empty_minutes`); the recorded ctx samples are replayed as they were stamped
+  and the stored settlements as funding; the calendar is `calendar` or the `events.file` path. The seam
+  check runs `readiness(now=U)` on the seeded store and names the timeframes behind each unmet item (the
+  24h VWAP and taker flow are built by the warm-up and do not count; the volume baseline counts as 5m), or
+  `["1m"]` when the window has no stored 1m bar. The result: `status` ("ok", or "no_decisions" with
+  `agreement` None when nothing was compared), `ts` (from `clock`), `agreement`, `start`, `end`, `seam`,
+  `venue`, `compared`, `agreed`, `disagreements`, `differences` (the five counts), the first 50
+  `mismatches`, `live_decisions`, `replay_decisions`, `empty_minutes`, `untrusted_bars`,
+  `positions_open_at_start` (per book: the replay starts flat, so these explain early disagreements) and
+  `events`.
 
   With `out` (the CLI passes `data/perps-parity.json`), it writes the result atomically (a temporary
   file in the same directory, then `os.replace`). The desk shows the last agreement rate from that
@@ -3153,6 +3240,23 @@ class PerpsEngine:                                      # implements feeds.hub.F
 run in a worker thread); `movers` fetches the watchlist (normally `alerts.fetch_movers`). Tests inject
 both.
 
+**As built** (`engine.py`, revision 2.6; where this section and the code disagree, the code wins): the
+constructor refuses anything but paper (`ValueError` "perps runs on paper only" for a `mode` other than
+`paper`, `paper: false`, `live` or the environment's `CTMC_PERPS_LIVE`) and binds itself to the hub; `env`
+gives `CTMC_VERSION` (health `version`) and the Telegram owner settings (`TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_OWNER_ID`, `TELEGRAM_CHAT_ID`): alerts run only when `alerts.enabled`, `notify` is given and all
+three are set. `run()` installs the SIGINT and SIGTERM handlers (`stop()`), awaits `start(clock())`, starts
+`hub.run(symbols)` and the `run()` of a news or Polymarket monitor that has an HTTP client, then calls
+`step(clock())` once a second, measuring the loop lag, and ends with `shutdown()`. A `StoreError` from
+`start` is logged and raised, so the caller stops with its message. Everything a sink method does is inline
+and synchronous; a venue switch, which must await REST, runs in the next `step`. Writes are queued and
+flushed by `step` each second: the closed bars (one `save_bars` per symbol and timeframe), then
+`perps_last_bar` in its own transaction. Only a symbol some book holds is replayed bar by bar after
+`perps_last_bar`: for one no book holds, the replay's last processed bar is the minute before the start
+(the BarStore and baselines still take every bar), since nothing waits there after a restart; so a 15m bar
+of the downtime re-arms no trigger id (an id then frees by its TTL). The module attribute
+`engine._to_thread` (normally `asyncio.to_thread`) runs `movers` and `notify`; tests replace it.
+
 - **Start** (rule 3; the replay below runs through `Sequencer.begin_replay`, `bar_1m` and `end_replay`,
   6.11b): refuse unless paper mode; with `enabled: false`, write `perps_health` `{"ts",
   "paper": true, "disabled": true}`, log once and sleep until stopped (exiting would make the container
@@ -3219,36 +3323,42 @@ both.
   (6.4); 10m seeds made with `until=U` (6.1); the Strategy built with `tz` (`volume_baseline.tz`, else
   `timezone`, 6.7); `readiness(..., now=now)` and `exit_inputs(..., pcfg=pcfg)` (6.6); the returns of
   `ShadowBook.fill_pending`, `on_bar_1m`, `on_late_bar` and `settle_funding` collected (6.11).
-- **Requirements for the engine still to be built (revision 2.5)**, from the live check of every data feed
-  against the real APIs and the Phase 2 follow-up. `engine.py` and `cli.py` do not exist yet; when built,
-  the engine must (revision 2.6: requirements 8, 13, 14 and 15 are met by `timing.Sequencer`, 6.11b, for
-  an engine that drives it as 6.11b says; requirement 5 is the `events` callable the engine gives it):
+- **Requirements for the engine (revision 2.5)**, from the live check of every data feed against the real
+  APIs and the Phase 2 follow-up. Revision 2.6: requirements 8, 13, 14 and 15 are met by `timing.Sequencer`,
+  6.11b, which `engine.py` drives as 6.11b says, and requirement 5 is the `events` callable it gives it;
+  `engine.py` meets 1 to 8 and 11 to 15 (each marked **met** below); 9, 10 and 16 are checks on the VM before
+  the first deploy, and `cli.py` (the probe of 9) does not exist yet. The engine must:
   1. total liquidations by `Liquidation.ts`, the venue's time, never by their arrival: OKX records can
-     come 20 minutes late, and once a batch came over an hour and a half late (6.14);
+     come 20 minutes late, and once a batch came over an hour and a half late (6.14); **met**: each record
+     goes into the 5-minute bucket of its own time, buckets kept in time order, one older than 6 hours dropped;
   2. treat `hub.blocked()` as final for the run: show it in health and expect no retry (there is no
-     `blocked_retry_hours`, 6.14);
+     `blocked_retry_hours`, 6.14); **met**: health `blocked`;
   3. expect `on_venue` at once when the bar venue is blocked: from a US region Binance answers HTTP 451
-     and the hub moves to Hyperliquid without waiting `venue_failover_s`;
+     and the hub moves to Hyperliquid without waiting `venue_failover_s`; **met** (any `on_venue`, at any time);
   4. never ask `hub.backfill` for `1w` or `1M` (it serves 1m to 1d only, and Hyperliquid's own weekly and
-     monthly bars are not the desk's): `seed("1d")` builds both (6.1, 6.14);
+     monthly bars are not the desk's): `seed("1d")` builds both (6.1, 6.14); **met**;
   5. pass `news.upcoming(now)` to `EventCalendar.state` unchanged, None included: past the calendar's
      covered days (normally from Saturday 00:00 New York) None is expected and the fixed windows take over
-     (6.5, 6.15);
+     (6.5, 6.15); **met**;
   6. copy `hub.liq_sources()` into `InputState.liq_since` for every snapshot, so a source counts for the
-     cascade guard only after its 6-hour warm-up (6.6 rule 4);
+     cascade guard only after its 6-hour warm-up (6.6 rule 4); **met**: copied before every Sequencer call
+     that can decide;
   7. leave `RateLimited` waits to the hub and show rate limits (HTTP 429, 418 and Binance's WAF 403) in
-     health, so a venue limit is seen before it becomes a ban;
+     health, so a venue limit is seen before it becomes a ban; **met**: health `rate_limits`, the status rows
+     whose detail names 429, 418, a rate limit or the WAF;
   8. place Hyperliquid's funding settlements on the hour (its rows come a few milliseconds late) before
-     matching them to a position's `funding_ts` (6.10, 6.14);
+     matching them to a position's `funding_ts` (6.10, 6.14); **met** (the restart replay's history rows go
+     through `on_the_hour`; live settlements are made at whole multiples of the interval);
   9. on the first deploy, check from the VM (`perps status --probe`) that OKX answers on port 443, that
      Bybit's handshake connects (a 403 naming the region turns it off for the run, any other 403 is
      retried), and whether Binance answers HTTP 451;
   10. capture a day of Binance metrics samples beside `/futures/data/openInterestHist` from a machine
       Binance answers, to settle `METRICS_KNOWN_AFTER_S` (the VERIFY of 6.16);
   11. show Polymarket's "page 2 failed: ..." status note in health: the first page alone still holds the
-      100 busiest markets (6.15);
+      100 busiest markets (6.15); **met**: health `notes` (and the `feeds` row);
   12. keep in mind that each Binance stream connect first sends one REST ping (weight 1, 6.14): a
-      reconnect loop must back off as the hub's does, so the pings never add up to a limit;
+      reconnect loop must back off as the hub's does, so the pings never add up to a limit; **met** (the
+     engine leaves reconnects to the hub);
   13. pass every late 1m bar to every book's `on_late_bar` and the shadow's: it is checked against the
       stop in force when its minute began, so a stop that trailed up later no longer gives a spurious
       close, and a fill carries `meta["late_gap"]` (6.10);
@@ -3261,7 +3371,13 @@ both.
   16. on the VM, check `config.yaml` for `stale_after_s.liquidations` and `blocked_retry_hours` before the
       first start: both are refused as unknown (section 4, section 9).
 - **Venue switch** (`on_venue`): the contract of 6.14 (new BarStore, baseline and InputState, seeded from
-  `store.bars(src=new)` plus REST to a new seam; `venue_switch` stale until ready).
+  `store.bars(src=new)` plus REST to a new seam; `venue_switch` stale until ready). As built: `on_venue`
+  adds `venue_switch` to the stale names and holds every later sink event in order (at most 20,000, the
+  oldest dropped and counted); the next `step` settles what is due on the old Sequencer, seeds the new venue
+  to the seam 00:00 UTC yesterday, builds a new Sequencer with the same books and shadow run, replays the 1m
+  bars from the seam (books acting after `perps_last_bar`), removes `venue_switch` and releases the held
+  events. The liquidation buckets and sources carry over (they do not depend on the bar venue). Open
+  positions are not tagged `meta.venue_switch`: only the broker writes positions (6.11).
 - **Decisions** (since revision 2.6 made by `timing.Sequencer`, 6.11b, which also holds every book event at
   or after a boundary until the boundary is decided, and the minute turn of a boundary minute until then):
   once per decision boundary, at `tf_end + grace_s` after every symbol was flushed, the
@@ -3308,7 +3424,14 @@ both.
   - The engine never calls `getUpdates` (the meme runner owns the Telegram long-poll).
 - Tasks: hub, flush (1 s), decisions, funding, heartbeat and health (10 s), equity (5 min), ctx sample (1
   min), prune (daily, in batches), news, Polymarket, alerts. Shutdown on SIGINT/SIGTERM drops pending
-  orders (journaled), leaves positions open and saved.
+  orders (journaled), leaves positions open and saved. As built, `step` runs the flush, decisions and
+  funding every second; the minute task also saves the feed status rows (hub, news, Polymarket), refreshes
+  `InputState.news` and `polymarket` from the monitors and rebuilds the health snapshots; the first prune
+  comes an hour after the start; a lost gap with no trade within 60 s closes at the last price. Live
+  funding: at each whole multiple of the venue's interval (the ctx's, else the last settlement's, else 1 h
+  on Hyperliquid and 8 h elsewhere), the latest ctx rate before it, `estimated` when that sample is older
+  than `stale_after_s.ctx` or only the last settled rate is known; the mark is that sample's when fresh,
+  else the last trade price.
 - **Health** (`kv perps_health`, every 10 s), consumed by the desk report. Units: `chg_1h`, `chg_24h` and
   `oi_chg_1h` are fractions (0.031 = +3.1%); `funding_8h` is a fraction per 8 h; `buy_ratio_1h` is 0..1;
   `volume_z` is in σ; liquidations in USD; trends are +1 / 0 / -1 or null (unknown).
@@ -3343,7 +3466,10 @@ both.
   is not `ok`; `errors_1h`, `loop_lag_ms`, `decisions_1h`, `cpu_pct_1h` (percent) and `rss_mb`;
   `best_skip_1h` (a fallback); and `parity`, copied from `data/perps-parity.json` (6.18) as `{"ts",
   "agreement"}` and read only when that file does not exist. Health may also carry the unfilled gaps of the
-  last 24 hours, the lost gaps and the BarStore's late counters; no keys are fixed for them yet, and the
+  last 24 hours, the lost gaps and the BarStore's late counters (as built: `blocked`, `rate_limits`,
+  `notes`, `lost_gaps`, `late`, `replayed_min`, `deferred`, `switching`, `alerts`; `market` rows are
+  rebuilt each minute from a snapshot as of that minute, their `price` from the last trade, and
+  `funding_8h` is the settled rate, else the rate accruing now); no keys are fixed for them yet, and the
   desk shows none of them.
 - **What the desk and the alerts need from the engine** (6.19, 6.20), besides the heartbeat:
   - kv `perps_starts`: a JSON list of start times in epoch seconds, oldest first; each start appends one
