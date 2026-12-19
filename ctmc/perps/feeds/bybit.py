@@ -5,12 +5,12 @@ SOLUSDT, handed to the hub with the canonical symbols BTC, ETH and SOL. It serve
 context, book or funding (BaseSource raises NotImplementedError for those, and the hub never asks) and no
 REST history (rest_reach_s = 0). Public market data only: no key, no signature, no order endpoint.
 
-stream.bybit.com sits behind CloudFront, which refuses a blocked region with HTTP 403 at the handshake.
-Spec 6.14 reads every such 403 as Blocked, and this module keeps that rule for itself: base.ws_error only
-recognises a 403 whose body names the region (another venue's 403 can mean something else), and the older
-websockets API carries no body at all, so without it the hub would knock every minute from a region that
-will never get in instead of turning the source off for the run. A 403 from our own HTTP proxy
-(websockets 15 and later honour HTTPS_PROXY) says nothing about the region and stays a FeedError.
+stream.bybit.com sits behind CloudFront. A handshake refusal maps through base.ws_error like OKX's: HTTP
+451, or a 403 whose body names the region, is Blocked and turns the source off for the run; 429 and 418
+are RateLimited; any other 403 (a CloudFront WAF or rate refusal, an error page) is a FeedError the hub
+retries, since a passing refusal must not cost the run a liquidation source. websockets 14 and later carry
+the refused handshake's body, which the region check reads (requirements.txt). A refusal by our own HTTP
+proxy (websockets 15 and later honour HTTPS_PROXY) says nothing about the region and stays a FeedError.
 
 Everything the venue sends is untrusted. A row needs a known side, a finite positive price and size and a
 timestamp plausible on the injected clock; bad rows and unreadable messages are dropped and counted in
@@ -31,8 +31,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ctmc.perps.feeds.base import (WS, BaseSource, Blocked, Connect, FeedError, OnLiquidation, clean_text, pos,
-                                   sane_ts, ts_seconds, ws_error)
+from ctmc.perps.feeds.base import (WS, BaseSource, Connect, FeedError, OnLiquidation, clean_text, pos, sane_ts,
+                                   ts_seconds, ws_error)
 from ctmc.perps.models import SYMBOLS, Liquidation
 
 WS_URL = "wss://stream.bybit.com/v5/public/linear"
@@ -51,8 +51,8 @@ _OPTIONS = frozenset({"ping_s", "sleep", "ws_url"})
 
 
 class BybitSource(BaseSource):
-    """Liquidations from Bybit's public linear stream. Streams raise Blocked (HTTP 451, or CloudFront's
-    403), RateLimited or FeedError when they cannot go on, and never return normally."""
+    """Liquidations from Bybit's public linear stream. Streams raise Blocked (HTTP 451, or a 403 whose body
+    names the region), RateLimited or FeedError when they cannot go on, and never return normally."""
 
     name = "bybit"
     kinds: frozenset[str] = frozenset({"liquidations"})
@@ -127,14 +127,11 @@ class BybitSource(BaseSource):
             await ws.send(_PING)
 
     def _failure(self, exc: Exception) -> FeedError:
-        """base.ws_error, plus spec 6.14's rule for this venue: CloudFront's refusal (a 403 at this public
-        handshake means a blocked region, unless our own proxy gave it). Any other failure keeps base's
-        sentence, cut to base.MAX_DETAIL as a whole (base cuts the error's name and text one by one)."""
+        """base.ws_error (only a 403 whose body names the region, or a 451, is Blocked); a plain failure keeps
+        base's sentence, cut to base.MAX_DETAIL as a whole (base cuts the error's name and text one by one)."""
         err = ws_error(exc, self.name)
         if type(err) is not FeedError:
             return err
-        if _status(exc) == 403 and not _from_proxy(exc):
-            return Blocked(f"{self.name}: blocked in this region (HTTP 403)")
         return FeedError(clean_text(err))
 
     def _read(self, raw: Any, wanted: dict[str, str]) -> list[Liquidation]:
@@ -194,22 +191,6 @@ def _raise_if_failed(task: asyncio.Task) -> None:
     """Re-raise the pinger's failure (a send on a dead connection) in the stream."""
     if task.done() and not task.cancelled() and task.exception() is not None:
         raise task.exception()
-
-
-def _status(exc: BaseException) -> int | None:
-    """The HTTP status of a refused handshake from either websockets API: InvalidStatus.response.status_code
-    or the older InvalidStatusCode.status_code."""
-    status = getattr(getattr(exc, "response", None), "status_code", None)
-    if status is None:
-        status = getattr(exc, "status_code", None)
-    return status if isinstance(status, int) and not isinstance(status, bool) else None
-
-
-def _from_proxy(exc: BaseException) -> bool:
-    """True for websockets' proxy failures (ProxyError, whose InvalidProxyStatus carries the proxy's own
-    response.status_code), told by class name as base.ws_error tells them, so websockets is never imported
-    here and this module never calls a refusal base reads as our proxy's a region block."""
-    return any(klass.__name__ in ("ProxyError", "InvalidProxyStatus") for klass in type(exc).__mro__)
 
 
 def _decode(raw: Any) -> Any:

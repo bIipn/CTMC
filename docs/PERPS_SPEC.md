@@ -64,6 +64,28 @@ reconnect (6.6, 6.14, 6.21); `parity()` lists the four differences inherent to t
 Section 4 now says that `max_per_hour` caps mover alerts only and that a disabled engine writes its
 heartbeat and sleeps instead of exiting. Section 8 lists the new test cases.
 
+**Revision 2.5** after the live check of every data feed against the real APIs and the follow-up pass
+on the Phase 2 code. Where this file and the code disagreed, the code won, and this pass changed code
+where the check found a fault. Settings (4): `blocked_retry_hours` is gone, since a source blocked in
+this region stays off until restart (6.14), and a config that still sets it is refused; `news.rss_poll_s`
+ships as 300; `polymarket.url` is the keyset list. Feeds (6.14): `FeedHub.blocked()`; Hyperliquid serves
+1m to 1d only; a Binance 403 whose body names the region is `Blocked`, any other its WAF limit, and each
+Binance stream first asks a REST ping, since a blocked websocket stays silent; Bybit reads a refused
+handshake through `ws_error` like OKX, so only a 403 naming the region turns it off and any other is
+retried (`websockets>=14`, 9); OKX connects on port 443, and its records can come long after their time.
+Intel (6.15, 6.20): `NewsMonitor.calendar_until()`, and `upcoming()` answers None from the end of the
+days the last good answer covered (normally Saturday 00:00 New York); the desk caps "Nothing
+high-impact" at that end and says when the new week's calendar is not published yet; Polymarket asks for
+100 rows and follows a full page with one more. The book (6.11): a queued entry's trigger row reads
+`queued` until it fills (`enter`) or ends (the skip code), each with the time of that outcome, and the
+`used` sentences say so; a cancel with a safety code (`event`) frees the id; `ShadowBook.fill_pending`
+takes `in_event`; `Book.close` refuses a time before the position opened; a fill that raises is
+journaled as skip `shutdown` before the error goes on. The broker (3, 6.10): `Position.stops` keeps when
+each stop was in force, and a late bar is checked against the stop of its own minute, so a stop that
+trailed up later no longer gives a spurious close. History (6.16) and the movers (6.19) say what the
+built code does. 6.18 and 6.21 now list requirements for the backtester and the engine, which are still
+to be built. Section 8 lists the new test cases, and section 9 the checks before the first deploy.
+
 BTC, ETH and SOL perpetual futures, long and short, scanned around the clock and traded **on
 paper only**. Several books trade the same signals in separate simulated accounts. Each book
 differs from `base` in **one** setting, so a difference in results has one cause. A shadow run
@@ -172,7 +194,9 @@ feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are don
 (revision 2.2). Phase 2: features, signals, book, built against revision 2.2 under the same rule:
 `models.py`, `config.py` and `feeds/base.py` stay frozen, and a builder who needs a change there
 reports it. Phase 2 is done and verified (revision 2.4), with one change to `config.py`:
-`stale_after_s.liquidations` is gone (4).
+`stale_after_s.liquidations` is gone (4). Revision 2.5 changed two frozen files again: `config.py` drops
+`blocked_retry_hours` and ships the new `rss_poll_s` and `polymarket.url` defaults (4), and `Position` in
+`models.py` gains `stops` (3, 6.10).
 Phase 3: backtest; alerts with desk and checkin (one owner). Phase 4 (integration owner): engine,
 cli, `ctmc/env.py`, the `perps` dispatch in `ctmc/__main__.py`, `config.yaml`, README,
 `docs/PERPS.md` and the compose `perps` service.
@@ -211,16 +235,18 @@ file stands alone.
   `PerpsPaperBroker.open` return one instead of raising.
 - `PendingOrder`: an entry or close waiting for the next price, or a resting retest limit. `venue` is
   the bar venue at the decision (entries).
-- `Position`: an open position. `qty0`, `high_water` and `low_water` default to `None` and are
-  filled from `qty` and `entry` in `__post_init__`, so a row saved by an older version restores
-  correctly. `partial_px` and `partial_pct` carry the partial target; `venue` the bar venue at the
-  fill. `funding_ts` is the time of the last funding settlement applied and `checked_t` the open time
-  of the last 1m bar `check_bar` processed, so a replay after a crash never pays funding twice or
-  re-checks a bar against a stop that moved after it. Property `riding` is True when the stop sits at
-  or beyond entry (long: `stop >= entry`). A position is **proven** when `trail_active` or
-  `breakeven_done` is set (6.9). `meta` holds what the broker copies from the plan and the setup at
-  the fill: `cost_usd`, `cost_r`, `cap`, `basis`, `level`, `target`, `maker` (True for a maker
-  entry) and `notional` (the entry notional), plus `event_protect` once the event stop is set (6.9).
+- `Position`: an open position. `qty0`, `high_water` and `low_water` default to `None` and are filled from
+  `qty` and `entry` in `__post_init__`, so a row saved by an older version restores correctly.
+  `partial_px` and `partial_pct` carry the partial target; `venue` the bar venue at the fill. `funding_ts`
+  is the time of the last funding settlement applied and `checked_t` the open time of the last 1m bar
+  `check_bar` processed, so a replay after a crash never pays funding twice or re-checks a bar against a
+  stop that moved after it. `stops` (revision 2.5) lists when each stop was in force, `[time, stop,
+  stop_reason]` rows oldest first with the newest 64 kept, so a late bar is checked against the stop of
+  its own minute (6.10); a row saved before it existed loads with `[]`. Property `riding` is True when the
+  stop sits at or beyond entry (long: `stop >= entry`). A position is **proven** when `trail_active` or
+  `breakeven_done` is set (6.9). `meta` holds what the broker copies from the plan and the setup at the
+  fill: `cost_usd`, `cost_r`, `cap`, `basis`, `level`, `target`, `maker` (True for a maker entry) and
+  `notional` (the entry notional), plus `event_protect` once the event stop is set (6.9).
 - `ClosedTrade`: one closed piece. `piece` is 1, 2, ... for the pieces of a position in order, and
   0 for a combined row that covers the whole position. Property `outcome` is `win`, `loss` or
   `scratch` (`|r_multiple| <= 0.05`; by `net` when R is unknown). `meta` carries, for the **whole**
@@ -266,18 +292,19 @@ Validation rejects any other strategy key in a book with a message such as
 "perps variants.x.strategy.bias_min changes the shared signal: set it in the base strategy".
 
 Validation also rejects:
-- any setting name that `PERPS_DEFAULTS` does not have at the same path ("perps setting
-  strategy.min_scor is unknown"; inside a book the message gives the full path, "perps setting
+- any setting name that `PERPS_DEFAULTS` does not have at the same path ("perps setting strategy.min_scor
+  is unknown"; inside a book the message gives the full path, "perps setting
   variants.no_be.exits.breakeven_at is unknown"; `stale_after_s` has no `liquidations` key, so a config
-  that still sets one is refused this way, 6.6), except inside maps keyed by data
+  that still sets one is refused this way, 6.6; so is `blocked_retry_hours`, gone since revision 2.5
+  because a source blocked in this region stays off until restart, 6.14), except inside maps keyed by data
   (`config.FREE_MAPS`: `strategy.trend_weights`, `strategy.trend_ema`, `strategy.allowed_regimes`,
   `strategy.liq_climax_floor_usd`, `strategy.tick`, `strategy.weights`, `events.windows_min`,
   `max_leverage`, `maintenance_margin`, `report.meme_watchlist` and `polymarket.groups`, keyed by
-  timeframe, symbol, setup kind, score component, event kind, watchlist coin or Polymarket group),
-  whose keys must be text and are checked where a fixed list exists: the
-  symbol keys of `max_leverage`, `maintenance_margin`, `strategy.tick` and
-  `strategy.liq_climax_floor_usd` must be in `SYMBOLS`, `strategy.weights` must hold exactly the six
-  score components, and `strategy.allowed_regimes` and `events.windows_min` must list every kind;
+  timeframe, symbol, setup kind, score component, event kind, watchlist coin or Polymarket group), whose
+  keys must be text and are checked where a fixed list exists: the symbol keys of `max_leverage`,
+  `maintenance_margin`, `strategy.tick` and `strategy.liq_climax_floor_usd` must be in `SYMBOLS`,
+  `strategy.weights` must hold exactly the six score components, and `strategy.allowed_regimes` and
+  `events.windows_min` must list every kind;
 - a book name that is not in `PERPS_DEFAULTS["variants"]`: the book list is registered in advance
   (section 7), so a typo cannot add a sixteenth book cloned from base;
 - a book that is not a mapping, `null` or `false`, and a book section that is not a mapping or `null`;
@@ -303,9 +330,15 @@ Validation also rejects:
   the fail-closed fallback of 6.5;
 - poll intervals under 30 s (news RSS, Polymarket, alerts), a calendar poll under 300 s, and feed
   URLs that are not `https://` (more than 20 RSS feeds too);
+- a `decision_tf` that is not one of `1m`, `5m` and `15m` (the timeframe whose closing bar is decided);
 - `grace_s >= decision_max_delay_s` (every decision would arrive too late);
 - a book with 5m stops whose `min_stop_pct` is below `config.cost_floor(costs, max_cost_share)`
   (every setup would fail the cost check), and any book whose cost floor exceeds 5%.
+
+**Intel polling defaults** (revision 2.5): `news.rss_poll_s` is 300 (headlines every 5 minutes; the
+unknown-age gap of 6.15, `max(30 min, 2 x rss_poll_s)`, stays 30 minutes), `news.calendar_poll_s`
+21600, `polymarket.url` `https://gamma-api.polymarket.com/markets/keyset` (the keyset list, 6.15) and
+`polymarket.poll_s` 300.
 
 `perps: false` in config.yaml means `{"enabled": false}`; `perps: true` or an empty section means the
 defaults; any other non-mapping is an error. With `enabled: false`, `perps run` does not exit: the
@@ -726,7 +759,9 @@ class EventCalendar:
 - Windows per kind (`events.windows_min`): FOMC [30, 90] (the press conference starts 30 minutes after
   the statement), CPI / NFP / PCE [30, 30], PPI and other [15, 15].
 - `state(now, live)`: `live` is `NewsMonitor.upcoming(now)` (6.15): a list when the Forex Factory
-  calendar is fresh (possibly empty), None when it was never fetched, is stale or could not be read.
+  calendar is fresh (possibly empty), None when it was never fetched, is stale or could not be read, and
+  when `now` is at or past the end of the New York days its last answer covered (normally from Saturday
+  00:00 New York until the new week's answer arrives: an expected None, not an outage; revision 2.5).
   Source order: a list -> `forexfactory` (an empty list means fresh with nothing in range: no blackout,
   `next_*` None); None -> the static file when its span covers `now` (`file`); else the **fixed US
   data windows** `events.fixed_windows_et` (weekdays 08:25-08:50 and 13:55-14:45 America/New_York,
@@ -1374,15 +1409,16 @@ class PerpsPaperBroker:
 ```
 
 - **Ownership**: only the broker changes a Position and only the broker writes it. It updates the water
-  marks with every price it checks, before evaluating fills: `lo`/`hi` in `check_tick`, `bar.l`/`bar.h`
-  in `check_bar`; live, the minute that contains the fill uses only ticks after the fill. So `mfe_r` and
+  marks with every price it checks, before evaluating fills: `lo`/`hi` in `check_tick`, `bar.l`/`bar.h` in
+  `check_bar`; live, the minute that contains the fill uses only ticks after the fill. So `mfe_r` and
   `mae_r` include the exit bar. `apply` handles `move_stop` (sets `stop` and `stop_reason`; a move that
   would loosen the stop, or is not strictly on the losing side of the last price, is refused; a move to
-  the current stop does nothing) and `flag` (`stop_breakeven` sets `breakeven_done`, `trend_flip`
-  sets `flipped`, `event_protect` sets `meta["event_protect"] = True` and leaves `breakeven_done`
-  False), and saves the position in one transaction when anything changed. Close actions are not
-  executed here: the Book queues them. Every action is checked before anything changes: ValueError for
-  an unknown action kind, a stop move without a stop reason, or an unknown flag. `ts` is not used.
+  the current stop does nothing) and `flag` (`stop_breakeven` sets `breakeven_done`, `trend_flip` sets
+  `flipped`, `event_protect` sets `meta["event_protect"] = True` and leaves `breakeven_done` False), and
+  saves the position in one transaction when anything changed. Close actions are not executed here: the
+  Book queues them. Every action is checked before anything changes: ValueError for an unknown action
+  kind, a stop move without a stop reason, or an unknown flag. A stop that moves is added to `stops`
+  (below) from the later of `ts` and the last price's time, never before the history's newest row.
   `open_risk(symbol, side)` sums `risk.open_risk` over the matching open positions (inf when any of them
   is unusable).
 - **Trail proven**: a `stop_trail` move sets `trail_active`, and so does a `trend_flip` move that leaves
@@ -1453,12 +1489,23 @@ class PerpsPaperBroker:
   as it is: live, the minute that holds the fill is left to the ticks after it; in a backtest `opened_at
   == bar.t`, so the whole fill bar is checked.
 - **Late bars** (`late=True`: a 1m bar that arrived after later minutes were processed, from a backfilled
-  gap, 6.14): it ignores `checked_t` and does not change it; it checks the bar only when `bar.t` is at
-  or after the minute the position opened (`opened_at // 60 * 60`), against the **current** stop and
-  liquidation price (worst case: the stop may have been tighter then); it takes no partial; it updates
-  `low_water` only (a favourable extreme seen late never unlocks a breakeven or trail that was not
-  given at the time); and any fill it causes carries `meta["late_gap"] = True`. It saves the position
-  only when the worst water mark moved.
+  gap, 6.14): it ignores `checked_t` and does not change it; it checks the bar only when `bar.t` is at or
+  after the minute the position opened (`opened_at // 60 * 60`), against the stop **in force when its
+  minute began** (the newest `stops` row at or before `max(bar.t, opened_at)`; revision 2.5) and the
+  current liquidation price, so a stop that trailed up after that minute never closes the position for a
+  price it then allowed; a stop fill carries that row's `stop_reason`. When that stop cannot be known (the
+  history no longer reaches back that far, or cannot be trusted, below) the bar fills nothing and a
+  warning is logged. It takes no partial; it updates `low_water` only (a favourable extreme seen late
+  never unlocks a breakeven or trail that was not given at the time); and any fill it causes carries
+  `meta["late_gap"] = True`. It saves the position only when the worst water mark moved.
+- **Stop history** (`Position.stops`, revision 2.5): `open` writes `[opened_at, stop, "stop_initial"]` and
+  every stop move adds `[time, stop, stop_reason]` (above), saved with the position; only the newest 64
+  rows are kept, so a late minute older than the oldest row kept is unknown. A position saved before the
+  history existed has `[]`: an unmoved stop (`stop == initial_stop`, reason `stop_initial`) reads as the
+  initial stop from the open, a moved one as unknown, and its next move starts a history from then. A row
+  that cannot be read (not `[finite time, positive stop, a STOP_REASONS code]`) or is older than the row
+  before it ends what can be trusted: only the rows after it count. A history whose newest row is not the
+  current stop is not trusted at all.
 - `check_tick(lo, hi)` uses the running low and high of the trades since the previous check (live checks
   every trade), the same rules with the touched price in place of the bar's extremes, and the same strict
   rule for partials: rules 0 (at the touched price), 3, 4 and 5; rules 1 and 2 need a bar's open.
@@ -1560,7 +1607,7 @@ class ShadowBook:
     def __init__(self, pcfg: dict, books: Sequence[Book], store: PerpsStore | None = None)
     def consider(self, setup: Setup, snap: Snapshot, now: float) -> None
     def fill_pending(self, symbol: str, px: float, ts: float, bar: Bar | None = None,
-                     spread_frac: float | None = None) -> list[ShadowOutcome]
+                     spread_frac: float | None = None, *, in_event: bool = False) -> list[ShadowOutcome]
     def on_bar_1m(self, symbol: str, bar: Bar, xin: ExitInputs, in_event: bool = False) -> list[ShadowOutcome]
     def on_late_bar(self, symbol: str, bar: Bar, ts: float) -> list[ShadowOutcome]
     def settle_funding(self, symbol: str, rate: float, interval_h: float, mark: float,
@@ -1581,11 +1628,12 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
 - `consider(setup, snap, now)`: a `now` that is not a finite number, and a snapshot that is None or for
   another symbol, raise `ValueError` (a caller bug: the verdict needs the setup's own snapshot). Then, in
   order, the first failure being the skip:
-  1. an id already used (and not re-armed) -> skip `used`, with a sentence that says what this book did
-     at the level: "already traded this level" (an entry was queued), "already skipped this level at
-     13:50 (score)" (the skip code, the time in `pcfg["timezone"]`), or "already decided this level" (an
-     old row saved as the time alone, or a time that cannot be shown). This skip does not stamp the id
-     again;
+  1. an id already used (and not re-armed) -> skip `used`, with a sentence that says what this book did at
+     the level and when, the time of that outcome in `pcfg["timezone"]`: "already queued an entry at this
+     level at 13:50" (the entry still waits, or was waiting when the desk stopped), "already traded this
+     level at 13:51" (the entry filled), "already skipped this level at 13:50 (score)" (the skip code), or
+     "already decided this level" (an old row saved as the time alone, or a time that cannot be shown).
+     This skip does not stamp the id again and leaves a waiting entry alone;
   2. `passes_variant` (inside an event window the setup carries the safety blocker `event`, so the Book
      never plans an entry there: it skips with `event`);
   3. the price: a `snap.price` that is not a positive number is a skip `price_unknown` "price unknown:
@@ -1607,12 +1655,13 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
   7. `gate.allow(broker, setup, plan, now, pending=` the book's pending **entries** only`)`.
 
   A pass queues a `PendingOrder(kind="entry", venue=snap.venue, created_at=now, expires_at=now + ttl,
-  ...)` and returns None; a failure returns the skip `Decision` with the Reject's code and sentence.
-  **The trigger id**: a skip for a safety code (`SAFETY_BLOCKERS`, `price_unknown` and `event` included)
-  does not use the id: nothing was decided on the setup's merits, so the level stays free for when the
-  blocker clears. Every other outcome uses the id up (an entry queued; a filter, kind, stop, room,
-  leverage, plan or gate refusal) and saves it, so a restart keeps it. A setup without a trigger id is
-  never kept as used.
+  ...)` and returns None; a failure returns the skip `Decision` with the Reject's code and sentence. **The
+  trigger id**: a skip for a safety code (`SAFETY_BLOCKERS`, `price_unknown` and `event` included) does
+  not use the id: nothing was decided on the setup's merits, so the level stays free for when the blocker
+  clears; for the same reason a `cancel_entries` with a safety code frees the id of each entry it cancels
+  (below). Every other outcome uses the id up (an entry queued; a filter, kind, stop, room, leverage, plan
+  or gate refusal) and saves it, so a restart keeps it. A setup without a trigger id is never kept as
+  used.
 - **Entry modes**: `market`: the order fills at the next price and waits at most 60 s. `retest`
   (breakout and donchian kinds only; other kinds enter at market): a limit at the broken level `L`, valid
   `retest_minutes`; when the setup has no level, or the last price is already through `L` at the
@@ -1649,6 +1698,13 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
     can still stop it (the gate's own code and sentence); a fill the broker refuses (`margin`) is
     journaled with the broker's code and sentence. An entry that does not open keeps its id used, and its
     saved row then names that skip code;
+  - **a fill that raises** (revision 2.5): the order leaves `pending` before the gate and the broker run;
+    if either raises an `Exception` (not a cancellation), the entry is journaled as skip `shutdown` "the
+    fill raised an error before the order opened (RuntimeError: ...)" (the error's type and the first 200
+    characters of its text), its id stays used with the row naming `shutdown`, and the error goes on to
+    the caller, so an order is never lost without a Decision. A store write that fails after the broker
+    opened the position (the trigger row or the journal) is not caught: the position is open and saved,
+    its `enter` Decision may be missing, and the error goes on;
   - a **close** fills at `px` moved against the position by `entry_slippage_bps` (times
     `event_slip_mult` when `in_event`) plus half the spread when known (not scaled), with the taker fee.
     A close for a symbol whose position is already gone is dropped without a fill or a Decision; while a
@@ -1657,36 +1713,41 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
   never record decisions themselves. Likewise it records shadow outcomes (ShadowBook) and trigger ids.
 - `in_event` (stop slippage x `event_slip_mult`) is True while the event state's `blackout` is True
   **and** its source is `forexfactory` or `file`; fixed windows never set it (6.5). The engine and the
-  backtester compute it once per minute from the same event state as `exit_inputs`. Entries never use
-  it (no entry is planned or re-planned for an event window, 6.8): in `fill_pending` it scales only a
-  waiting close's slippage.
+  backtester compute it once per minute from the same event state as `exit_inputs`. Entries never use it
+  (no entry is planned or re-planned for an event window, 6.8): in `Book.fill_pending` and
+  `ShadowBook.fill_pending` it scales only a waiting close's slippage (and the shadow's close at the next
+  bar's open in `ShadowBook.on_bar_1m`).
 - Exactly one `Decision` per book per setup is written, when its outcome is final: `enter` (with `plan`)
   or `skip` (with the deciding code and sentence).
 - `expire_pending(now)`: an entry with `expires_at <= now` -> skip `expired`: a market entry unfilled
   after 60 s "no trade within 60 s", a retest limit unfilled after `retest_minutes` "no retest within 30
   min" (counted as a missed trade). The engine calls it every second (6.21), the backtester at step 1b of
-  every minute and before each decision batch (6.18). Pending orders live in memory only:
-  `drop_pending` on a clean shutdown journals each entry as skip `shutdown` ("the desk stopped before the
-  order filled") and drops waiting closes quietly (the position stays open and saved, and the exit
-  manager asks again on the next bar); its code must be a `SKIP_CODES` code (`ValueError`). A crash loses
-  them; their ids stay used, and the saved row still reads `enter`.
+  every minute and before each decision batch (6.18). Pending orders live in memory only: `drop_pending`
+  on a clean shutdown journals each entry as skip `shutdown` ("the desk stopped before the order filled")
+  and drops waiting closes quietly (the position stays open and saved, and the exit manager asks again on
+  the next bar); its code must be a `SKIP_CODES` code (`ValueError`). A crash loses them; their ids stay
+  used, and the saved row still reads `queued` ("already queued an entry at this level at ..." until the
+  id re-arms or its TTL runs out).
 - `cancel_entries(now, code="event", reason="event window opened: entry cancelled")`: journals every
-  waiting entry, in order, as a final skip with that code and sentence and drops it; its id stays used
-  and its row names the code; waiting closes stay. A `now` that is not finite or a code outside
-  `SKIP_CODES` raises `ValueError`. The engine and the backtester call it each minute while the event
-  state's `blackout` is True, whatever its source (6.18, 6.21), so an entry queued before a window
-  opened never fills inside it.
-- `close(symbol, px, ts, reason, *, meta=None, spread_frac=None)`: closes the symbol's whole position
-  now, for `end_of_data` (6.18), `risk_off` (a gap that cannot be replayed passes
-  `meta={"gap_unreplayable": True}`, 6.14, 6.21) or `manual`; any other reason raises `ValueError` (the
-  exits queue the others). The fill follows a waiting close's rule: `px` moved against the position by
-  `entry_slippage_bps` plus half the spread when known (never event-scaled), the taker fee, through
-  `broker.close(symbol, fill, ts, reason, 1.0, meta=meta)`. A close still waiting for the symbol is
-  dropped once this one is booked. No position: `[]` and nothing is written (a waiting close for the gone
-  position is forgotten; the price is not needed then). A `ts` that is not finite raises `ValueError`
-  whether or not a position is open; with a position, so do a `px` that is not a positive number and a
-  `meta` that is not a mapping (the broker refuses it, 6.10), and the position and any waiting close stay
-  as they were.
+  waiting entry, in order, as a final skip with that code and sentence and drops it; waiting closes stay.
+  A safety code (`SAFETY_BLOCKERS`, the default `event` included; revision 2.5) frees the entry's id, as a
+  safety skip at the decision does: nothing was decided on the setup's merits, so the level can trade once
+  the window is over. Any other code keeps the id used, and its row names the code. Only the row the
+  cancelled order wrote is freed or renamed, never one a later decision replaced. A `now` that is not
+  finite or a code outside `SKIP_CODES` raises `ValueError`. The engine and the backtester call it each
+  minute while the event state's `blackout` is True, whatever its source (6.18, 6.21), so an entry queued
+  before a window opened never fills inside it.
+- `close(symbol, px, ts, reason, *, meta=None, spread_frac=None)`: closes the symbol's whole position now,
+  for `end_of_data` (6.18), `risk_off` (a gap that cannot be replayed passes `meta={"gap_unreplayable":
+  True}`, 6.14, 6.21) or `manual`; any other reason raises `ValueError` (the exits queue the others). The
+  fill follows a waiting close's rule: `px` moved against the position by `entry_slippage_bps` plus half
+  the spread when known (never event-scaled), the taker fee, through `broker.close(symbol, fill, ts,
+  reason, 1.0, meta=meta)`. A close still waiting for the symbol is dropped once this one is booked. No
+  position: `[]` and nothing is written (a waiting close for the gone position is forgotten; the price is
+  not needed then). A `ts` that is not finite raises `ValueError` whether or not a position is open; with
+  a position, so do a `px` that is not a positive number and a `meta` that is not a mapping (the broker
+  refuses it, 6.10), and a `ts` before the position opened (revision 2.5), and the position and any
+  waiting close stay as they were.
 - `note_skip`: journals a final skip Decision for something the caller decided not to evaluate (the
   `replayed` decisions after downtime or too late, 6.18, 6.21); side, kind, score and trigger id come
   from `setup` when given. It does not use up the trigger id. A code outside `SKIP_CODES` raises
@@ -1705,26 +1766,29 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
   exit)) / r_dist`, is written as `meta.post_exit_mfe_r` on the first such bar and on every improvement,
   to the store (`update_trade_meta`) and to the ClosedTrade returned earlier (so a backtest sees it too).
   At most 200 stop-outs are followed per book (the oldest is dropped). Reports only.
-- `on_late_bar`: `broker.check_bar(symbol, bar, ts, late=True)` (6.10) for a bar that arrived late; no
-  exit evaluation, no partials.
+- `on_late_bar`: `broker.check_bar(symbol, bar, ts, late=True)` (6.10) for a bar that arrived late,
+  checked against the stop in force when its minute began; no exit evaluation, no partials.
 - **Partials**: with `exits.partial_at` set, `open` gets `partial_px` = the setup's target (`"level"`;
   with open sky, `fill + s * partial_fallback_r * r_dist`) or `fill + s * partial_at * r_dist` (a number
   of R), and `partial_pct`.
-- **Used trigger ids** are kept per book with the time and the outcome of their use, saved in kv
-  `trigger_ids:<book>` as `{id: {"ts": time, "outcome": "enter" or a skip code}}` (6.12). A row saved by
-  an older version as the time alone loads with an unknown outcome, an outcome that is neither `enter`
-  nor a skip code reads as unknown, a row that cannot be read is ignored, and a value that is not a
-  mapping logs a warning and loads as none. An id is used until `trigger_ttl_h` after its use, or until
-  `rearm` frees it once a 15m bar closes back past the id's level by `0.5 x ATR(15m)` (long id: `close <
-  level - 0.5 x ATR`; short: `close > level + 0.5 x ATR`; the engine and the backtester call `rearm` for
-  every book on each closed 15m bar). Ids are pruned after 48 h, or after `trigger_ttl_h` when that is
-  longer, so pruning never re-arms an id early. A row stamped more than 300 s after now is corrupt: it
-  never counts and is pruned by the next decision, use or rearm. An id that is not
-  `symbol:side:kind:level` only re-arms by time. The outcome is `enter` from the moment the entry is
-  queued; a queued entry that ends without a fill (moved, a gate or broker refusal, expired, cancelled,
-  dropped) rewrites it to that skip code, but only while the row is still the one this order wrote. So
-  while an entry waits (a retest limit up to `retest_minutes`), a new trigger at the level reads "already
-  traded this level".
+- **Used trigger ids** are kept per book with the time of their use, its outcome and the time of that
+  outcome, saved in kv `trigger_ids:<book>` as `{id: {"ts": time used, "outcome": "queued", "enter" or a
+  skip code, "at": outcome time}}` (6.12). A row saved by an older version as the time alone loads with an
+  unknown outcome, an outcome that is none of `queued`, `enter` or a skip code reads as unknown, a missing
+  or unreadable `at` (or one before `ts`) reads as `ts`, a row that cannot be read is ignored, and a value
+  that is not a mapping logs a warning and loads as none. An id is used until `trigger_ttl_h` after its
+  use, or until `rearm` frees it once a 15m bar closes back past the id's level by `0.5 x ATR(15m)` (long
+  id: `close < level - 0.5 x ATR`; short: `close > level + 0.5 x ATR`; the engine and the backtester call
+  `rearm` for every book on each closed 15m bar). Ids are pruned after 48 h, or after `trigger_ttl_h` when
+  that is longer, so pruning never re-arms an id early. A row stamped more than 300 s after now is
+  corrupt: it never counts and is pruned by the next decision, use or rearm. An id that is not
+  `symbol:side:kind:level` only re-arms by time. The outcome is `queued` from the moment the entry is
+  queued (revision 2.5), `enter` once it fills, and the skip code when it ends without a fill (moved, a
+  gate or broker refusal, expired, a cancel with a code that is not a safety code, dropped, a fill that
+  raised), with `at` the time of that outcome (`ts` stays the decision's: the TTL and pruning count from
+  it), but only while the row is still the one this order wrote. So while an entry waits (a retest limit
+  up to `retest_minutes`), a new trigger at the level reads "already queued an entry at this level at
+  13:50", and once it fills "already traded this level at 13:51".
 - `ShadowBook`: every setup with a positive stop for the base book's default basis (blocked or not, every
   kind) becomes a shadow trade, **one per trigger id** (an id shadowed within the last `trigger_ttl_h`
   is not shadowed again; after that it is, even while its first shadow is still open): base exits, no
@@ -1733,11 +1797,13 @@ Every position change they cause goes through a Book method: a fill (`fill_pendi
   $10,000 so margin never refuses it. A snapshot that is None or for another symbol raises
   `ValueError`, as in `Book.consider`.
   - **Fills**: a shadow waits for the next price like a market entry and lapses 60 s after the decision.
-    `fill_pending(symbol, px, ts)` (live: each trade, called with the books', 6.21) fills the waiting
-    shadows decided at or before `ts`; when no trade was passed, the first trusted 1m bar that opens
-    within those 60 s fills it at its open (`on_bar_1m`, the backtest's rule). A close that the base
-    exits asked for fills likewise at the next price passed, else at the next bar's open, at that price
-    moved against the position by entry slippage plus half the spread when known.
+    `fill_pending(symbol, px, ts, ..., in_event=False)` (live: each trade, called with the books' and the
+    same `in_event`, 6.21) fills the waiting shadows decided at or before `ts`; when no trade was passed,
+    the first trusted 1m bar that opens within those 60 s fills it at its open (`on_bar_1m`, the
+    backtest's rule). A close that the base exits asked for fills likewise at the next price passed, else
+    at the next bar's open, at that price moved against the position by entry slippage (times
+    `event_slip_mult` with `in_event`, as a Book's waiting close; revision 2.5) plus half the spread when
+    known (not scaled). Shadow entries ignore `in_event`.
   - **Plan**: leverage 1, margin = notional = $1,000, fill = the next price plus entry slippage (plus half
     the spread when known), taker fee, stop = the default-basis stop widened to the base floor measured
     from the fill, `planned_loss` as in `plan_trade` step 4. A shadow is never refused for costs, bands
@@ -1864,8 +1930,9 @@ class PerpsStore:
   books' writes and this one replays the bar on restart, and the replay changes nothing: `checked_t`
   and `funding_ts` (6.10) make each book skip what it already did.
 - Each book keeps its used trigger ids in `kv trigger_ids:<book>` = `{trigger_id: {"ts": time of use,
-  "outcome": "enter" or a skip code}}`, rewritten whole on every change (6.11). A row an older version
-  saved as the time alone (`{trigger_id: time}`) still loads, with an unknown outcome.
+  "outcome": "queued", "enter" or a skip code, "at": time of that outcome}}`, rewritten whole on every
+  change (6.11). A row an older version saved as the time alone (`{trigger_id: time}`) still loads, with
+  an unknown outcome, and a row without `at` (revision 2.4) reads `at` as `ts`.
 
 ### 6.13 stats.py
 
@@ -2021,6 +2088,7 @@ class FeedHub:
     async def run(self, symbols: Sequence[str]) -> None             # never raises except CancelledError
     def status(self) -> list[FeedStatus]
     def liq_sources(self) -> dict[str, float]                       # source -> connected since
+    def blocked(self) -> dict[str, str]                             # source -> why, until restart
 ```
 
 - A kind a source does not list raises `NotImplementedError` and the hub never asks for it. Sources call
@@ -2071,10 +2139,14 @@ class FeedHub:
   seam (6.1), so no bar of the old venue ever mixes with the new one; `venue_switch` stays in `stale`
   (entries blocked) until the new store is ready (section 5); open positions keep being managed on the
   new venue's prices and are tagged `meta.venue_switch`.
-- A source that raises `Blocked` is skipped for `blocked_retry_hours` and its status reads "blocked in
-  this region (HTTP 451)" (the venue's own status: 403 when that is what it sent). Errors back off
-  exponentially (1 s doubling to 60 s). Rate limits back off at least 30 s, or the `retry_after` the
-  venue asked for when longer (at most 3600 s).
+- A source that raises `Blocked` (HTTP 451, or a 403 whose body names the region) is off for the rest of
+  the run, for bars and liquidations alike: there is no retry setting (revision 2.5 removed
+  `blocked_retry_hours`, section 4), since a region does not unblock itself. It is logged once and asked
+  nothing more; its status reads "blocked in this region (HTTP 451); skipped until restart" (the venue's
+  own status: 403 when that is what it sent); `blocked()` returns a copy of `{source: why}`; it is left
+  out of `liq_sources()`; and a blocked bar venue fails over at once instead of after `venue_failover_s`.
+  Errors back off exponentially (1 s doubling to 60 s). Rate limits back off at least 30 s, or the
+  `retry_after` the venue asked for when longer (at most 3600 s).
 - **Trades and gaps**: one stream for all symbols on the bar venue. The hub tracks, per symbol, the
   minute of the last trade it delivered. On every reconnect (however short), and whenever a trade arrives
   after one or more whole minutes without one, it holds the symbol's new trades and backfills 1m bars
@@ -2153,8 +2225,9 @@ class FeedHub:
   price-shock guard only". `liq_sources()` maps each liquidation stream that is up (it delivered a
   message, or has stayed connected `LIQ_SETTLE_S`, 30 s) to the time its current connection started. A
   stream that drops leaves the map at once, and its reconnect comes back with the new start time, so its
-  6-hour warm-up (6.6 rule 4) starts again; after the hub stops, no stream is listed. The engine copies
-  the map into `InputState.liq_since` (6.21).
+  6-hour warm-up (6.6 rule 4) starts again; a source blocked in this region is never listed; after the hub
+  stops, no stream is listed. The engine copies the map into `InputState.liq_since` (6.21), and
+  `features.py` counts a source only once that warm-up is over.
 - Validate every field (finite, positive prices and sizes, sane timestamps); drop bad rows and count
   them. One bad message never kills a stream. The hub checks again what it delivers: trades, ctx, books,
   liquidations and funding rows need a `sane_ts` time (funding also |rate| < 1 and 0 < `interval_h` <=
@@ -2165,53 +2238,70 @@ class FeedHub:
   (status shows the engine errors) and never stops a feed; one that returns an awaitable is refused
   (TypeError).
 - **Hyperliquid**: `POST https://api.hyperliquid.xyz/info` with `candleSnapshot` (the venue serves only
-  the latest 5000 bars of each interval: one request asks for at most 5000, one call pages at most 20
-  such windows and the newest win, so a range reaching further back comes back short; intervals 1m 5m
-  15m 30m 1h 4h 1d 1w 1M, `1M` calendar months; no taker-buy volume: `buy_v=None`), `metaAndAssetCtxs`
-  (mark `markPx`, oracle `oraclePx`, `midPx`, hourly `funding`, `openInterest`, `dayNtlVlm`,
-  index-aligned with `universe`; a length mismatch is refused), `l2Book` (the full-precision book first,
-  which is the answer when its 20 levels already span +-0.5% of the price; otherwise an aggregated book,
-  `nSigFigs` chosen from the mid, gives the depth and the exact best bid and ask replace its first level
-  on each side, since aggregation alone would widen a one-dollar spread to a whole step; a merge that
-  would cross keeps the full-precision book; VERIFY the rounding against live data), `fundingHistory`
-  (`coin`, `startTime` ms). WebSocket `wss://api.hyperliquid.xyz/ws`, subscribe
-  `{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}`, messages
+  the latest 5000 bars of each interval: one request asks for at most 5000, one call pages at most 20 such
+  windows and the newest win, so a range reaching further back comes back short; intervals 1m 5m 15m 30m
+  1h 4h 1d only, ValueError otherwise: checked live in December 2026, its weekly bars open on Thursdays
+  and its `1M` bars are fixed 30-day periods, so the desk builds 1w and 1M from 1d bars; no taker-buy
+  volume: `buy_v=None`), `metaAndAssetCtxs` (mark `markPx`, oracle `oraclePx`, `midPx`, hourly `funding`,
+  `openInterest`, `dayNtlVlm`, index-aligned with `universe`; a length mismatch is refused), `l2Book` (the
+  full-precision book first, which is the answer when its 20 levels already span +-0.5% of the price;
+  otherwise an aggregated book, `nSigFigs` chosen from the mid, gives the depth and the exact best bid and
+  ask replace its first level on each side, since aggregation alone would widen a one-dollar spread to a
+  whole step; a merge that would cross keeps the full-precision book; the rounding, bids down and asks up,
+  was checked live in December 2026), `fundingHistory` (`coin`, `startTime` and `endTime` ms; at most 500
+  rows an answer, so the next page starts just after the last row returned, at most 100 pages a call; each
+  row is a few milliseconds past its hour and kept as sent). WebSocket `wss://api.hyperliquid.xyz/ws`,
+  subscribe `{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}`, messages
   `{"channel":"trades","data":[{"coin","side","px","sz","time",...}]}`; `side` "B" = taker bought, "A" =
-  taker sold (VERIFY against live data); send `{"method":"ping"}` every 30 s. Ignore `users`, `hash` and
-  `tid`.
-- **Binance USD-M**: `https://fapi.binance.com` `/fapi/v1/klines` (index 9 = taker-buy base volume,
-  index 8 = trade count; intervals 1m 5m 15m 30m 1h 4h 1d 1w 1M, weeks open Monday 00:00 UTC, and `1M`
-  is calendar-based, which is why it is not in `TF_SECONDS`), `/fapi/v1/premiumIndex` (`markPrice`,
-  `indexPrice`, `lastFundingRate` = the rate accruing now, `nextFundingTime`) and
-  `/fapi/v1/openInterest`, each asked once per symbol (the all-symbols answer is over 100 KB a poll);
-  the ctx has no `mid` and no `day_volume_usd` (both None), and open interest must be above 0
-  (`oi_change_1h` divides by it); `/fapi/v1/depth` (`depth_limit` levels), `/fapi/v1/fundingRate`
-  (history; each row's interval from the spacing to the settlement before it, else fundingInfo),
-  `/fapi/v1/fundingInfo` (interval when not 8 h; kept an hour, asked again sooner when
-  `nextFundingTime` does not fit, at most once a minute); WebSocket
+  taker sold (checked live in December 2026 against the quote of the moment); send `{"method":"ping"}`
+  every 30 s. Ignore `users`, `hash` and `tid`. The plain-text greeting "Websocket connection
+  established." is not a malformed message, and a `{"channel":"error"}` message keeps its cleaned text in
+  the source's `notice` (informational).
+- **Binance USD-M**: `https://fapi.binance.com` `/fapi/v1/klines` (index 9 = taker-buy base volume, index
+  8 = trade count; intervals 1m 5m 15m 30m 1h 4h 1d 1w 1M, weeks open Monday 00:00 UTC, and `1M` is
+  calendar-based, which is why it is not in `TF_SECONDS`), `/fapi/v1/premiumIndex` (`markPrice`,
+  `indexPrice`, `lastFundingRate` = the rate accruing now, `nextFundingTime`) and `/fapi/v1/openInterest`,
+  each asked once per symbol (the all-symbols answer is over 100 KB a poll); the ctx has no `mid` and no
+  `day_volume_usd` (both None), and open interest must be above 0 (`oi_change_1h` divides by it);
+  `/fapi/v1/depth` (`depth_limit` levels), `/fapi/v1/fundingRate` (history; each row's interval from the
+  spacing to the settlement before it, else fundingInfo), `/fapi/v1/fundingInfo` (interval when not 8 h;
+  kept an hour, asked again sooner when `nextFundingTime` does not fit, at most once a minute); WebSocket
   `wss://fstream.binance.com/stream?streams=btcusdt@aggTrade/...` (`m` true = buyer was maker = taker
   sold; no client ping: the server pings every few minutes and the websockets client answers),
-  liquidations `wss://fstream.binance.com/ws/!forceOrder@arr` (`o.S == "SELL"` = a long was
-  liquidated). HTTP 451 = blocked, and only 451 blocks Binance: an HTTP 403, from REST or at the
-  websocket handshake (unless our own proxy sent it), is Binance's WAF limit, a `RateLimited` and never
-  `Blocked` whatever its body says, that waits the `Retry-After` it sent (delay-seconds, or an HTTP-date
-  measured against the answer's `Date`; at most 3600 s), else 120 s.
+  liquidations `wss://fstream.binance.com/ws/!forceOrder@arr` (`o.S == "SELL"` = a long was liquidated).
+  HTTP 451 = blocked, and so is a 403 whose body names the region (the first 4096 bytes are read;
+  `classify_http`'s rule, which a CloudFront geo-block page meets). Any other HTTP 403, from REST or at
+  the websocket handshake (unless our own proxy sent it), is Binance's WAF limit, a `RateLimited` that
+  waits the `Retry-After` it sent (delay-seconds, or an HTTP-date measured against the answer's `Date`; at
+  most 3600 s), else 120 s. From a restricted region the websocket accepts the connection, even
+  acknowledges a subscription, and then sends nothing, so each stream first asks `GET /fapi/v1/ping`
+  (weight 1): only a `Blocked` answer stops it; any other failure lets the stream try.
 - **Bybit v5**: `wss://stream.bybit.com/v5/public/linear`,
   `{"op":"subscribe","args":["allLiquidation.BTCUSDT"]}`; rows `{"T","s","S","v","p"}`; `S == "Buy"` = a
-  long was liquidated (VERIFY); `p` is the bankruptcy price, not the fill. Ping `{"op":"ping"}` every 20
-  s. HTTP 403 at the websocket handshake = blocked: the host sits behind CloudFront, which refuses a
-  blocked region that way, and the older websockets API carries no body to check. That rule is Bybit's
-  alone (elsewhere a 403 blocks only when its body names a region, and on Binance never), and a 403 from
-  our own HTTP proxy never counts.
-- **OKX v5**: `wss://ws.okx.com:8443/ws/v5/public`,
+  long was liquidated (checked live in December 2026: pushes with `S` "Sell" carried a bankruptcy price
+  above the mark, which only a liquidated short has); `p` is the bankruptcy price, not the fill. Ping
+  `{"op":"ping"}` every 20 s. A refused handshake goes through `ws_error`, as OKX's (revision 2.5): HTTP
+  451, or a 403 whose body names the region, is `Blocked`; any other 403 (a CloudFront WAF or rate
+  refusal, an error page) is a `FeedError` the hub retries, since a passing refusal must not cost the run
+  a liquidation source; a 403 from our own HTTP proxy never counts. websockets 14 and later keep the
+  refused handshake's body that this reads (`requirements.txt`: `websockets>=14`, section 9).
+- **OKX v5**: `wss://ws.okx.com:443/ws/v5/public` (port 443, not the documented 8443: checked live in
+  December 2026, it completes the same subscription and streams the same channel, and it passes HTTPS
+  proxies and firewalls that open no other port),
   `{"op":"subscribe","args":[{"channel":"liquidation-orders","instType":"SWAP"}]}`; keep `instId` in
-  `BTC-USDT-SWAP, ETH-USDT-SWAP, SOL-USDT-SWAP`; `details[].posSide` (or `side == "sell"` in net mode)
-  gives the liquidated side; `sz` is contracts (BTC 0.01, ETH 0.1, SOL 1 per contract); `bkPx` is the
-  bankruptcy price. Send `"ping"` text every 25 s. A refused handshake goes through `ws_error`.
+  `BTC-USDT-SWAP, ETH-USDT-SWAP, SOL-USDT-SWAP`; `details[].posSide` (or, in net mode, `side == "sell"`
+  for a long) gives the liquidated side; `sz` is contracts (BTC 0.01, ETH 0.1, SOL 1 per contract, checked
+  live in December 2026; fractional contracts occur); `bkPx` is the bankruptcy price. A record can arrive
+  long after its own time (seen live: 20 minutes, and once a batch over an hour and a half old); it is
+  passed on with the venue's time, so totals must place it by that time, never by its arrival (6.21). Send
+  `"ping"` text every 25 s. A refused handshake goes through `ws_error`.
 - **Funding settlement** (engine): settle at UTC multiples of the bar venue's `funding_interval_h` using
   the latest `funding_rate` seen before the settlement time; when that ctx is older than
   `stale_after_s.ctx`, the last known rate with `meta.funding_estimated`. The settled rate is stored
-  (`settlements`) and becomes `funding_8h`.
+  (`settlements`) and becomes `funding_8h`. Hyperliquid's `fundingHistory` rows come a few milliseconds
+  past the hour and are passed on as sent: the engine, still to be built, must place them on the hour
+  (requirement 8 of 6.21); `history.read_funding` already rounds Binance Vision's to the whole second,
+  which lands them on the settlement (6.16).
 - Tests use trimmed JSON fixtures (rule 7) and `httpx.MockTransport`; WebSockets go through an injected
   `connect`. No real network.
 
@@ -2225,6 +2315,7 @@ class NewsMonitor:
     async def poll_headlines(self) -> int                                    # new items stored
     async def run(self) -> None
     def upcoming(self, now: float, hours: float = 24) -> list[dict] | None    # None = unknown, [] = none
+    def calendar_until(self) -> float | None                                 # end of the covered days
     def features(self, symbol: str, now: float) -> dict                       # Snapshot.news or {}
     def recent(self, n: int = 5, since: float | None = None) -> list[dict]
     def status(self) -> list[FeedStatus]                                     # forexfactory, rss
@@ -2272,18 +2363,28 @@ class PolymarketWatch:
   3600 s))` (Retry-After in seconds). A failed poll, an empty answer (`[]` from Forex Factory or
   Polymarket) included, keeps the old data (it ages out on its own) and the status says why; one that
   failed on the file itself is not saved a second time (one 250 ms busy wait, not two). Answers are
-  capped: calendar 2 MB, each feed 4 MB and 200 items, Polymarket 8 MB and 1000 rows.
+  capped: calendar 2 MB, each feed 4 MB and 200 items, Polymarket 8 MB and 1000 rows an answer.
 - Calendar: Forex Factory weekly JSON (`title, country, date` ISO with offset, `impact, forecast,
   previous`). Keep the rows whose country is `USD` and impact `High`, compared ignoring case and
   surrounding spaces; store `kind = events.classify(title)`. A poll replaces the stored events of the New
-  York days its answer covers (every readable row counts, other countries included).
+  York days its answer covers (every readable row counts, other countries included), and saves the end of
+  those days (midnight after the last one, New York time) in the same write, as `news_meta` key
+  `calendar_until`. Forex Factory publishes the current week only (rows Sunday to Friday, New York time),
+  so that end is normally Saturday 00:00 New York.
 - `upcoming(now, hours)` returns the stored events with `now - 60 x after_min <= ts <= now + 3600 x
   hours`, oldest first, as `{"title", "ts", "impact", "kind"}` (the lower bound keeps an event whose
   after-window still covers `now`, so `EventCalendar` sees that it is inside the window). It returns
   **None, never `[]`**, when the calendar was never fetched, could not be read, or its last successful
-  poll is older than `stale_after_s["calendar"]` on the monitor's own clock; `[]` means fresh with
-  nothing in range. `NewsMonitor` has no event state of its own: `EventCalendar.state(now,
-  upcoming(now))` is the only place windows are applied (6.5).
+  poll is older than `stale_after_s["calendar"]` on the monitor's own clock, and when `now` is at or past
+  the end of the New York days the last good answer covered (`calendar_until`): until the new week's
+  answer arrives, a fresh copy of the old week says nothing about the next days, so this None is expected
+  every weekend, not an outage. A file written before that end was saved answers as before; a stored end
+  that cannot be read gives None. `[]` means fresh with nothing in range; a long `hours` can reach past
+  the covered days, and rows there are only those stored. `NewsMonitor` has no event state of its own:
+  `EventCalendar.state(now, upcoming(now))` is the only place windows are applied (6.5).
+- `calendar_until()` (revision 2.5) returns that end while the calendar is fresh, else None (never
+  fetched, stale, no end saved, or one that cannot be read). `upcoming()` answers None from that moment
+  on; the desk uses it to say how far "nothing high-impact" reaches (6.20).
 - `features(symbol, now)` returns `{}` when headlines are unavailable or stale (or the symbol is not one
   we tag), else `{"count_1h"` (headlines naming the asset first seen in the last hour during normal
   polling), `"sentiment_1h"` (their mean sentiment, None when there are none), `"security_alert"`
@@ -2297,30 +2398,36 @@ class PolymarketWatch:
   `ETH|ethereum|ether`, `SOL|solana`, word-bounded, case-insensitive) and categories (`regulation, etf,
   security, macro, market, listing`); a small lexicon gives sentiment -1..1. `security_alert` = a
   security-category headline naming the asset first seen in the last 30 minutes, fresh or not.
-- Polymarket: `GET {url}?active=true&closed=false&order=volume24hr&ascending=false&limit=200`. `outcomes`
-  and `outcomePrices` arrive as JSON-encoded strings; parse defensively (equal lengths, every price
-  within 0..1, a volume finite and not negative; a closed, inactive or unreadable row is skipped, and of
-  a repeated id the first row wins). A market's id is its text id cut to 100 characters, or its integer
-  id below 99 digits, else `slug:` and its slug. Keep markets whose question matches a group's keywords:
-  case-insensitive on the space-padded question with punctuation read as spaces, each keyword matching
-  at a word start (one ending in a space must be the whole word), so "ETH," matches `eth` while "Beth",
-  "method" and "wBTC" match nothing. Per group the `keep_per_group` busiest by 24h volume (unknown
-  volume last) are kept and shown, and up to twice that many are snapshotted, so a market that climbs
-  into the top already has its history; markets that have ended are dropped, and markets ending within
-  24 hours are excluded from the `btc`, `eth` and `sol` groups (they are priced off the spot price and
-  confirm nothing). `poll()` returns the number of distinct markets kept. Snapshot every poll;
-  `d1h`/`d24h` are changes of the first outcome's price against the latest snapshot at or before `now -
-  1 h` (`now - 24 h`), None when that snapshot is older than that by more than half the horizon.
-  `fed_cut_next`: the price of the soonest-ending fed market still open whose question has a word
-  starting with "cut" or "decrease" (None if none); its candidates are every fed-group match with a
-  known end date, the 20 soonest-ending tracked and snapshotted whatever their volume; `fed_cut_d24h`:
-  that market's `d24h`. `features(now)` returns `{}` when stale or never polled, else one list per group
-  (`[{"question", "price", "d1h", "d24h", "volume_24h", "end_ts"}]`, at most `keep_per_group`, busiest
-  first, each with a snapshot at or before `now`) plus `"fed_cut_next"` and `"fed_cut_d24h"`. `top(now,
-  n=4)` lists the n most notable markets `features()` shows, as its rows plus `"group"`: the largest
-  absolute `d24h` first, then the larger 24h volume, then the question; an unknown change comes after
-  every known one, and a market kept by two groups is listed once, under the first configured group;
-  `[]` when stale.
+- Polymarket: `GET {url}?active=true&closed=false&order=volume24hr&ascending=false&limit=100`. Gamma
+  answers at most 100 rows whatever `limit` asks (live, 2026-12-18: `limit=200` gave 100), so a full first
+  page is followed by one more, for the 200 busiest markets: by `offset` for the legacy list of
+  `/markets`, by the answer's `next_cursor` as `after_cursor` for `{"markets": [...], "next_cursor"}` of
+  `/markets/keyset`, which is the default `url` since revision 2.5 (`/markets`, deprecated by Polymarket,
+  still works when set by hand). The first answer failing fails the poll; the second failing keeps the
+  first page and any wait it asked for, and the status says "page 2 failed: ..."; of an id on both pages
+  the first page's row wins. `outcomes` and `outcomePrices` arrive as JSON-encoded strings; parse
+  defensively (equal lengths, every price within 0..1, a volume finite and not negative; a closed,
+  inactive or unreadable row is skipped, and of a repeated id the first row wins). A market's id is its
+  text id cut to 100 characters, or its integer id below 99 digits, else `slug:` and its slug. Keep
+  markets whose question matches a group's keywords: case-insensitive on the space-padded question with
+  punctuation read as spaces, each keyword matching at a word start (one ending in a space must be the
+  whole word), so "ETH," matches `eth` while "Beth", "method" and "wBTC" match nothing. Per group the
+  `keep_per_group` busiest by 24h volume (unknown volume last) are kept and shown, and up to twice that
+  many are snapshotted, so a market that climbs into the top already has its history; markets that have
+  ended are dropped, and markets ending within 24 hours are excluded from the `btc`, `eth` and `sol`
+  groups (they are priced off the spot price and confirm nothing). `poll()` returns the number of distinct
+  markets kept. Snapshot every poll; `d1h`/`d24h` are changes of the first outcome's price against the
+  latest snapshot at or before `now - 1 h` (`now - 24 h`), None when that snapshot is older than that by
+  more than half the horizon. `fed_cut_next`: the price of the soonest-ending fed market still open whose
+  question has a word starting with "cut" or "decrease" (None if none); its candidates are every fed-group
+  match with a known end date, the 20 soonest-ending tracked and snapshotted whatever their volume;
+  `fed_cut_d24h`: that market's `d24h`. `features(now)` returns `{}` when stale or never polled, else one
+  list per group (`[{"question", "price", "d1h", "d24h", "volume_24h", "end_ts"}]`, at most
+  `keep_per_group`, busiest first, each with a snapshot at or before `now`) plus `"fed_cut_next"` and
+  `"fed_cut_d24h"`. `top(now, n=4)` lists the n most notable markets `features()` shows, as its rows plus
+  `"group"`: the largest absolute `d24h` first, then the larger 24h volume, then the question; an unknown
+  change comes after every known one, and a market kept by two groups is listed once, under the first
+  configured group; `[]` when stale.
 - Retention: headlines at most `max_items` (the newest by first sight), their dedupe keys 30 days and at
   most 50,000, calendar rows 30 days, Polymarket snapshots 7 days.
 - Observation only: news and Polymarket go into `Decision.features` and the shadow outcomes, and
@@ -2349,7 +2456,7 @@ async def download(files, dest: Path, http, verify: bool = True) -> DownloadResu
 def read_klines(paths) -> ReadResult                          # of Bar
 def iter_klines(paths) -> Iterator[Bar]                       # streaming, time order, de-duplicated, no counts
 def read_metrics(paths) -> ReadResult                         # of (known_at = row time + 300 s, open interest base)
-def read_funding(paths) -> ReadResult                         # of (ts, rate, interval_h)
+def read_funding(paths) -> ReadResult                         # of (ts to the second, rate, interval_h)
 ```
 
 - Klines carry `src="binance"`.
@@ -2368,9 +2475,16 @@ def read_funding(paths) -> ReadResult                         # of (ts, rate, in
   `.failed`), and a verified file gets a `.sha256ok` marker so a later run re-hashes it without the
   network. Any other HTTP answer or a network failure raises `HistoryError` (files finished before it
   stay).
-- `read_metrics` returns the time each row became known: its `create_time` plus 300 seconds (one period
-  later), unless a test against `/futures/data/openInterestHist` proves the stamp is the snapshot instant
-  (VERIFY). Open interest must be above 0.
+- `read_metrics` returns the time each row became known: its `create_time` (UTC text such as
+  "2025-01-15 00:05:00", or an epoch number) plus 300 seconds (one period later), unless a test against
+  `/futures/data/openInterestHist` proves the stamp is the snapshot instant (VERIFY: still open). Open
+  interest (`sum_open_interest`) must be above 0. Like every reader it returns its rows sorted by time,
+  one per time, whatever order the files hold them in.
+- `read_funding` reads `calc_time` (ms or µs), `funding_interval_hours` and `last_funding_rate`; the
+  settlement time is `calc_time` rounded to the whole second, since the files stamp it a few milliseconds
+  late (2026-11 BTCUSDT: 40 of 90 rows 1-5 ms late), which lands it on the settlement, a UTC multiple of
+  the interval, as the live engine settles. A rate may be zero or negative and must be below 1 in size;
+  an interval must be above 0 and at most 24 hours.
 - `iter_klines` reads the zips one at a time and yields bars in time order across files (files sorted by
   period, a day before the month that starts on it), skipping a bar at or before the last one yielded
   (of overlapping files the first in period order wins); nothing larger than one file's rows is held and
@@ -2500,8 +2614,8 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
      a window opened never fills inside it (6.11).
   2. Every book: `fill_pending(symbol, bar.o, T, bar=bar, in_event=...)`, with `in_event` from the event
      state as of T (6.11: it scales only a waiting close's slippage); the shadow run:
-     `fill_pending(symbol, bar.o, T, bar=bar)`. The fills, Decisions and shadow outcomes these return are
-     collected.
+     `fill_pending(symbol, bar.o, T, bar=bar, in_event=...)` with the same `in_event`. The fills,
+     Decisions and shadow outcomes these return are collected.
   3. `BarStore.on_bar_1m(bar)`; each closed 5m bar adds its `rolling_volume` sample to the volume
      baseline; each closed 15m bar runs every book's `rearm`.
   4. The event state for this bar is `EventCalendar.state(T + 60, None)` (the file, else fixed windows:
@@ -2523,6 +2637,21 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
      boundaries, and all of them before the fills of minute `now`.
   6. At the end, every book closes each open position with `Book.close(symbol, last close, its time,
      "end_of_data")` (6.11); open shadow trades are dropped.
+- **Requirements for the backtester still to be built (revision 2.5).** `backtest.py` does not exist yet
+  (the tests' parity harness, `tests/test_perps_parity.py`, follows steps 1b to 5 for its one scenario).
+  When it is built it must:
+  1. keep the order above: `expire_pending` and, in blackout minutes, `cancel_entries` before the minute's
+     fills; `in_event` passed to every `fill_pending`, the ShadowBook's included, and to every
+     `on_bar_1m`; the returns of `fill_pending`, `on_bar_1m`, `settle_funding` and `on_late_bar` (the
+     books' and the shadow's) collected; every open position closed with `Book.close(..., "end_of_data")`
+     at the end. An event cancel frees the trigger id (6.11), so the same setup may be queued again once
+     the window is over, in both paths;
+  2. decide a symbol whose decision bar a clear closed (step 0) in its own batch right after the
+     boundary's batch, against the book state as of the boundary: no fill, exit or funding of minute `now`
+     comes before it, which is what the engine must match (6.21, requirement 14);
+  3. have `parity()` report apart, not as a disagreement, a live late-batch decision whose inputs (a ctx,
+     book or liquidation sample) are stamped after the boundary, until the engine reads such a batch's
+     inputs as of the boundary (6.21, requirement 15).
 - **No-look-ahead check** (in tests, and with `check=True`): at every decision, every bar it reads has
   `tf_end <= now` (`closed(..., until=now)` and the features cut make this hold even when the store
   already holds later bars, 6.1, 6.6); the OI used has `known_at <= now`; the funding rate used has a
@@ -2581,13 +2710,20 @@ def deliver_text(text: str, client: httpx.Client, env=os.environ) -> bool
 _sleep = time.sleep      # the one retry_after wait in deliver_text; tests replace this module attribute
 ```
 
-- `fetch_movers`: one streamed GET `https://api.dexscreener.com/tokens/v1/solana/{mint,mint,...}` per at
-  most 30 mints (no redirects, a 15 s timeout per read, the body capped at 4 MB; the answer is a list or
-  `{"pairs": [...]}`). A mint listed under two symbols is asked once; a value that is not a base58 Solana
-  address never goes into a URL. For each watchlist symbol keep the pair on chain `solana` whose
-  `baseToken.address` is that mint: a usable price first, then known liquidity, then the highest
-  `liquidity.usd` (ties keep the first seen). It returns one row per symbol, in watchlist order: `{"symbol",
-  "mint", "price", "h1", "h24", "liquidity_usd", "url"}` with `h1`/`h24` in **percent** from `priceChange`;
+- `fetch_movers`: one streamed GET `https://api.dexscreener.com/token-pairs/v1/solana/{mint}` per mint,
+  for at most 30 mints a round in watchlist order (no redirects, a 15 s timeout per read, the body capped
+  at 4 MB; the answer is a list or `{"pairs": [...]}`). The batch `tokens/v1` endpoint is not used: it
+  returns one pool per mint by DexScreener's own ranking, not by depth (on 2026-12-18 WIF's was an $82k
+  pool beside its $3.2M one). A call that fails the way every call would (no answer, HTTP 403, 418, 429 or
+  451, a redirect) ends the round, and the mints not asked yet stay unknown; an error of one call alone (a
+  5xx, a 404, an unreadable body) does not stop the others. A mint listed under two symbols is asked once;
+  a value that is not a base58 Solana address never goes into a URL. For each watchlist symbol keep the
+  pool whose `baseToken.address` is that mint (a pool holding it as the quote token never counts: its
+  `priceUsd` is the other token's) on chain `solana` (a pool naming another chain is skipped): known
+  liquidity first, then the highest `liquidity.usd`, and only on equal liquidity a usable price; a full
+  tie keeps the first seen. A broken price on the deepest pool leaves the price unknown rather than
+  handing the row to a thin pool. It returns one row per symbol, in watchlist order: `{"symbol", "mint",
+  "price", "h1", "h24", "liquidity_usd", "url"}` with `h1`/`h24` in **percent** from `priceChange`;
   `symbol` is the watchlist key without control characters (at most 64 characters). A symbol without a
   pair, a failed call or an implausible value (a price outside (0, 1e12], a change outside [-100, 1e7] %,
   liquidity outside [0, 1e13], a url not under `https://dexscreener.com/`) yields None (never 0). It never
@@ -2724,9 +2860,12 @@ _sleep = time.sleep      # deliver's 1.1 s spacing and its retry_after wait; tes
      is stale the tables keep its last values under `Snapshot 2h 0m old · engine offline or stale`. Then
      the liquidations of the last hour per symbol, or `Liquidations: n/a (price-shock guard only)`; the
      next high-impact event in three lines (label and source, title, `Thu Dec 17 05:30 PST · in 19h 30m`)
-     from the intel file, else `perps_health.intel.next_event`, else the `events.file` calendar, or
-     `Nothing high-impact in the next 7 days`; the newest headline (assets and age, then the title); up to
-     three Polymarket lines. Each falls back to `n/a`.
+     from the intel file, else `perps_health.intel.next_event`, else the `events.file` calendar. A fresh
+     calendar with nothing high-impact ahead says how far it reaches (revision 2.5): `Nothing high-impact`
+     and `before Mon Dec 21 21:00 PST` on two lines when `calendar_until()` (6.15) is within 7 days, else
+     `Nothing high-impact in the next 7 days`; once its covered days are over and neither other source has
+     an event, `New week's calendar not published yet`. Then the newest headline (assets and age, then the
+     title); up to three Polymarket lines. Each falls back to `n/a`.
   4. **🐸 Memes**: the watchlist (`Watchlist · 2 movers` or `Watchlist · no movers`; movers first with 🚀
      or 🔻, quiet coins with ▫️, at most 12 lines; rows matched to `report.meme_watchlist` by mint, then by
      symbol; `Watchlist prices n/a: WIF, FARTCOIN` when no rows were passed), candidates and the top skip
@@ -2863,32 +3002,33 @@ both.
   during a backfill, the time it was received, never the time it is handled, so the skew stays true), and
   the bars it closes are handled first, as below (a decision bar among them is decided in its boundary's
   batch, Decisions). Then, **in this order**: (1) `fill_pending(symbol, px, ts, spread_frac=...,
-  in_event=...)` for every book, and `ShadowBook.fill_pending(symbol, px, ts, spread_frac=...)`, so a
-  live shadow fills at the same trade as the books (6.11); (2) every book's `on_tick` with the running
-  low and high since the previous check (checks are never throttled; only saving, health and alerts are);
-  (3) every book's `on_mark` when a mark arrives (marks come with the ctx samples, 6.14). `px` and `ts`
-  are the trade's price and time, `spread_frac` the latest book's and `in_event` the current minute's
-  (6.11). What these calls return (fills, Decisions, closed pieces, shadow outcomes) feeds the alerts and
-  health. Every closed 1m bar (closed by a trade, by flush or by a backfill) goes through
-  `exit_inputs(bars, symbol, event, pcfg=pcfg)` and every book's `on_bar_1m` (then the shadow's); after
-  every book has processed it, `perps_last_bar[symbol]` moves in its own transaction (6.12). Every closed
-  5m bar adds its `rolling_volume` sample to the baseline; every closed 15m bar calls `rearm` on every
-  book.
+  in_event=...)` for every book, and `ShadowBook.fill_pending(symbol, px, ts, spread_frac=...,
+  in_event=...)` with the same `in_event`, so a live shadow fills at the same trade as the books, with the
+  same slippage (6.11); (2) every book's `on_tick` with the running low and high since the previous check
+  (checks are never throttled; only saving, health and alerts are); (3) every book's `on_mark` when a mark
+  arrives (marks come with the ctx samples, 6.14). `px` and `ts` are the trade's price and time,
+  `spread_frac` the latest book's and `in_event` the current minute's (6.11). What these calls return
+  (fills, Decisions, closed pieces, shadow outcomes) feeds the alerts and health. Every closed 1m bar
+  (closed by a trade, by flush or by a backfill) goes through `exit_inputs(bars, symbol, event,
+  pcfg=pcfg)` and every book's `on_bar_1m` (then the shadow's); after every book has processed it,
+  `perps_last_bar[symbol]` moves in its own transaction (6.12). Every closed 5m bar adds its
+  `rolling_volume` sample to the baseline; every closed 15m bar calls `rearm` on every book.
 - **Event windows**: each minute while the event state's `blackout` is True (any source; a missing state
   counts as a blackout, 6.6), every book's `cancel_entries(now)` runs before that minute's trades reach
   `fill_pending`, so an entry queued before a window opened never fills inside it (6.11). The minute's
   `in_event` comes from the same state (real sources only, 6.5).
 - **Liquidation sources**: `InputState.liq_since` is a copy of `hub.liq_sources()`, taken for every
   snapshot: a source leaves it when its stream disconnects and comes back with the reconnect time (6.14),
-  so its 6-hour warm-up starts again (6.6 rule 4).
+  so its 6-hour warm-up starts again (6.6 rule 4; requirement 6 below).
 - **Late bars, empty minutes, lost gaps** (6.14): `on_bars` with 1m bars at or before the last processed
-  minute saves them and passes each to every book's `on_late_bar` and the shadow's; `on_empty` calls
-  `BarStore.clear_gap` and handles the bars it returns like flush's (5m: the baseline; 15m: `rearm`), a
-  decision bar among them decided at once as of its `tf_end` while that decision is still fresh
-  (Decisions, below), before the held trades are delivered; `on_gap_lost` closes the affected positions
-  with `Book.close(symbol, px, ts, "risk_off", meta={"gap_unreplayable": True})` (6.11, 6.14; a key the
-  broker writes itself is dropped, 6.10). The hub calls every sink method synchronously on its loop; a
-  method that returns an awaitable is refused (6.14), so the sink does its work inline or queues it.
+  minute saves them and passes each to every book's `on_late_bar` and the shadow's (checked against the
+  stop in force when its minute began, 6.10); `on_empty` calls `BarStore.clear_gap` and handles the bars
+  it returns like flush's (5m: the baseline; 15m: `rearm`), a decision bar among them decided at once as
+  of its `tf_end` while that decision is still fresh (Decisions, below), before the held trades are
+  delivered; `on_gap_lost` closes the affected positions with `Book.close(symbol, px, ts, "risk_off",
+  meta={"gap_unreplayable": True})` (6.11, 6.14; a key the broker writes itself is dropped, 6.10). The hub
+  calls every sink method synchronously on its loop; a method that returns an awaitable is refused (6.14),
+  so the sink does its work inline or queues it.
 - **What the built modules need from the engine**: hub status rows saved with `store.set_feed_status`
   (one row per source, kind and symbol) and shown with `FeedStatus.symbol` (the trades rows are per
   symbol); each book's `ExitManager(exits_cfg, costs)` built with the costs section (it needs
@@ -2896,6 +3036,46 @@ both.
   (6.4); 10m seeds made with `until=U` (6.1); the Strategy built with `tz` (`volume_baseline.tz`, else
   `timezone`, 6.7); `readiness(..., now=now)` and `exit_inputs(..., pcfg=pcfg)` (6.6); the returns of
   `ShadowBook.fill_pending`, `on_bar_1m`, `on_late_bar` and `settle_funding` collected (6.11).
+- **Requirements for the engine still to be built (revision 2.5)**, from the live check of every data feed
+  against the real APIs and the Phase 2 follow-up. `engine.py` and `cli.py` do not exist yet; when built,
+  the engine must:
+  1. total liquidations by `Liquidation.ts`, the venue's time, never by their arrival: OKX records can
+     come 20 minutes late, and once a batch came over an hour and a half late (6.14);
+  2. treat `hub.blocked()` as final for the run: show it in health and expect no retry (there is no
+     `blocked_retry_hours`, 6.14);
+  3. expect `on_venue` at once when the bar venue is blocked: from a US region Binance answers HTTP 451
+     and the hub moves to Hyperliquid without waiting `venue_failover_s`;
+  4. never ask `hub.backfill` for `1w` or `1M` (it serves 1m to 1d only, and Hyperliquid's own weekly and
+     monthly bars are not the desk's): `seed("1d")` builds both (6.1, 6.14);
+  5. pass `news.upcoming(now)` to `EventCalendar.state` unchanged, None included: past the calendar's
+     covered days (normally from Saturday 00:00 New York) None is expected and the fixed windows take over
+     (6.5, 6.15);
+  6. copy `hub.liq_sources()` into `InputState.liq_since` for every snapshot, so a source counts for the
+     cascade guard only after its 6-hour warm-up (6.6 rule 4);
+  7. leave `RateLimited` waits to the hub and show rate limits (HTTP 429, 418 and Binance's WAF 403) in
+     health, so a venue limit is seen before it becomes a ban;
+  8. place Hyperliquid's funding settlements on the hour (its rows come a few milliseconds late) before
+     matching them to a position's `funding_ts` (6.10, 6.14);
+  9. on the first deploy, check from the VM (`perps status --probe`) that OKX answers on port 443, that
+     Bybit's handshake connects (a 403 naming the region turns it off for the run, any other 403 is
+     retried), and whether Binance answers HTTP 451;
+  10. capture a day of Binance metrics samples beside `/futures/data/openInterestHist` from a machine
+      Binance answers, to settle `METRICS_KNOWN_AFTER_S` (the VERIFY of 6.16);
+  11. show Polymarket's "page 2 failed: ..." status note in health: the first page alone still holds the
+      100 busiest markets (6.15);
+  12. keep in mind that each Binance stream connect first sends one REST ping (weight 1, 6.14): a
+      reconnect loop must back off as the hub's does, so the pings never add up to a limit;
+  13. pass every late 1m bar to every book's `on_late_bar` and the shadow's: it is checked against the
+      stop in force when its minute began, so a stop that trailed up later no longer gives a spurious
+      close, and a fill carries `meta["late_gap"]` (6.10);
+  14. decide a late batch (a decision bar closed by a backfill) against the book state as of the boundary,
+      as the backtest does (6.18, requirement 2): fills, exits and funding that came in between must not
+      change that decision (the gate still runs again at the fill, 6.11);
+  15. read a late batch's inputs as of the boundary: `features.py` accepts a sample stamped up to 300 s
+      after `now` (`_MAX_FUTURE_S`, for clock skew), so a batch run seconds after the boundary could
+      otherwise read a ctx, book or liquidation from after it;
+  16. on the VM, check `config.yaml` for `stale_after_s.liquidations` and `blocked_retry_hours` before the
+      first start: both are refused as unknown (section 4, section 9).
 - **Venue switch** (`on_venue`): the contract of 6.14 (new BarStore, baseline and InputState, seeded from
   `store.bars(src=new)` plus REST to a new seam; `venue_switch` stale until ready).
 - **Decisions**: once per decision boundary, at `tf_end + grace_s` after every symbol was flushed, the
@@ -3068,21 +3248,23 @@ both.
   boundary's batch) and is decided in a batch of its own with the same result as of the end of its bar.
 - Revision 2.1 cases: the cost floor widens a tight 15m stop instead of rejecting it (and `plan_trade`
   then passes the cost check at the default costs); the fill-time widening and the retest-low stop; a
-  replayed 1m bar and a replayed funding settlement change nothing (`checked_t`, `funding_ts`); a late
-  bar takes a stop with the current stop, takes no partial and never raises `high_water`; a retest
-  limit with `expires_at <= T` never fills at T in a backtest; fixed windows block entries but never
-  move or close a position; `upcoming` returns None (never `[]`) when stale and `[]` when fresh and
-  empty; a missing event state fails closed; a foreign or other-version store raises `StoreError`
-  without being altered; `volume_z` scores the 15 minutes that end at the decision; the signed
-  extension does not penalise a long below the VWAP; `max_hold_trailing_h` applies only to proven
-  positions; a close for a vanished position is dropped and a duplicate close ignored.
+  replayed 1m bar and a replayed funding settlement change nothing (`checked_t`, `funding_ts`); a late bar
+  takes a stop with the stop in force when its minute began (the current stop until revision 2.5), takes
+  no partial and never raises `high_water`; a retest limit with `expires_at <= T` never fills at T in a
+  backtest; fixed windows block entries but never move or close a position; `upcoming` returns None (never
+  `[]`) when stale and `[]` when fresh and empty; a missing event state fails closed; a foreign or
+  other-version store raises `StoreError` without being altered; `volume_z` scores the 15 minutes that end
+  at the decision; the signed extension does not penalise a long below the VWAP; `max_hold_trailing_h`
+  applies only to proven positions; a close for a vanished position is dropped and a duplicate close
+  ignored.
 - Revision 2.2 cases: a `trend_flip` stop at or beyond the entry sets `trail_active`, so the position
-  earns the proven hold (12 hours in base), while a flip that only tightens a losing stop does not (out
-  at 4 hours); funding that uses up the margin is saved with its liquidation in one transaction, so a
-  failed write saves nothing, leaves the position open and unpaid with its `funding_ts` unchanged, and the
+  earns the proven hold (12 hours in base), while a flip that only tightens a losing stop does not (out at
+  4 hours); funding that uses up the margin is saved with its liquidation in one transaction, so a failed
+  write saves nothing, leaves the position open and unpaid with its `funding_ts` unchanged, and the
   replayed settlement settles once (with a fake store and with the real file); a Binance HTTP 403, from
-  REST or a handshake, is the WAF rate limit and never `Blocked`, waiting the `Retry-After` it sent
-  (delay-seconds, or an HTTP-date measured against `Date`) or else 120 s; `resample(seeded_5m, "10m",
+  REST or a handshake, is the WAF rate limit, waiting the `Retry-After` it sent (delay-seconds, or an
+  HTTP-date measured against `Date`) or else 120 s, unless its body names the region, which is `Blocked`
+  (the code since the live check; this file said never until revision 2.5); `resample(seeded_5m, "10m",
   until=U)` keeps the last 10m period before the seam although its last 5m bar is not out yet;
   `target_levels` counts only bars closed by the trigger bar's open (the 15m and 1h bars that close with
   it never lend it its own wick, and a forming bar from after now is never read); `FeedStatus.symbol`
@@ -3092,30 +3274,57 @@ both.
   stored after a decision's time never changes that decision's Snapshot; `clear_gap` closes, and returns,
   a derived period whose last minutes it confirms empty, but never one with a minute still forming or
   unaccounted for; the volume baseline scores a slot only against earlier days; `readiness(..., now=)`
-  judges only the bars closed by then; `exit_inputs(..., pcfg=)` reads the 1h trend with the settings'
-  EMA pair; the volume reason names the weekday and time in the Strategy's `tz`, and a zone it cannot read
-  is refused; only the prior day's high and low, the Asia range and the latest confirmed 15m swing are
+  judges only the bars closed by then; `exit_inputs(..., pcfg=)` reads the 1h trend with the settings' EMA
+  pair; the volume reason names the weekday and time in the Strategy's `tz`, and a zone it cannot read is
+  refused; only the prior day's high and low, the Asia range and the latest confirmed 15m swing are
   reclaim levels; at 00:00 on a Monday, and on a Monday that is the 1st, `target_levels` never reads the
   day that opens then, and a decision computed after midnight reads the same opens as on time;
   `stale_after_s.liquidations` is refused; the desk cuts each readiness item to 32 characters;
   `Book.close` takes only `end_of_data`, `risk_off` and `manual`, fills at the price moved against the
-  position and refuses an unusable price or time; `cancel_entries` journals each waiting entry, keeps the
-  waiting closes and keeps the ids used; a safety skip is journaled but leaves the level free, and the
-  used sentence names the earlier outcome and its local time; the decision plan is sized from the
-  snapshot price; a fill runs the gate again with the book's other waiting entries; a close that fills
-  inside an event window pays the event slippage; a used id stamped more than 300 s ahead is corrupt and
-  pruned, a row saved as the time alone still loads, and an entry that never fills keeps its id used with
-  its row naming the skip; `ShadowBook.fill_pending`, `on_bar_1m`, `on_late_bar` and `settle_funding`
-  return the outcomes they record; and the end-to-end replay, and both paths of the live/backtest
-  parity test, cancel the waiting entries in every blackout minute before that minute's fills (live as
-  the minute begins, before that boundary's decision run; the backtest in step 1b, after the boundary
-  was decided at the end of the minute before), and collect what `ShadowBook.fill_pending` returns.
+  position and refuses an unusable price or time; `cancel_entries` journals each waiting entry and keeps
+  the waiting closes (and, since revision 2.5, frees the ids for a safety code such as `event`, keeping
+  them used for any other); a safety skip is journaled but leaves the level free, and the used sentence
+  names the earlier outcome and its local time; the decision plan is sized from the snapshot price; a fill
+  runs the gate again with the book's other waiting entries; a close that fills inside an event window
+  pays the event slippage; a used id stamped more than 300 s ahead is corrupt and pruned, a row saved as
+  the time alone still loads, and an entry that never fills keeps its id used with its row naming the
+  skip; `ShadowBook.fill_pending`, `on_bar_1m`, `on_late_bar` and `settle_funding` return the outcomes
+  they record; and the end-to-end replay, and both paths of the live/backtest parity test, cancel the
+  waiting entries in every blackout minute before that minute's fills (live as the minute begins, before
+  that boundary's decision run; the backtest in step 1b, after the boundary was decided at the end of the
+  minute before), and collect what `ShadowBook.fill_pending` returns.
+- Revision 2.5 cases: a config that still sets `blocked_retry_hours` is refused; `news.rss_poll_s`
+  ships as 300 and `polymarket.url` as the keyset list, and the unknown-age gap stays 30 minutes with
+  5-minute polls but widens to 40 with 20-minute polls; `calendar_until()` is the end of the covered days
+  while the calendar is fresh and None when it is not, was never fetched, or the stored end is missing or
+  unreadable; the desk says `Nothing high-impact` `before Mon Dec 21 21:00 PST` when the calendar ends
+  within 7 days, `in the next 7 days` when it reaches past them, `New week's calendar not published yet`
+  past its days with no other source, and still uses the heartbeat's event past its days; on Bybit and
+  OKX alike a 403 is `Blocked` only when its body names the region, with and without a body and with both
+  websockets APIs (a WAF page is a `FeedError` the hub retries), and a proxy's 403 stays a `FeedError`
+  even with a body that names a country; an event cancel frees the trigger id, and every safety code
+  does, while any other code keeps it (in the book tests, in the end-to-end replay on a twin book, and on
+  both paths of the parity test); a queued entry reads "already queued an entry at this level at ..."
+  until it fills and "already traded this level at ..." after, each outcome keeps its own time, a row
+  still `queued` after a restart keeps the level used, and a row without `at` reads its `ts`;
+  `ShadowBook.fill_pending` takes `in_event` by keyword only and a shadow close inside a release window
+  pays the event slippage, at a trade or at the next bar's open; `Book.close` refuses a `ts` before the
+  position opened and keeps the waiting close; a fill whose gate or broker raises is journaled as skip
+  `shutdown` with the error's type and the first 200 characters of its text before the error goes on,
+  while a cancellation is not caught; a late bar is checked against the stop in force when its minute
+  began (no spurious close before a trail, the first stop's own reason through it, the trailed stop from
+  the minute the move took effect), the history keeps its newest 64 rows and a minute before them fills
+  nothing, a position saved before the history existed reads an unmoved stop as the initial one and a
+  moved one as unknown, a history that cannot be trusted fills nothing, and the real store keeps `stops`
+  through a restart.
 - No test is marked `xfail`: the 41 cases once kept as strict expected failures now pass as regular
   tests.
 
 ## 9. Deployment
 
-- `requirements.txt` adds `matplotlib`, `tzdata`, `defusedxml` (done).
+- `requirements.txt` adds `matplotlib`, `tzdata`, `defusedxml` (done), and since revision 2.5 needs
+  `websockets>=14`: a refused handshake then carries its body, which the region-block check of Bybit,
+  OKX and Binance reads (6.14).
 - The Dockerfile takes `ARG GIT_SHA` into `ENV CTMC_VERSION`; the workflow passes the commit (done).
 - `deploy/docker-compose.yml` adds a `perps` service (`python -m ctmc perps run`, same data volume,
   `restart: unless-stopped`, SIGINT stop, log limits, `mem_limit: 350m` on the 1 GiB VM). It ships with
@@ -3126,3 +3335,6 @@ both.
 - Keep `data/` on the VM's local disk (WAL needs shared memory; never Azure Files).
 - Before the first deploy, check from the VM which venues answer (`perps status --probe`); a US region
   normally reaches Hyperliquid only.
+- Before the first start, check the VM's `config.yaml` (it is not in git): delete
+  `stale_after_s.liquidations` and `blocked_retry_hours` if either is still set, since both are refused
+  as unknown settings (section 4) and the engine would not start.

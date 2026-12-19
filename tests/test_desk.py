@@ -835,11 +835,50 @@ def test_next_event_headline_and_polymarket_come_from_the_intel_file(tmp_path):
 
 
 def test_next_event_says_so_when_the_fresh_calendar_has_nothing_high_impact(tmp_path):
+    """The calendar covers only the New York days it answered for, so "nothing high-impact" is capped at
+    their end (Mon Dec 21 is the last day here: midnight after it in New York is 21:00 PST)."""
     rich(tmp_path)
     intel(tmp_path, week=CPI_WEEK[1:])                    # only a foreign bank holiday this week
     plain = build(tmp_path, NOW, settings(), vm=VM).plain
-    assert "Next event · Forex Factory\nNothing high-impact in the next 7 days" in plain
+    assert "Next event · Forex Factory\nNothing high-impact\nbefore Mon Dec 21 21:00 PST" in plain
+    assert "in the next 7 days" not in plain
     assert "Core PCE" not in plain                        # a fresh empty calendar beats the heartbeat's copy
+
+
+def test_next_event_says_seven_days_when_the_calendar_reaches_past_them(tmp_path):
+    rich(tmp_path)
+    late_holiday = dict(CPI_WEEK[1], date="2026-12-26T00:00:00-05:00")     # covered until Sun Dec 27 NY
+    intel(tmp_path, week=CPI_WEEK[1:] + [late_holiday])
+    plain = build(tmp_path, NOW, settings(), vm=VM).plain
+    assert "Next event · Forex Factory\nNothing high-impact in the next 7 days" in plain
+
+
+LAST_WEEK = [{"title": "Retail Sales m/m", "country": "USD", "date": "2026-12-15T08:30:00-05:00",
+              "impact": "High", "forecast": "", "previous": ""},
+             {"title": "Bank Holiday", "country": "JPY", "date": "2026-12-17T00:00:00-05:00", "impact": "Holiday",
+              "forecast": "", "previous": ""}]
+
+
+def test_next_event_past_the_calendar_says_the_new_week_is_not_published(tmp_path):
+    """A fresh answer about days that are over says nothing about the next ones: with no heartbeat event
+    and no event file the block says the new week's calendar is not out yet, never n/a or "nothing"."""
+    d = Desk(tmp_path)
+    d.health(intel=None)
+    d.done()
+    intel(tmp_path, week=LAST_WEEK)                       # covered until Fri Dec 18 00:00 New York
+    cfg = settings()
+    cfg["perps"]["events"] = {"file": str(tmp_path / "no-such-events.csv")}
+    plain = build(tmp_path, NOW, cfg, vm=VM).plain
+    assert "Next event · Forex Factory\nNew week's calendar not published yet" in plain
+    assert "Nothing high-impact" not in plain and "Next event · n/a" not in plain
+
+
+def test_next_event_past_the_calendar_still_uses_the_heartbeat(tmp_path):
+    rich(tmp_path)
+    intel(tmp_path, week=LAST_WEEK)
+    plain = build(tmp_path, NOW, settings(), vm=VM).plain
+    assert "Next event · Forex Factory\nCore PCE Price Index m/m\nSun Dec 20 09:30 PST · in 2d 0h" in plain
+    assert "not published" not in plain
 
 
 def test_market_intel_falls_back_to_the_engine_heartbeat(report_):

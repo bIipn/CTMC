@@ -198,6 +198,13 @@ def test_stale_after_s_lists_only_the_limits_something_reads():
     rejected({"stale_after_s": {"liquidations": 900}}, "perps setting stale_after_s.liquidations is unknown")
 
 
+def test_blocked_retry_hours_is_gone_and_refused():
+    """A source refused for the region stays off until restart (6.14), so no retry setting is read; a
+    config.yaml that still sets one is refused rather than silently ignored."""
+    assert "blocked_retry_hours" not in PERPS_DEFAULTS
+    rejected({"blocked_retry_hours": 6}, "perps setting blocked_retry_hours is unknown")
+
+
 @pytest.mark.parametrize("section, setting", [
     ({"variants": {"no_be": {"exits": {"breakeven_at": None}}}}, "exits.breakeven_at"),
     ({"variants": {"quick": {"exits": {"max_hold_trail_h": 4}}}}, "exits.max_hold_trail_h"),
@@ -688,6 +695,15 @@ def test_rss_takes_at_most_twenty_feeds():
     assert perps_section_config({"news": {"rss": []}})["news"]["rss"] == []
     rejected({"news": {"rss": twenty + ["https://feeds.example/x"]}}, "news.rss must be a list of at most 20 feed URLs")
     rejected({"news": {"rss": "https://feeds.example/a"}}, "news.rss must be a list")
+
+
+def test_news_and_polymarket_defaults():
+    """Headlines are polled every 5 minutes; Polymarket is read from the keyset list (6.15)."""
+    assert PERPS_DEFAULTS["news"]["rss_poll_s"] == 300
+    assert PERPS_DEFAULTS["polymarket"]["url"] == "https://gamma-api.polymarket.com/markets/keyset"
+    pcfg = perps_section_config({})
+    assert pcfg["news"]["rss_poll_s"] == 300
+    assert pcfg["polymarket"]["url"] == "https://gamma-api.polymarket.com/markets/keyset"
 
 
 POLL_FLOORS = [(("news", "calendar_poll_s"), 300), (("news", "rss_poll_s"), 30),

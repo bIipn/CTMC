@@ -38,6 +38,7 @@ MS = 1000
 T0 = 1_893_456_000                 # 2030-01-01 00:00:00 UTC: the injected clock
 T_MS = (T0 - 10) * MS              # a liquidation ten seconds before it
 CF_BODY = b"The Amazon CloudFront distribution is configured to block access from your country."
+CF_WAF_BODY = b"Request blocked. We can't connect to the server for this app or website at this time."
 CONTRACTS = {"BTC": "50", "ETH": "5", "SOL": "0.5"}     # half a coin on OKX: 0.01, 0.1 and 1 coin per contract
 MISSING = object()                 # a field left out of a hand-written row
 MAX_MESSAGE = 1_048_576            # characters the sources read from one message
@@ -606,20 +607,31 @@ def test_cancelling_the_stream_stops_the_pinger(venue):
 
 # --- failures ----------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("refusal", [
-    lambda: Refused(403, CF_BODY),                                     # newer API, CloudFront's geo page
-    lambda: Refused(403),                                              # newer API, no body
-    lambda: LegacyRefused(403, {"Server": "CloudFront"}),              # older API: never a body
-    lambda: real_refused(403, CF_BODY),
-    lambda: real_refused(403),
-    lambda: real_legacy_refused(403),
-], ids=["new-geo-body", "new-no-body", "old", "real-new-geo-body", "real-new-no-body", "real-old"])
-def test_bybit_handshake_refused_with_http_403_is_blocked(refusal):
+@pytest.mark.parametrize("refusal, kind", [
+    (lambda: Refused(403, CF_BODY), Blocked),                            # newer API, CloudFront's geo page
+    (lambda: real_refused(403, CF_BODY), Blocked),
+    (lambda: Refused(403, b"Restricted location: not available in your country"), Blocked),
+    (lambda: Refused(403, CF_WAF_BODY), FeedError),                      # a WAF or rate refusal: retried
+    (lambda: real_refused(403, CF_WAF_BODY), FeedError),
+    (lambda: Refused(403), FeedError),                                   # no body: nothing names the region
+    (lambda: real_refused(403), FeedError),
+    (lambda: LegacyRefused(403, {"Server": "CloudFront"}), FeedError),   # older API: never a body
+    (lambda: real_legacy_refused(403), FeedError),
+], ids=["geo-body", "real-geo-body", "restricted-location", "waf-body", "real-waf-body", "no-body",
+        "real-no-body", "old", "real-old"])
+def test_a_403_is_a_region_block_only_when_the_refusal_names_the_region(venue, refusal, kind):
+    """Both venues read a refused handshake through base.ws_error: a 403 is Blocked (off for the whole run)
+    only when its body names the region; any other 403 is a FeedError the hub retries, so a passing
+    CloudFront refusal never costs the run a liquidation source."""
     exc = refusal()
     connect = FakeConnect(refuse=exc)
-    with pytest.raises(Blocked, match=r"^bybit: blocked in this region \(HTTP 403\)$") as err:
-        run(source(VENUES["bybit"], connect=connect).stream_liquidations(["BTC"], print))
-    assert err.value.__cause__ is exc and connect.urls == [BYBIT_WS]
+    with pytest.raises(FeedError) as err:
+        run(source(venue, connect=connect).stream_liquidations(["BTC"], print))
+    assert type(err.value) is kind and err.value.__cause__ is exc
+    if kind is Blocked:
+        assert str(err.value) == f"{venue.name}: blocked in this region (HTTP 403)"
+    else:
+        assert str(err.value) == f"{venue.name}: websocket handshake failed (HTTP 403)"
 
 
 @pytest.mark.parametrize("refusal, kind", [
@@ -639,22 +651,13 @@ def test_refused_or_failed_handshakes_become_feed_errors(venue, refusal, kind):
     assert type(err.value) is kind and str(err.value).startswith(f"{venue.name}: ")
 
 
-def test_okx_403_is_blocked_only_when_the_refusal_names_the_region():
-    """OKX keeps base.ws_error's reading: only Bybit's CloudFront refusal is a 403 whatever its body."""
-    for refusal, kind in [(Refused(403, b"Restricted location: not available in your country"), Blocked),
-                          (LegacyRefused(403), FeedError), (Refused(403), FeedError)]:
-        with pytest.raises(FeedError) as err:
-            run(source(VENUES["okx"], connect=FakeConnect(refuse=refusal)).stream_liquidations(["BTC"], print))
-        assert type(err.value) is kind
-
-
-@pytest.mark.parametrize("refusal", [lambda: ProxyRefused(403), lambda: real_proxy_refused(403),
+@pytest.mark.parametrize("refusal", [lambda: ProxyRefused(403, CF_BODY), lambda: real_proxy_refused(403),
                                      lambda: InvalidProxyStatus(403)],
                          ids=["duck-typed", "real", "named-only"])
 def test_bybit_403_from_a_proxy_is_not_a_region_block(refusal):
-    """Spec 6.14: HTTP 403 from CloudFront = blocked. websockets 15 and later go through HTTPS_PROXY and
-    report a proxy's refusal with the same response.status_code; that 403 says nothing about the region,
-    so it is a FeedError the hub retries, never 'blocked in this region' (which lasts the whole run)."""
+    """websockets 15 and later go through HTTPS_PROXY and report a proxy's refusal with the same
+    response.status_code; that 403 says nothing about the region, even with a body that names one, so it
+    is a FeedError the hub retries, never 'blocked in this region' (which lasts the whole run)."""
     exc = refusal()
     connect = FakeConnect(refuse=exc)
     with pytest.raises(FeedError) as err:

@@ -60,6 +60,7 @@ _EPS_USD = 1e-9                # the margin check forgives float noise of a bill
 _KEEP_FINISHED = 1000          # combined rows kept for recent_positions
 _DAY_WINDOW_S = 49 * 3600      # closed pieces kept for day_net, counted back from the newest one
 _DAY_KEEP_MAX = 20_000
+_STOPS_KEPT = 64               # stop history rows kept per position (Position.stops), newest last
 _VENUE_MAX, _KIND_MAX, _TRIGGER_MAX, _BASIS_MAX, _BOOK_MAX = 64, 32, 128, 16, 64
 _EXTRA_KEYS, _EXTRA_KEY_MAX, _EXTRA_TEXT_MAX = 16, 32, 200      # bounds on a caller's extra meta for a close
 _OWN_META = frozenset({"r_usd", "cost_usd", "cost_r", "cap", "basis", "maker", "notional", "venue",
@@ -197,6 +198,44 @@ def _snapshot(pos: Position) -> dict:
 def _rollback(pos: Position, state: dict) -> None:
     pos.__dict__.clear()
     pos.__dict__.update(state)
+
+
+def _clean_stops(rows: Any) -> list[tuple[float, float, str]]:
+    """The readable tail of a saved stop history: rows of [time, positive stop, stop reason] in time order.
+    An unreadable or out-of-order row ends what can be trusted, so only the rows after it count."""
+    out: list[tuple[float, float, str]] = []
+    for row in rows if isinstance(rows, list) else []:
+        ok = isinstance(row, (list, tuple)) and len(row) == 3
+        when, stop = (_num(row[0]), _pos_num(row[1])) if ok else (None, None)
+        reason = row[2] if ok else None
+        if when is None or stop is None or reason not in STOP_REASONS or (out and when < out[-1][0]):
+            out = []
+            continue
+        out.append((when, stop, reason))
+    return out
+
+
+def _stop_history(pos: Position) -> list[tuple[float, float, str]] | None:
+    """When each stop was in force, oldest first; None when that cannot be known. A position saved before
+    the history existed has an empty one: an unmoved stop was then the initial stop from the open, a
+    moved one is unknown. A history whose newest row is not the current stop is not trusted."""
+    if not pos.stops:
+        if pos.stop == pos.initial_stop and pos.stop_reason == "stop_initial":
+            return [(float(pos.opened_at), float(pos.stop), "stop_initial")]
+        return None
+    rows = _clean_stops(pos.stops)
+    if not rows or rows[-1][1] != pos.stop:
+        return None
+    return rows
+
+
+def _stop_at(history: list[tuple[float, float, str]] | None, when: float) -> tuple[float, float, str] | None:
+    """The history row in force at `when` (the newest at or before it), or None when the history does not
+    reach back that far or is unknown."""
+    if not history:
+        return None
+    i = bisect.bisect_right([row[0] for row in history], when)
+    return history[i - 1] if i else None
 
 
 def _extend(pos: Position, s: int, best: float, worst: float) -> None:
@@ -531,6 +570,8 @@ class PerpsPaperBroker:
             pos.checked_t = int(pos.checked_t)
             if not isinstance(pos.meta, dict):
                 pos.meta = {}
+            if not isinstance(pos.stops, list):
+                pos.stops = []             # read as a history that is not known (_stop_history)
         open_ids = {pos.id for pos in mine.values()}
         groups: dict[str, list[ClosedTrade]] = {}
         for trade in trades:
@@ -621,7 +662,7 @@ class PerpsPaperBroker:
             liq_price=liq, r_usd=loss, r_dist=abs(fill - stop), qty0=qty, fees_paid=fee, high_water=fill,
             low_water=fill, partial_px=target, partial_pct=pct, score=score if score is not None else 0.0,
             kind=kind, trigger_id=_clean(getattr(setup, "trigger_id", ""), _TRIGGER_MAX),
-            venue=_clean(venue, _VENUE_MAX),
+            venue=_clean(venue, _VENUE_MAX), stops=[[when, stop, "stop_initial"]],
             meta={"cost_usd": _num(plan.cost_usd), "cost_r": _num(plan.cost_r), "cap": _num(plan.cap),
                   "basis": _clean(plan.basis, _BASIS_MAX), "level": _num(getattr(setup, "level", None)),
                   "target": _num(getattr(setup, "target", None)), "maker": plan.maker is True,
@@ -640,8 +681,11 @@ class PerpsPaperBroker:
                   late: bool = False) -> list[ClosedTrade]:
         """Check a closed 1m bar against the position, worst case first (spec 6.10). A minute already
         processed is skipped, so a replay changes nothing; the minute that holds a live fill is left to the
-        ticks after the fill. A late bar (from a backfilled gap) is checked against the current stop and
-        liquidation price, takes no partial and moves only the worst water mark."""
+        ticks after the fill. A late bar (from a backfilled gap) is checked against the stop in force when
+        its minute began (Position.stops; the open's time for the minute of the fill) and the current
+        liquidation price, takes no partial and moves only the worst water mark. When that stop cannot be
+        known (a history cut to its newest 64 rows, or a position saved before the history existed whose
+        stop has moved), the late bar fills nothing and a warning is logged."""
         pos = self.positions.get(symbol)
         prices = _bar_prices(bar)
         when = _num(ts)
@@ -669,16 +713,23 @@ class PerpsPaperBroker:
                   in_event: bool) -> list[ClosedTrade]:
         if t < pos.opened_at // 60 * 60:
             return []
+        then = _stop_at(_stop_history(pos), max(float(t), pos.opened_at))
         snap = _snapshot(pos)
         moved = s * (pos.low_water - worst) > 0
         if moved:
             pos.low_water = worst        # a favourable extreme seen late never unlocks a breakeven or trail
-        out = self._outcome(pos, s, o, worst, best, in_event, False)
+        out = None
+        if then is None:
+            log.warning("book %s %s: the stop in force at the late minute %d is not known; that bar fills "
+                        "nothing", self.variant, pos.symbol, t)
+        else:
+            out = self._outcome(pos, s, o, worst, best, in_event, False, stop=then[1])
         if out is None:
             if moved:
                 self._save(pos, snap)
             return []
-        return [self._take(pos, snap, out, when, {"late_gap": True})]
+        return [self._take(pos, snap, out, when, {"late_gap": True},
+                           stop_reason=then[2] if then is not None else None)]
 
     def check_tick(self, symbol: str, lo: float, hi: float, ts: float, in_event: bool = False) -> list[ClosedTrade]:
         """Check the low and high traded since the previous check with the bar rules (the touched price in
@@ -718,12 +769,15 @@ class PerpsPaperBroker:
         return self._fill(pos, snap, pos.liq_price, when, "liquidation", 1.0, 0.0, liquidation=True)
 
     def _outcome(self, pos: Position, s: int, o: float | None, adverse: float, favourable: float,
-                 in_event: bool, partial: bool) -> tuple[str, float, float, dict | None] | None:
+                 in_event: bool, partial: bool,
+                 stop: float | None = None) -> tuple[str, float, float, dict | None] | None:
         """The one fill a price check causes, worst case first (spec 6.10 check_bar order), as (kind, price,
-        fraction, extra meta), or None. `o` is the bar's open, or None for a tick range."""
+        fraction, extra meta), or None. `o` is the bar's open, or None for a tick range; `stop` is the stop
+        to check (a late bar's stop in force then), the current one by default."""
         if not pos.margin > 0:                     # funding used up the margin: nothing holds the position
             return ("liquidation", o if o is not None else adverse, 1.0, {"funding_exhausted": True})
-        liq, stop = pos.liq_price, pos.stop
+        liq = pos.liq_price
+        stop = pos.stop if stop is None else stop
         slip = self._stop_slip * (self._event_mult if in_event else 1.0)
         if o is not None:
             if _through(s, o, liq):                                        # 1. opens at or through liquidation
@@ -746,14 +800,16 @@ class PerpsPaperBroker:
             return ("partial", target, min(1.0, pos.partial_pct * pos.qty0 / pos.qty), None)
         return None
 
-    def _take(self, pos: Position, snap: dict, out: tuple, ts: float, extra: dict | None = None) -> ClosedTrade:
+    def _take(self, pos: Position, snap: dict, out: tuple, ts: float, extra: dict | None = None,
+              stop_reason: str | None = None) -> ClosedTrade:
         kind, px, fraction, more = out
         meta = dict(extra or {})
         meta.update(more or {})
         if kind == "liquidation":
             return self._fill(pos, snap, px, ts, "liquidation", 1.0, 0.0, liquidation=True, extra=meta)
         if kind == "stop":
-            reason = pos.stop_reason if pos.stop_reason in STOP_REASONS else "stop_initial"
+            reason = stop_reason if stop_reason is not None else pos.stop_reason
+            reason = reason if reason in STOP_REASONS else "stop_initial"
             return self._fill(pos, snap, px, ts, reason, 1.0, self._taker, extra=meta)
         pos.partial_done = True
         reason = "take_profit" if fraction >= _FULL else "partial"
@@ -797,10 +853,12 @@ class PerpsPaperBroker:
     def apply(self, symbol: str, actions: list[Action], ts: float) -> bool:
         """Apply the exit manager's stop moves and flags; True when the position changed (saved once).
         A move that loosens the stop, or is not strictly on the losing side of the last price checked, is
-        ignored. Close actions are the Book's to queue. `ts` is not needed: the last price carries its time.
-        A `stop_trail` move starts the trail (trail_active), and so does a `trend_flip` move that leaves the
-        stop at or beyond the entry (long: stop >= entry): that stop has proven the trade, as a trail there
-        would, so the exit manager allows the longer hold. A flip that only tightens a losing stop does not."""
+        ignored. Close actions are the Book's to queue. A stop that moves is added to Position.stops (the
+        newest 64 rows kept) from the later of `ts` and the last price's time, never before the history's
+        newest row, so a late bar can be checked against the stop in force then. A `stop_trail` move starts
+        the trail (trail_active), and so does a `trend_flip` move that leaves the stop at or beyond the entry
+        (long: stop >= entry): that stop has proven the trade, as a trail there would, so the exit manager
+        allows the longer hold. A flip that only tightens a losing stop does not."""
         acts = list(actions)
         for act in acts:
             kind, reason = getattr(act, "kind", None), getattr(act, "reason", None)
@@ -815,6 +873,7 @@ class PerpsPaperBroker:
         pos = self.positions.get(symbol)
         if pos is None:
             return False
+        when = _num(ts)
         s = sign(pos.side)
         snap = _snapshot(pos)
         changed = refused = False
@@ -832,6 +891,9 @@ class PerpsPaperBroker:
             if s * (price - pos.stop) < 0 or adverse is None or s * (adverse - price) <= 0:
                 refused = True             # looser, no price checked yet, or at or beyond the last price
                 continue
+            history = [list(row) for row in _stop_history(pos) or []]
+            since = max(x for x in (last[2], when, history[-1][0] if history else None) if x is not None)
+            pos.stops = (history + [[since, price, act.reason]])[-_STOPS_KEPT:]     # a new list: rollback-safe
             pos.stop = price
             pos.stop_reason = act.reason
             if act.reason == "stop_trail" or (act.reason == "trend_flip" and s * (price - pos.entry) >= 0):

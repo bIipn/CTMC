@@ -1160,17 +1160,24 @@ def _source_label(source: Any) -> str:
 
 def _event_block(ctx: SimpleNamespace) -> str:
     """The next high-impact US release: the intel file, else the engine's heartbeat, else the event file.
-    Three short lines (label and source, title, time and countdown) so a phone never wraps them."""
+    Three short lines (label and source, title, time and countdown) so a phone never wraps them. A fresh
+    calendar with nothing high-impact says how far it reaches; one whose days are over says the new week
+    is not published yet when neither other source has an event."""
     now = ctx.now
-    event, source = None, ""
+    event, source, unpublished = None, "", False
     monitor = _news(ctx)
     if monitor is not None:
         rows = monitor.upcoming(now, hours=168)
+        until = monitor.calendar_until()                  # the end of the days the fresh calendar covers
         if rows is not None:
             future = [r for r in rows if _num(r.get("ts")) is not None and r["ts"] >= now]
             if not future:
+                if until is not None and until < now + 7 * 86400:      # Forex Factory publishes one week
+                    return f"<b>Next event</b> · Forex Factory\nNothing high-impact\nbefore {_stamp(until, ctx.zone)}"
                 return "<b>Next event</b> · Forex Factory\nNothing high-impact in the next 7 days"
             event, source = future[0], "forexfactory"
+        elif until is not None and now >= until:
+            unpublished = True                            # fresh, but about days that are over
     if event is None:
         candidate = _intel(ctx).get("next_event")
         if isinstance(candidate, Mapping) and _between(candidate.get("ts"), now, now + 30 * 86400) \
@@ -1186,6 +1193,8 @@ def _event_block(ctx: SimpleNamespace) -> str:
         if future:
             event, source = future[0], "file"
     if event is None:
+        if unpublished:
+            return "<b>Next event</b> · Forex Factory\nNew week's calendar not published yet"
         return "<b>Next event</b> · n/a"
     ts = float(event["ts"])
     return (f"<b>Next event</b> · {_source_label(source)}\n{_esc(event.get('title'), 80) or 'title n/a'}\n"

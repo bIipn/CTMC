@@ -1236,6 +1236,20 @@ class NewsMonitor:
             raise _Unreadable("the stored calendar coverage")
         return end
 
+    def calendar_until(self) -> float | None:
+        """The end of the New York days the last good calendar answer covered, while that answer is fresh.
+
+        None when the calendar is not fresh (never fetched, or older than stale_after_s["calendar"] on this
+        monitor's clock), when no answer saved the end, or when it cannot be read. upcoming() answers None
+        from this moment on; the desk uses it to say how far "nothing high-impact" actually reaches.
+        """
+        if not self._fresh("calendar"):
+            return None
+        try:
+            return self._calendar_end()
+        except (sqlite3.Error, _Unreadable):
+            return None
+
     def upcoming(self, now: float, hours: float = 24) -> list[dict] | None:
         """Stored events with now - after_min <= ts <= now + hours, oldest first; None = unknown.
 

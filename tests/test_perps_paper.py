@@ -654,18 +654,108 @@ def test_check_bar_without_a_position_or_a_usable_time_does_nothing():
 # ---------------------------------------------------------------------------------------------- #
 # late bars
 
-@pytest.mark.parametrize("side", SIDES)
-def test_late_bar_takes_the_current_stop_and_marks_the_gap(side):
-    store = FakeStore()
-    b, _ = opened(side, store)
+def trailed(side: str, store=None):
+    """A position whose stop trailed from -2 to -1 at T0 + 660, after a quiet minute ending then."""
+    b, pos = opened(side, store)
     assert b.check_bar("BTC", quiet_bar(side, T0 + 600), float(T0 + 660)) == []
     assert b.apply("BTC", [Action("move_stop", "stop_trail", at(side, -1.0))], float(T0 + 660))
-    # a minute from the gap, between the first stop and the current one
-    [t] = b.check_bar("BTC", mbar(side, T0 + 120, 0.0, 0.5, -1.5, -0.2), float(T0 + 700), late=True)
-    stop = at(side, -1.0)
-    assert t.reason == "stop_trail" and t.meta["late_gap"] is True and t.closed_at == T0 + 700
+    return b, pos
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_late_bar_takes_the_stop_in_force_when_its_minute_began_and_marks_the_gap(side):
+    store = FakeStore()
+    b, pos = trailed(side, store)
+    assert pos.stops == [[T0, at(side, -2.0), "stop_initial"], [T0 + 660, at(side, -1.0), "stop_trail"]]
+    # a minute from the gap before the trail, between the first stop and the current one: no spurious close
+    n = len(store.calls)
+    assert b.check_bar("BTC", mbar(side, T0 + 120, 0.0, 0.5, -1.5, -0.2), float(T0 + 700), late=True) == []
+    assert pos.qty == 10.0 and pos.low_water == at(side, -1.5) and store.names()[n:] == ["update_position"]
+    # the same minute through the first stop closes at that stop, with its reason
+    [t] = b.check_bar("BTC", mbar(side, T0 + 180, 0.0, 0.5, -2.5, -0.2), float(T0 + 701), late=True)
+    stop = at(side, -2.0)
+    assert t.reason == "stop_initial" and t.meta["late_gap"] is True and t.closed_at == T0 + 701
     assert t.exit == pytest.approx(stop - sgn(side) * max(SLIP * stop, OVER * 0.5))
     assert store.calls[-1][0] == "close_position" and store.calls[-1][1].meta["late_gap"] is True
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_late_bar_from_the_minute_the_trail_took_effect_takes_the_trailed_stop(side):
+    b, _ = trailed(side)
+    [t] = b.check_bar("BTC", mbar(side, T0 + 660, 0.0, 0.5, -1.5, -0.2), float(T0 + 760), late=True)
+    stop = at(side, -1.0)
+    assert t.reason == "stop_trail" and t.meta["late_gap"] is True
+    assert t.exit == pytest.approx(stop - sgn(side) * max(SLIP * stop, OVER * 0.5))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_stop_move_is_recorded_from_the_last_price_and_never_before_the_previous_row(side):
+    b, pos = opened(side)
+    b.check_bar("BTC", quiet_bar(side, T0 + 600), float(T0 + 660))
+    assert b.apply("BTC", [Action("move_stop", "stop_breakeven", at(side, -1.5))], float(T0 + 600))
+    assert pos.stops[-1] == [T0 + 660, at(side, -1.5), "stop_breakeven"]       # the last price's time wins
+    b.check_tick("BTC", *span(side, 0.4, 0.6), float(T0 + 700))
+    assert b.apply("BTC", [Action("move_stop", "stop_trail", at(side, -1.2))], float(T0 + 720))
+    assert pos.stops[-1] == [T0 + 720, at(side, -1.2), "stop_trail"]
+    assert [row[0] for row in pos.stops] == [T0, T0 + 660, T0 + 720]
+    # a refused move (looser) records nothing
+    assert not b.apply("BTC", [Action("move_stop", "stop_trail", at(side, -1.8))], float(T0 + 730))
+    assert len(pos.stops) == 3
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_the_stop_history_keeps_its_newest_64_rows_and_an_older_late_minute_fills_nothing(side, caplog):
+    store = FakeStore()
+    b, pos = opened(side, store)
+    for i in range(70):                                       # the stop tightens a little every minute
+        t = T0 + 60 * (i + 1)
+        b.check_bar("BTC", mbar(side, t, 0.0, 0.5, 0.0, 0.5), float(t + 60))
+        assert b.apply("BTC", [Action("move_stop", "stop_trail", at(side, -2.0 + 0.01 * (i + 1)))], float(t + 60))
+    assert len(pos.stops) == 64 and pos.stops[0][0] == T0 + 60 * 8 and pos.stops[-1][1] == pos.stop
+    assert store.calls[-1][1].stops == pos.stops                              # saved with the position
+    caplog.set_level(logging.WARNING, logger="ctmc.perps.paper")
+    n = len(store.calls)
+    # a minute before the oldest row kept: its stop is not known, so nothing fills, even far through
+    assert b.check_bar("BTC", mbar(side, T0 + 120, 0.0, 0.5, -3.0, -2.5), float(T0 + 4300), late=True) == []
+    assert pos.qty == 10.0 and pos.low_water == at(side, -3.0) and store.names()[n:] == ["update_position"]
+    assert "is not known" in caplog.text
+    # a minute the history covers is checked against its own stop
+    [t] = b.check_bar("BTC", mbar(side, T0 + 60 * 9, 0.0, 0.5, -3.0, -2.5), float(T0 + 4301), late=True)
+    stop = at(side, -1.92)                                    # moved at T0 + 540, when this minute began
+    assert t.reason == "stop_trail" and t.exit == pytest.approx(stop - sgn(side) * max(SLIP * stop, OVER * 1.08))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_a_position_saved_before_the_stop_history_existed(side):
+    # unmoved: the stop was the initial stop from the open; moved: unknown, so a late bar fills nothing
+    b, pos = opened(side)
+    pos.stops = []
+    [t] = b.check_bar("BTC", mbar(side, T0 + 120, 0.0, 0.5, -3.0, -2.5), float(T0 + 700), late=True)
+    assert t.reason == "stop_initial"
+    b, pos = trailed(side)
+    pos.stops = []
+    assert b.check_bar("BTC", mbar(side, T0 + 120, 0.0, 0.5, -3.0, -2.5), float(T0 + 700), late=True) == []
+    assert pos.qty == 10.0
+    # its next move starts a history from then: a later minute is known again, an earlier one is not
+    b.check_bar("BTC", quiet_bar(side, T0 + 660), float(T0 + 720))
+    assert b.apply("BTC", [Action("move_stop", "stop_trail", at(side, -0.9))], float(T0 + 720))
+    assert pos.stops == [[T0 + 720, at(side, -0.9), "stop_trail"]]
+    assert b.check_bar("BTC", mbar(side, T0 + 180, 0.0, 0.5, -3.0, -2.5), float(T0 + 800), late=True) == []
+    [t] = b.check_bar("BTC", mbar(side, T0 + 720, 0.0, 0.5, -1.0, -0.95), float(T0 + 801), late=True)
+    assert t.reason == "stop_trail"
+
+
+@pytest.mark.parametrize("stops", [
+    [[T0, 98.0, "stop_initial"], [T0 + 660, 97.5, "stop_trail"]],           # does not end at the current stop
+    [[T0, 98.0, "stop_initial"], ["soon", 99.0, "stop_trail"]],              # an unreadable newest row
+    [[T0 + 700, 98.0, "stop_initial"], [T0 + 660, 99.0, "stop_trail"]],     # out of order
+    "not a list",
+])
+def test_a_stop_history_that_cannot_be_trusted_fills_nothing_before_its_trusted_rows(stops):
+    b, pos = trailed("long")
+    pos.stops = stops
+    assert b.check_bar("BTC", mbar("long", T0 + 120, 0.0, 0.5, -3.0, -2.5), float(T0 + 700), late=True) == []
+    assert pos.qty == 10.0
 
 
 @pytest.mark.parametrize("side", SIDES)
@@ -1789,6 +1879,7 @@ def test_real_store_holds_what_the_broker_did_and_a_restart_carries_on_unchanged
         realized, free = first.realized, first.free_margin()
     assert before.qty == pytest.approx(5.0) and before.partial_done and before.breakeven_done
     assert before.stop == 100.0 and before.stop_reason == "stop_breakeven"
+    assert before.stops == [[T0, at(side, -2.0), "stop_initial"], [T0 + 3600, 100.0, "stop_breakeven"]]
     assert before.checked_t == T0 + 60 and before.funding_ts == T0 + 3600
     assert before.funding_paid == pytest.approx(5 * at(side, 3.2) * FUNDING_RATE)
     assert before.margin == pytest.approx(50.0 - before.funding_paid)

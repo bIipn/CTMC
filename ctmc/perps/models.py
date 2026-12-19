@@ -354,6 +354,9 @@ class Position:
     funding_ts: float = 0.0          # time of the last funding settlement applied (a replay never pays twice)
     checked_t: int = 0               # open time of the last 1m bar check_bar processed (a replay never re-checks)
     meta: dict = field(default_factory=dict)
+    # [[time, stop, stop reason], ...] oldest first: the stop in force from each time on, the open's first,
+    # the newest 64 kept; a late bar is checked against the stop in force when its minute began (6.10)
+    stops: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Rows saved before these fields existed (or with the old 0.0 defaults) restore correctly.

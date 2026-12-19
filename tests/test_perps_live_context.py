@@ -168,7 +168,7 @@ def test_polymarket_legacy_answer_fills_the_groups(tmp_path):
     day stay out (6.15); the Fed cut market gives fed_cut_next."""
     seen: list[httpx.Request] = []
     clock = Clock(utc(2026, 12, 18, 16, 57))
-    cfg = pm_cfg()
+    cfg = dict(pm_cfg(), url="https://gamma-api.polymarket.com/markets")    # the legacy list, set by hand
     watch = PolymarketWatch(cfg, web({cfg["url"]: raw("perps_live_polymarket_markets.json")}, seen),
                             tmp_path / "perps-intel.sqlite", clock=clock)
     assert run(watch.poll()) == 3
@@ -202,6 +202,7 @@ def test_polymarket_full_keyset_page_follows_its_real_cursor(tmp_path):
     seen: list[httpx.Request] = []
     clock = Clock(utc(2026, 12, 18, 16, 58))
     cfg = pm_cfg()
+    assert cfg["url"] == "https://gamma-api.polymarket.com/markets/keyset"   # the default since revision 2.5
     watch = PolymarketWatch(cfg, web({cfg["url"]: answer}, seen), tmp_path / "perps-intel.sqlite", clock=clock)
     assert run(watch.poll()) == 5
     assert [dict(r.url.params) for r in seen] == [PARAMS, {**PARAMS, "after_cursor": keyset["next_cursor"]}]

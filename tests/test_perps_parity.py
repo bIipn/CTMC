@@ -413,7 +413,7 @@ class Desk:
                 self.journal.append((book.name, sym, "opened", copy.deepcopy(pos)))
             for trade in res.closed:
                 self.journal.append((book.name, sym, "closed", copy.deepcopy(trade)))
-        self.shadow_out.extend(copy.deepcopy(self.shadow.fill_pending(sym, px, ts, bar=bar)))
+        self.shadow_out.extend(copy.deepcopy(self.shadow.fill_pending(sym, px, ts, bar=bar, in_event=in_event)))
 
     def tick(self, sym: str, px: float, ts: float) -> None:
         for book in self.books:
@@ -930,7 +930,8 @@ def test_an_entry_still_waiting_when_the_event_window_opens_is_cancelled_in_both
     """6.18 step 1b and 6.21: in every minute whose event state is a blackout (fixed windows count),
     every book's cancel_entries runs before that minute's fills. The retest book's BTC limit, queued at
     13:10, still waits when the 13:25 window opens: both paths journal it cancelled at 13:25, it never
-    expires inside the window, and nothing opens inside it."""
+    expires inside the window, nothing opens inside it, and the cancel frees its id (`event` is a safety
+    code)."""
     window = (S + 25 * 60, S + 50 * 60)
 
     def inside(ts: float) -> bool:
@@ -941,6 +942,9 @@ def test_an_entry_still_waiting_when_the_event_window_opens_is_cancelled_in_both
         cancelled = [(book, sym, d.ts) for book, sym, d in decisions if d.reason == CANCELLED]
         assert cancelled == [("retest", "BTC", window[0])]
         assert all(d.action == "skip" and d.code == "event" for _, _, d in decisions if d.reason == CANCELLED)
+        (tid,) = [d.trigger_id for _, _, d in decisions if d.reason == CANCELLED]
+        retest = next(b for b in desk.books if b.name == "retest")
+        assert tid and not retest.used(tid, window[0])
         assert not any(d.code == "expired" and inside(d.ts) for _, _, d in decisions)
         assert not any(kind == "opened" and inside(obj.opened_at) for _, _, kind, obj in desk.journal)
 

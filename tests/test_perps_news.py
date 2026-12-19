@@ -490,6 +490,35 @@ def test_upcoming_is_none_past_the_days_the_last_answer_covered(tmp_path):
     mon.close()
 
 
+def test_calendar_until_is_the_end_of_the_covered_days_while_the_calendar_is_fresh(tmp_path):
+    """calendar_until() is where upcoming() turns to None: the midnight after the last New York day the
+    last good answer covered. Never fetched, stale, missing or unreadable: None (unknown)."""
+    path = tmp_path / "perps-intel.sqlite"
+    clock = Clock(datetime(2026, 12, 18, 9, 0, tzinfo=NY).timestamp())
+    web = Web({CAL_URL: (500, "down")})
+    mon = monitor(tmp_path, web, clock)
+    assert mon.calendar_until() is None                                      # never fetched
+    assert run(mon.poll_calendar()) == 0 and mon.calendar_until() is None   # a failed poll saves nothing
+    web.routes[CAL_URL] = (200, json.dumps(WEEK))                            # rows Mon Dec 14 .. Fri Dec 18
+    assert run(mon.poll_calendar()) == 6
+    covered_end = datetime(2026, 12, 19, tzinfo=NY).timestamp()
+    assert mon.calendar_until() == covered_end
+    assert mon.upcoming(covered_end - 1) == [] and mon.upcoming(covered_end) is None
+    reader = NewsMonitor(ncfg(), None, path, clock=clock)                    # the desk reads the same answer
+    assert reader.calendar_until() == covered_end
+    raw = sqlite3.connect(path, isolation_level=None)
+    raw.execute("DELETE FROM news_meta WHERE key = 'calendar_until'")        # a file from before the key existed
+    assert mon.calendar_until() is None and mon.upcoming(covered_end - 1) == []
+    raw.execute("INSERT OR REPLACE INTO news_meta (key, value) VALUES ('calendar_until', 'soon')")
+    assert mon.calendar_until() is None and reader.calendar_until() is None
+    raw.close()
+    assert run(mon.poll_calendar()) == 6 and mon.calendar_until() == covered_end
+    clock.now += PERPS_DEFAULTS["stale_after_s"]["calendar"] + 1             # the last good answer is stale
+    assert mon.calendar_until() is None and reader.calendar_until() is None
+    reader.close()
+    mon.close()
+
+
 @pytest.mark.parametrize("over, words", [
     ({"after_min": -1}, "after_min"),
     ({"after_min": float("nan")}, "after_min"),
@@ -892,6 +921,21 @@ def test_items_first_seen_after_a_feed_gap_are_not_counted(tmp_path):
     assert mon.features("BTC", clock.now)["count_1h"] == 1                  # back to normal polling: counted
 
 
+@pytest.mark.parametrize("rss_poll_s, fresh", [(300, False), (1200, True)], ids=["default-5min", "slow-20min"])
+def test_the_unknown_age_gap_is_thirty_minutes_or_two_poll_intervals(tmp_path, rss_poll_s, fresh):
+    """An item first seen after a feed was silent longer than max(30 min, 2 x rss_poll_s) is of unknown
+    age. With the 5-minute default the gap stays 30 minutes; a 20-minute poll widens it to 40."""
+    web = Web({FEED_A: (200, rss(A1)), FEED_B: (200, atom(B1))})
+    clock = Clock(T0)
+    mon = monitor(tmp_path, web, clock, rss_poll_s=rss_poll_s)
+    run(mon.poll_headlines())
+    web.routes[FEED_A] = (200, rss(A3, A1))
+    clock.now = T0 + 35 * M                                                  # both feeds silent for 35 minutes
+    assert run(mon.poll_headlines()) == 1
+    assert mon.recent(1)[0]["fresh"] is fresh
+    assert mon.features("BTC", clock.now)["count_1h"] == (1 if fresh else 0)
+
+
 def test_max_items_keeps_the_newest_and_never_re_adds_pruned_items(tmp_path):
     old = [item(f"Old headline {n}", f"old-{n}") for n in range(1, 9)]
     new = [item(f"New headline {n}", f"new-{n}") for n in range(1, 6)]
@@ -1278,8 +1322,8 @@ def test_run_survives_a_crashing_poll_and_keeps_its_intervals(tmp_path):
     crashed = seen["calendar"]
     assert not crashed.ok and "RuntimeError" in crashed.detail and "calendar parser bug" in crashed.detail
     assert calendar_calls == [T0, T0 + 60]                                   # retried a minute later, then every 6 h
-    assert slept == [60, 120, 180, 180, 180, 180]
-    assert [str(r.url) for r in web.requests].count(FEED_A) == 5            # headlines kept their 3-minute pace
+    assert slept == [60, 240, 300, 300, 300, 300]
+    assert [str(r.url) for r in web.requests].count(FEED_A) == 5            # headlines kept their 5-minute pace
     assert status(mon)["calendar"].ok and mon.upcoming(clock.now) is not None
 
 
@@ -1312,7 +1356,7 @@ def test_run_waits_out_a_retry_after_then_backs_off_on_errors(tmp_path):
         run(mon.run())
     assert calls == [T0, T0 + 1800, T0 + 1800 + 120]                        # the wait, then 60 s doubling
     assert status(mon)["calendar"].ok
-    assert all(0 < s <= 180 for s in slept)                                  # headlines kept polling meanwhile
+    assert all(0 < s <= 300 for s in slept)                                  # headlines kept polling meanwhile
 
 
 def test_run_stops_when_cancelled(tmp_path):
@@ -1418,7 +1462,7 @@ def test_a_restart_keeps_the_wait_a_source_asked_for(tmp_path):
     with pytest.raises(Stop):
         run(again.run())
     assert CAL_URL not in web.urls() and FEED_B not in web.urls()            # both still inside their 30 minutes
-    assert web.urls().count(FEED_A) >= 5                                     # the healthy feed kept its pace
+    assert web.urls().count(FEED_A) >= 4                                     # the healthy feed kept its pace
     web.routes[CAL_URL] = (200, json.dumps(WEEK))
     web.routes[FEED_B] = (200, atom(B1))
     web.requests.clear()

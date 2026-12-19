@@ -10,13 +10,16 @@ Choices the spec leaves open (each the cautious reading):
     it is journaled like note_skip and the level stays free, since nothing was decided on the setup's
     merits. Every other outcome of consider() uses the id up (an entry queued; a filter, kind, stop, room,
     plan or gate refusal), so one setup id gets one decision per book until it re-arms.
-  * The saved row of a used id (kv `trigger_ids:<book>`, {id: {"ts": time, "outcome": ...}}) keeps the
-    outcome too: "enter" once an entry is queued, else the skip code. A queued entry that ends without a
-    fill (moved, margin, a gate refusal at the fill, expired, cancelled, dropped) keeps its id used, and
-    its row then names that skip code. The `used` skip says what happened: "already traded this level",
-    "already skipped this level at 13:50 (score)" (the time in pcfg["timezone"]), or "already decided this
-    level" for an old row saved as the time alone. A row stamped more than 300 s after now is corrupt: it
-    never counts and is pruned by the next decision, use or rearm (so it cannot count later either).
+  * The saved row of a used id (kv `trigger_ids:<book>`, {id: {"ts": time used, "outcome": ..., "at":
+    outcome time}}) keeps the outcome and when it happened: "queued" while an entry waits, "enter" once it
+    filled, else the skip code. A queued entry that ends without a fill (moved, margin, a gate refusal at
+    the fill, expired, dropped, a fill that raised) keeps its id used, and its row then names that skip
+    code. The `used` skip says what happened: "already queued an entry at this level at 13:50", "already
+    traded this level at 13:51", "already skipped this level at 13:50 (score)" (times in pcfg["timezone"]),
+    or "already decided this level" for an old row saved as the time alone. A row still "queued" after a
+    restart is an entry that never filled (waiting orders are not restored); it stays used. A row stamped
+    more than 300 s after now is corrupt: it never counts and is pruned by the next decision, use or rearm
+    (so it cannot count later either).
   * A price that is not a positive number at the decision is a `price_unknown` skip (after passes_variant),
     before any stop is widened from it. The decision plan is sized from that price (plan_trade's price=).
   * Room is measured with its sign (`s * (target - price) / |price - stop|`): a fill already past the target
@@ -31,8 +34,13 @@ Choices the spec leaves open (each the cautious reading):
   * fill_pending's in_event only touches a queued close: its slippage is entry_slippage_bps x
     event_slip_mult (plus half the spread, not scaled). Entries are never planned for an event window (6.8).
   * cancel_entries (called each minute while the event state's blackout is on) journals every waiting entry
-    as a final skip and keeps its id used; waiting closes stay. close() is the immediate close for
-    end_of_data, risk_off and manual, at the queued close's fill rule; it drops a close still waiting.
+    as a final skip; waiting closes stay. A safety code (`event`, the default) frees each id, as a safety
+    skip at the decision would, so the level can trade once the window is over; any other code keeps the
+    ids used. close() is the immediate close for end_of_data, risk_off and manual, at the queued close's
+    fill rule; it drops a close still waiting, and refuses a ts before the position opened (ValueError,
+    nothing changed, a waiting close stays).
+  * An entry fill leaves `pending` before the gate and the broker run; if either raises, the entry is
+    journaled as skip `shutdown` (its id stays used) and the error goes on to the caller.
   * Used trigger ids are pruned after 48 h, or after trigger_ttl_h when that is longer, so pruning never
     re-arms an id early. An id that is not `symbol:side:kind:level` only re-arms by time.
   * drop_pending journals entries only; a waiting close is dropped quietly (its position stays open and
@@ -96,7 +104,7 @@ _SHADOW_MAX = 500             # shadow trades kept at once (open, and separately
 _FUTURE_S = 300.0             # a used id stamped further ahead of now than this is corrupt
 _CLOSE_NOW = ("end_of_data", "risk_off", "manual")      # the reasons Book.close takes
 
-_USED = "already traded this level"
+_OUTCOMES = ("queued", "enter")   # a used id's outcome: an entry waiting, an entry filled, else the skip code
 _DECIDED = "already decided this level"
 _CANCELLED = "event window opened: entry cancelled"
 _MOVED = "price moved away"
@@ -295,7 +303,7 @@ class Book:
         self.pending: dict[str, PendingOrder] = {}
         self._store = store
         self._key = f"trigger_ids:{self.name}"
-        self._used: dict[str, tuple[float, str | None]] = {}     # id -> (time used, outcome; None = unknown)
+        self._used: dict[str, tuple[float, str | None, float]] = {}  # id -> (time used, outcome, outcome time)
         self._extreme: dict[str, float] = {}          # retest: the low (long) or high seen since queued
         self._trackers: OrderedDict[tuple[str, int], _Tracker] = OrderedDict()
         if store is not None:
@@ -325,7 +333,7 @@ class Book:
             return self._decide("skip", setup.symbol, when, refused.code, refused.reason, setup)
         limit = self._retest_limit(setup, snap)
         ttl = self._retest_min * 60.0 if limit is not None else _MARKET_TTL_S
-        self._use(setup.trigger_id, when, "enter")
+        self._use(setup.trigger_id, when, "queued")
         self.pending[setup.symbol] = PendingOrder(
             kind="entry", symbol=setup.symbol, variant=self.name, created_at=when, expires_at=when + ttl,
             setup=setup, plan=plan, limit=limit, venue=snap.venue if isinstance(snap.venue, str) else "")
@@ -397,7 +405,7 @@ class Book:
             del self.pending[symbol]
             self._extreme.pop(symbol, None)
             reason = _NO_TRADE if po.limit is None else f"no retest within {self._retest_min} min"
-            self._settle(po, "expired")
+            self._settle(po, "expired", when)
             out.append(self._decide("skip", symbol, when, "expired", reason, po.setup))
         return out
 
@@ -413,14 +421,16 @@ class Book:
         out = []
         for symbol, po in orders:
             if po.kind == "entry":
-                self._settle(po, code)
+                self._settle(po, code, when)
                 out.append(self._decide("skip", symbol, when, code, reason, po.setup))
         return out
 
     def cancel_entries(self, now: float, code: str = "event", reason: str = _CANCELLED) -> list[Decision]:
         """Journal every waiting entry as a final skip and drop it, for an event window that opened after
         the decision (the engine and the backtester call this each minute while the event state's
-        blackout is on, whatever its source). Waiting closes stay; the ids stay used."""
+        blackout is on, whatever its source). Waiting closes stay. A safety code (SAFETY_BLOCKERS, `event`
+        included) frees each id, like a safety skip at the decision: nothing was decided on the setup's
+        merits, so the level can trade once the window is over. Any other code keeps the ids used."""
         when = _when(now)
         if code not in SKIP_CODES:
             raise ValueError(f"unknown skip code {code!r}")
@@ -430,7 +440,10 @@ class Book:
                 continue
             del self.pending[symbol]
             self._extreme.pop(symbol, None)
-            self._settle(po, code)
+            if code in SAFETY_BLOCKERS:
+                self._release(po)
+            else:
+                self._settle(po, code, when)
             out.append(self._decide("skip", symbol, when, code, str(reason), po.setup))
         return out
 
@@ -440,7 +453,8 @@ class Book:
         passes meta={"gap_unreplayable": True}) or manual: at px moved against the position like a waiting
         close (entry slippage plus half the spread when known, taker fee). A close still waiting for the
         symbol is dropped once this one is booked. No position: [] and nothing is written (a close left
-        waiting for the gone position is forgotten)."""
+        waiting for the gone position is forgotten). A ts before the position opened raises ValueError and
+        changes nothing."""
         if reason not in _CLOSE_NOW:
             raise ValueError(f"close() takes {', '.join(_CLOSE_NOW)}, not {reason!r}: the exits queue the others")
         when = _when(ts, "ts")
@@ -448,6 +462,8 @@ class Book:
         if pos is None:
             self._drop_close(symbol)
             return []
+        if when < pos.opened_at:                      # nothing is booked or dropped: a waiting close stays
+            raise ValueError(f"the close time {when} is before the {symbol} position opened ({pos.opened_at})")
         price = _pos(px)
         if price is None:
             raise ValueError(f"the close price must be a positive number, got {px!r}")
@@ -592,27 +608,45 @@ class Book:
     def _open(self, symbol: str, po: PendingOrder, plan, when: float) -> FillResult:
         """Open the re-planned entry, or journal why not: `moved`, the risk gate run again at the fill time
         against the book's other waiting entries (a loss or a position since the decision can stop it), or
-        the broker's own refusal. An entry that does not open keeps its id used; its row names the code."""
+        the broker's own refusal. An entry that does not open keeps its id used; its row names the code.
+        The order leaves `pending` first; if the gate or the broker raises, the entry is journaled as skip
+        `shutdown` before the error goes on, so an order is never lost without a Decision."""
         self.pending.pop(symbol, None)
         self._extreme.pop(symbol, None)
         setup = po.setup
-        if not isinstance(plan, Plan):
-            refused: Reject | None = Reject("moved", _MOVED)
-        else:
-            room = _room(setup.side, setup.target, plan.fill, plan.stop)
-            if room is not None and not room >= self._min_rr:
-                refused = Reject("moved", _MOVED)
+        try:
+            pos = None
+            if not isinstance(plan, Plan):
+                refused: Reject | None = Reject("moved", _MOVED)
             else:
-                refused = self.gate.allow(self.broker, setup, plan, when, self._entries())
-        if refused is None:
-            partial_px, partial_pct = _partial(self._exits_cfg, setup, plan)
-            pos = self.broker.open(plan, setup, when, partial_px=partial_px, partial_pct=partial_pct,
-                                   venue=po.venue)
-            if not isinstance(pos, Reject):
-                return FillResult(decisions=[self._decide("enter", symbol, when, "", "", setup, plan)], opened=[pos])
-            refused = pos
-        self._settle(po, refused.code)
+                room = _room(setup.side, setup.target, plan.fill, plan.stop)
+                if room is not None and not room >= self._min_rr:
+                    refused = Reject("moved", _MOVED)
+                else:
+                    refused = self.gate.allow(self.broker, setup, plan, when, self._entries())
+            if refused is None:
+                partial_px, partial_pct = _partial(self._exits_cfg, setup, plan)
+                pos = self.broker.open(plan, setup, when, partial_px=partial_px, partial_pct=partial_pct,
+                                       venue=po.venue)
+                if isinstance(pos, Reject):
+                    refused, pos = pos, None
+        except Exception as exc:
+            self._fill_failed(symbol, po, when, exc)
+            raise
+        if pos is not None:
+            self._settle(po, "enter", when)
+            return FillResult(decisions=[self._decide("enter", symbol, when, "", "", setup, plan)], opened=[pos])
+        self._settle(po, refused.code, when)
         return FillResult(decisions=[self._decide("skip", symbol, when, refused.code, refused.reason, setup)])
+
+    def _fill_failed(self, symbol: str, po: PendingOrder, when: float, exc: Exception) -> None:
+        """Journal an entry whose fill raised before it opened as skip `shutdown` (its id stays used)."""
+        detail = str(exc)[:200]
+        reason = f"the fill raised an error before the order opened ({type(exc).__name__}: {detail})"
+        log.error("book %s: the %s entry fill raised %s; journaled as skip shutdown", self.name, symbol,
+                  type(exc).__name__)
+        self._settle(po, "shutdown", when)
+        self._decide("skip", symbol, when, "shutdown", reason, po.setup)
 
     def _fill_close(self, symbol: str, price: float, when: float, spread_frac, in_event) -> FillResult:
         """A queued close at the price moved against the position, taker fee. A close for a position
@@ -676,67 +710,86 @@ class Book:
         row = self._used.get(trigger_id)
         if row is None or row[1] is None:
             return _DECIDED                           # an old row saved as the time alone
-        if row[1] == "enter":
-            return _USED
         try:
-            at = datetime.fromtimestamp(row[0], self._zone).strftime("%H:%M")
+            at = datetime.fromtimestamp(row[2], self._zone).strftime("%H:%M")
         except (OverflowError, OSError, ValueError):
             return _DECIDED
+        if row[1] == "queued":
+            return f"already queued an entry at this level at {at}"
+        if row[1] == "enter":
+            return f"already traded this level at {at}"
         return f"already skipped this level at {at} ({row[1]})"
 
     def _use(self, trigger_id, when: float, outcome: str) -> None:
-        """Mark the id used at `when` with what happened ("enter", or the skip code) and save it."""
+        """Mark the id used at `when` with what happened ("queued", or the skip code) and save it."""
         if not isinstance(trigger_id, str) or not trigger_id:
             return                                    # an id-less setup cannot be told apart: not kept
-        self._used[trigger_id] = (when, outcome)
+        self._used[trigger_id] = (when, outcome, when)
         self._prune_used(when)
         self._save_used()
 
-    def _settle(self, po: PendingOrder, outcome: str) -> None:
-        """A queued entry ended without a fill: its id stays used and its row now names the skip code (only
-        while the row is still the one this order wrote, never one a later decision replaced)."""
+    def _row_of(self, po: PendingOrder) -> tuple[str | None, tuple | None]:
+        """The queued entry's trigger id and its row, only while the row is still the one this order wrote
+        (never one a later decision replaced)."""
         setup = po.setup
         tid = setup.trigger_id if setup is not None else None
         row = self._used.get(tid) if isinstance(tid, str) else None
-        if row is not None and row[0] == po.created_at and row[1] != outcome:
-            self._used[tid] = (row[0], outcome)
+        if row is None or row[0] != po.created_at:
+            return None, None
+        return tid, row
+
+    def _settle(self, po: PendingOrder, outcome: str, when: float) -> None:
+        """A queued entry ended: "enter" when it filled, else the skip code. Its id stays used, and its row
+        now names that outcome and when it happened."""
+        tid, row = self._row_of(po)
+        if row is not None:
+            self._used[tid] = (row[0], outcome, max(row[0], when))
+            self._save_used()
+
+    def _release(self, po: PendingOrder) -> None:
+        """Free the queued entry's id (a safety cancel): the level can trade again."""
+        tid, row = self._row_of(po)
+        if row is not None:
+            del self._used[tid]
             self._save_used()
 
     def _prune_used(self, when: float) -> bool:
         """Forget ids used long ago (48 h, or trigger_ttl_h when longer) and rows stamped more than 300 s
         after now, which only a corrupt row or a clock that jumped back can give."""
         keep = max(_PRUNE_S, self._ttl_s)
-        old = [tid for tid, (t, _outcome) in self._used.items() if when - t >= keep or t - when > _FUTURE_S]
+        old = [tid for tid, (t, _outcome, _at) in self._used.items() if when - t >= keep or t - when > _FUTURE_S]
         for tid in old:
             del self._used[tid]
         return bool(old)
 
-    def _load_used(self) -> dict[str, tuple[float, str | None]]:
-        """The saved ids: {id: {"ts": time, "outcome": ...}}, or an old row {id: time} whose outcome is
-        unknown. A row that cannot be read is ignored; an outcome that is not "enter" or a skip code is
-        unknown."""
+    def _load_used(self) -> dict[str, tuple[float, str | None, float]]:
+        """The saved ids: {id: {"ts": time used, "outcome": ..., "at": outcome time}}, or an old row
+        {id: time} whose outcome is unknown. A row that cannot be read is ignored; an outcome that is not
+        "queued", "enter" or a skip code is unknown; a missing or unreadable "at" (or one before "ts")
+        reads as "ts". A row still "queued" after a restart names an entry that never filled (waiting
+        orders are not restored): the level stays used until it re-arms or the TTL runs out."""
         raw = self._store.get(self._key, {})
         if not isinstance(raw, Mapping):
             log.warning("book %s: the saved trigger ids are not a mapping; starting with none", self.name)
             return {}
-        out: dict[str, tuple[float, str | None]] = {}
+        out: dict[str, tuple[float, str | None, float]] = {}
         for tid, row in raw.items():
             if not isinstance(tid, str) or not tid:
                 continue
             if isinstance(row, Mapping):
-                when, outcome = _num(row.get("ts")), row.get("outcome")
-                if not isinstance(outcome, str) or (outcome != "enter" and outcome not in SKIP_CODES):
+                when, outcome, at = _num(row.get("ts")), row.get("outcome"), _num(row.get("at"))
+                if not isinstance(outcome, str) or (outcome not in _OUTCOMES and outcome not in SKIP_CODES):
                     outcome = None
             else:
-                when, outcome = _num(row), None
+                when, outcome, at = _num(row), None, None
             if when is not None:
-                out[tid] = (when, outcome)
+                out[tid] = (when, outcome, at if at is not None and at >= when else when)
         return out
 
     def _save_used(self) -> None:
         if self._store is not None:
-            self._store.put(self._key, {tid: {"ts": t, "outcome": outcome}
-                                        for tid, (t, outcome) in self._used.items()})
+            self._store.put(self._key, {tid: {"ts": t, "outcome": outcome, "at": at}
+                                        for tid, (t, outcome, at) in self._used.items()})
 
     # post-exit excursion -----------------------------------------------------------------------
 
@@ -883,13 +936,14 @@ class ShadowBook:
         self._pending[self._seq] = _Shadow(setup, verdicts, books, when)
 
     def fill_pending(self, symbol: str, px: float, ts: float, bar: Bar | None = None,
-                     spread_frac: float | None = None) -> list[ShadowOutcome]:
+                     spread_frac: float | None = None, *, in_event: bool = False) -> list[ShadowOutcome]:
         """Fill this coin's waiting shadow closes and entries at the next price; returns the outcomes those
-        closes finished (already recorded). A price or time that cannot be used fills nothing."""
+        closes finished (already recorded). A price or time that cannot be used fills nothing. `in_event`
+        raises a waiting close's slippage like Book.fill_pending's; shadow entries ignore it."""
         price, when = _pos(px), _num(ts)
         if price is None or when is None:
             return []
-        return self._fill(symbol, price, when, spread_frac)
+        return self._fill(symbol, price, when, spread_frac, in_event)
 
     def on_bar_1m(self, symbol: str, bar: Bar, xin: ExitInputs, in_event: bool = False) -> list[ShadowOutcome]:
         """A closed 1m bar for every open shadow of this coin: a waiting fill at its open, the broker's
@@ -899,7 +953,7 @@ class ShadowBook:
         if t is None or _bar_hl(bar) is None:
             return []
         now = t + 60.0
-        out = self._fill(symbol, float(bar.o), float(t), None)     # no trade passed since: the open
+        out = self._fill(symbol, float(bar.o), float(t), None, in_event)     # no trade passed since: the open
         for key, sh in list(self._open.items()):
             if sh.setup.symbol != symbol:
                 continue
@@ -955,16 +1009,18 @@ class ShadowBook:
 
     # ------------------------------------------------------------------------------- internals
 
-    def _fill(self, symbol: str, price: float, when: float, spread_frac) -> list[ShadowOutcome]:
-        """Fill this coin's waiting shadow closes (asked for at or before `when`) and entries (decided at or
-        before `when`, within 60 s) at this price; returns the outcomes the closes finished."""
+    def _fill(self, symbol: str, price: float, when: float, spread_frac,
+              in_event: bool = False) -> list[ShadowOutcome]:
+        """Fill this coin's waiting shadow closes (asked for at or before `when`; in_event raises their
+        slippage) and entries (decided at or before `when`, within 60 s) at this price; returns the outcomes
+        the closes finished."""
         out = []
         for key, sh in list(self._open.items()):
             if sh.setup.symbol != symbol or sh.close is None or sh.close_at > when:
                 continue
             pos = sh.broker.positions.get(symbol)
             if pos is not None:
-                fill = price * (1 - sign(pos.side) * self._slip(spread_frac))
+                fill = price * (1 - sign(pos.side) * self._slip(spread_frac, in_event))
                 sh.broker.close(symbol, fill, when, sh.close, 1.0)
             done = self._finish(key, sh)
             if done is not None:
@@ -978,9 +1034,12 @@ class ShadowBook:
             self._start(key, sh, price, when, spread_frac)
         return out
 
-    def _slip(self, spread_frac) -> float:
+    def _slip(self, spread_frac, in_event: bool = False) -> float:
+        """The entry slippage (times event_slip_mult for a close inside a release window) plus half the
+        spread when it is known, as Book's close rule."""
+        bps = self._costs["entry_slippage_bps"] * (self._costs["event_slip_mult"] if in_event else 1.0)
         spread = _spread(spread_frac)
-        return self._costs["entry_slippage_bps"] / 1e4 + (spread / 2 if spread is not None else 0.0)
+        return bps / 1e4 + (spread / 2 if spread is not None else 0.0)
 
     def _expire(self, when: float) -> None:
         for key, sh in list(self._pending.items()):

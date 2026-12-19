@@ -6,8 +6,9 @@ group, snapshots their prices every poll in data/perps-intel.sqlite (shared with
 
 Gamma serves at most 100 rows per answer whatever `limit` asks (live, 2026-12-18: limit=200 gave 100),
 so a poll asks for PAGE_ROWS and follows a full page with one more, for the 200 busiest markets. Both
-answer shapes are read: the legacy list of `/markets` (deprecated by Polymarket, still served; the next
-page by `offset`) and `{"markets": [...], "next_cursor": "..."}` of `/markets/keyset` (by `after_cursor`).
+answer shapes are read: `{"markets": [...], "next_cursor": "..."}` of `/markets/keyset`, the default
+(the next page by `after_cursor`), and the legacy list of `/markets` (deprecated by Polymarket, still
+served when set by hand; the next page by `offset`).
 
 Market rows are untrusted: `outcomes` and `outcomePrices` arrive as JSON-encoded strings and are parsed
 defensively, prices must be finite and within 0..1, volumes finite and not negative, questions are

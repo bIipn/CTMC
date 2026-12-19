@@ -613,12 +613,14 @@ def test_no_entry_is_planned_inside_an_event_window_and_a_missing_state_fails_cl
 
 
 def test_one_decision_per_trigger_id_until_its_ttl_or_the_rearm_rule_frees_it(run):
-    """Every outcome uses the id up except a safety skip, which leaves the level free; a used id is skipped
-    as `used` with what happened at the level: traded, or the skip that ended it with its local time and
-    code (a queued entry that never filled names the code that ended it)."""
+    """Every outcome uses the id up except a safety skip (or a safety cancel), which leaves the level free; a
+    used id is skipped as `used` with what happened at the level and when (local time): queued, traded at
+    the fill, or the skip that ended it with its code (a queued entry that never filled names the code and
+    the time that ended it)."""
     ttl = float(PCFG["strategy"]["trigger_ttl_h"]) * 3600.0
     zone = ZoneInfo(PCFG["timezone"])
     left_free = Counter()
+    said = Counter()
     for desk in ("main", "ref"):
         for name in BOOKS:
             journal = run.journal[desk][name]
@@ -645,14 +647,28 @@ def test_one_decision_per_trigger_id_until_its_ttl_or_the_rearm_rule_frees_it(ru
                     row = used_at.get(tid)
                     if row is not None and now - row[0] < ttl:
                         t0, outcome = row
+                        t_at = t0
                         if isinstance(outcome, int):         # a queued entry: what has ended it so far
-                            ended = next((x for x in journal[outcome:at[id(d)]]
-                                          if x.trigger_id == tid and x.code != "used"), None)
-                            outcome = ended.code if ended is not None and ended.action == "skip" else "enter"
-                        local = datetime.fromtimestamp(t0, zone).strftime("%H:%M")
-                        want = ("already traded this level" if outcome == "enter"
-                                else f"already skipped this level at {local} ({outcome})")
+                            upto = journal[outcome:at[id(d)]] if d is not None else \
+                                [x for x in journal[outcome:] if x.ts < now]
+                            ended = next((x for x in upto if x.trigger_id == tid and x.code != "used"), None)
+                            if ended is None:
+                                outcome = "queued"
+                            else:
+                                outcome, t_at = (ended.code if ended.action == "skip" else "enter"), ended.ts
+                        if outcome in SAFETY_BLOCKERS:       # a safety cancel freed the level
+                            del used_at[tid]
+                            row = None
+                    if row is not None and now - row[0] < ttl:
+                        local = datetime.fromtimestamp(t_at, zone).strftime("%H:%M")
+                        if outcome == "queued":
+                            want = f"already queued an entry at this level at {local}"
+                        elif outcome == "enter":
+                            want = f"already traded this level at {local}"
+                        else:
+                            want = f"already skipped this level at {local} ({outcome})"
                         assert d is not None and (d.code, d.reason) == ("used", want), (desk, name, now, tid)
+                        said[outcome if outcome in ("queued", "enter") else "skip"] += 1
                         continue
                     assert (d is not None and d.code != "used") or (d is None and tid in queued), \
                         (desk, name, now, tid)
@@ -667,6 +683,7 @@ def test_one_decision_per_trigger_id_until_its_ttl_or_the_rearm_rule_frees_it(ru
             assert all(n <= fresh[tid] for tid, n in enters.items()), (desk, name)
             assert all(n == 1 for n in enters.values())
     assert left_free["event"] >= 100 and len(left_free) >= 2, left_free
+    assert said["enter"] >= 4 and said["skip"] >= 100, said
     # a level first seen inside an event window gets a real decision once the window is over (the BTC
     # reclaims first seen at 13:50 in the fixed window and at 15:20 with no event state): never "used"
     windows = (WINDOW, CPI_WINDOW, BLIND)
@@ -894,7 +911,7 @@ def test_a_retest_limit_fills_before_its_expiry_or_lapses_exactly_at_it(run):
 def test_an_event_window_that_opens_after_the_decision_cancels_the_waiting_entries(run):
     """Each minute the event state is in blackout (any source, and no state at all) every waiting entry
     is journaled as a final `event` skip before the fills, so no entry ever opens in a blackout minute;
-    open positions are left alone, and the cancelled order's id stays used."""
+    open positions are left alone, and the cancelled order's id is freed (`event` is a safety code)."""
     cancels = Counter()
     for desk in ("main", "ref"):
         for name in BOOKS:
@@ -908,18 +925,18 @@ def test_an_event_window_that_opens_after_the_decision_cancels_the_waiting_entri
                     assert run.blackout[d.ts] is False, (desk, name, d)
     assert cancels == {("main", "retest"): 1, ("ref", "retest"): 1}, cancels
     assert sum(run.blackout.values()) >= 60 and not all(run.blackout.values())
-    # the cancelled order on a fresh book: cancel_entries ends it at once, keeps a waiting close, and the
-    # level then reads as skipped at the decision's local time
+    # the cancelled order on a fresh book: cancel_entries ends it at once and frees its id, so the same
+    # setup is queued again once the window is over (this replay never sees the id again by itself)
     d = next(x for x in run.journal["ref"]["retest"] if x.reason == CANCELLED)
     q = _queued_at(_new_queues(run, "ref"), "retest", d)
     st, snap = _setup(run, q, d.trigger_id)
     twin = Book(VCFG["retest"], PCFG, clock=lambda: float(q))
     assert twin.consider(st, snap, q) is None
+    assert twin.consider(st, snap, q + 1).code == "used"                  # used while it waits
     (c,) = twin.cancel_entries(d.ts)
     assert (c.code, c.reason, c.trigger_id, twin.pending) == ("event", CANCELLED, st.trigger_id, {})
-    local = datetime.fromtimestamp(q, ZoneInfo(PCFG["timezone"])).strftime("%H:%M")
-    again = twin.consider(st, snap, d.ts + 240)
-    assert (again.code, again.reason) == ("used", f"already skipped this level at {local} (event)")
+    assert not twin.used(st.trigger_id, d.ts)
+    assert twin.consider(st, snap, d.ts + 240) is None and st.symbol in twin.pending
 
 
 def test_every_entry_is_planned_again_at_its_fill_price(run):

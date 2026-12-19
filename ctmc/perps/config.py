@@ -37,7 +37,7 @@ PERPS_DEFAULTS: dict = {
     },
     "venue_failover_s": 300,                    # stream and REST both down this long: move to the next venue
     "gap_buffer_s": 120,                        # retry a gap backfill this long before releasing buffered trades
-    "blocked_retry_hours": 6,                   # a source refused for the region is retried this late
+    # a source refused for the region stays off until restart: no retry setting (6.14)
     # age limits per feed; liquidations have none: a source counts after 6 h connected (liq_since)
     "stale_after_s": {"trades": 30, "ctx": 60, "book": 45, "bar_1m": 150,
                       "calendar": 86400, "headlines": 1800, "polymarket": 900},
@@ -181,11 +181,11 @@ PERPS_DEFAULTS: dict = {
         "rss": ["https://www.coindesk.com/arc/outboundfeeds/rss/",
                 "https://cointelegraph.com/rss",
                 "https://decrypt.co/feed"],
-        "rss_poll_s": 180,
+        "rss_poll_s": 300,
         "max_items": 400,
     },
     "polymarket": {
-        "url": "https://gamma-api.polymarket.com/markets",
+        "url": "https://gamma-api.polymarket.com/markets/keyset",
         "poll_s": 300,
         "groups": {
             "fed": ["fed ", "fomc", "interest rate", "rate cut", "powell"],
@@ -558,7 +558,6 @@ def validate(pcfg: dict) -> None:
     _subset(pcfg["sources"]["liquidations"], "sources.liquidations", LIQ_VENUES)
     _num(pcfg["venue_failover_s"], "venue_failover_s", 30)
     _num(pcfg["gap_buffer_s"], "gap_buffer_s", 5, 600)
-    _num(pcfg["blocked_retry_hours"], "blocked_retry_hours", 0, strict_lo=True)
     rcfg = pcfg["regime"]
     for key in ("trend_adx", "range_adx"):
         _num(rcfg[key], f"regime.{key}", 0, 100)
