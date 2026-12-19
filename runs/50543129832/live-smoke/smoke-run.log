@@ -1,0 +1,4 @@
+2026-12-19 21:50:03,053 INFO ctmc.perps.cli: perps paper desk starting (data in /home/runner/work/_temp/perps-smoke, stopping after 10 min, alerts off)
+2026-12-19 21:50:13,773 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue binance, seam 2026-12-18)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0

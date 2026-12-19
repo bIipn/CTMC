@@ -1,0 +1,14 @@
+perps: no perps store at data/perps.sqlite yet: start the desk with `python -m ctmc perps run`
+
+Venue probe from this machine (public endpoints only; nothing but reads)
+  venue        check                  answers  detail
+  -----------  ---------------------  -------  ---------------------------------------------------------------------------------------------------------------
+  binance      REST                   yes      answers (9 1m bars of BTC for the last 10 min)
+  binance      stream (trades)        yes      handshake ok on fstream.binance.com:443; no trades message in 20 s
+  hyperliquid  REST                   yes      answers (9 1m bars of BTC for the last 10 min)
+  hyperliquid  stream (trades)        yes      streams on api.hyperliquid.xyz:443 (first trade after 0.5 s)
+  bybit        stream (liquidations)  yes      handshake ok on stream.bybit.com:443; no liquidations message in 20 s (normal when nothing is being liquidated)
+  okx          stream (liquidations)  yes      handshake ok on ws.okx.com:443; no liquidations message in 20 s (normal when nothing is being liquidated)
+
+Bar venue from here: binance (the first of sources.bars that answers)
+Liquidation streams that connect: bybit, okx

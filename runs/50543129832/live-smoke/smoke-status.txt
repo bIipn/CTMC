@@ -1,0 +1,50 @@
+Perps paper desk · status · Sat Dec 19 14:00 PST (paper only)
+Store: /home/runner/work/_temp/perps-smoke/perps.sqlite
+Heartbeat: 0 s ago, fresh
+  version n/a · up 10 min · bar venue binance · paper True
+
+Books
+  book         equity     open  open risk  day net  trades  paused
+  -----------  ---------  ----  ---------  -------  ------  ------
+  base         $1,000.00  0     $0.00      +$0.00   0       -
+  loose        $1,000.00  0     $0.00      +$0.00   0       -
+  score70      $1,000.00  0     $0.00      +$0.00   0       -
+  score80      $1,000.00  0     $0.00      +$0.00   0       -
+  confirm      $1,000.00  0     $0.00      +$0.00   0       -
+  stop5m       $1,000.00  0     $0.00      +$0.00   0       -
+  retest       $1,000.00  0     $0.00      +$0.00   0       -
+  no_be        $1,000.00  0     $0.00      +$0.00   0       -
+  quick        $1,000.00  0     $0.00      +$0.00   0       -
+  ride         $1,000.00  0     $0.00      +$0.00   0       -
+  fixed10      $1,000.00  0     $0.00      +$0.00   0       -
+  conviction   $1,000.00  0     $0.00      +$0.00   0       -
+  scale        $1,000.00  0     $0.00      +$0.00   0       -
+  flat_events  $1,000.00  0     $0.00      +$0.00   0       -
+  night        $1,000.00  0     $0.00      +$0.00   0       -
+
+Market
+  BTC 47,279.30 · 1h +0.5% · 24h +3.6% · funding/8h +0.0039% · regime chop · ready
+  ETH 1,564.14 · 1h +0.9% · 24h +4.2% · funding/8h +0.0095% · regime chop · ready
+  SOL 60.43 · 1h +0.8% · 24h +5.3% · funding/8h +0.0100% · regime n/a · ready
+
+Errors last hour 0 · loop lag 3 ms · decisions last hour 90 · CPU 0.5% · RSS 115 MB
+
+Feeds
+  source        kind          symbol  state  age     detail
+  ------------  ------------  ------  -----  ------  -------------------------
+  binance       candles       -       ok     10 min  bar venue
+  hyperliquid   candles       -       FAIL   n/a     standby: not asked yet
+  binance       trades        BTC     FAIL   n/a     connected, no trade yet
+  binance       trades        ETH     FAIL   n/a     connected, no trade yet
+  binance       trades        SOL     FAIL   n/a     connected, no trade yet
+  binance       ctx           -       ok     14 s    polling
+  binance       book          -       ok     8 s     polling
+  binance       funding       -       ok     10 min  polling
+  binance       liquidations  -       FAIL   n/a     connecting
+  bybit         liquidations  -       ok     10 min  connected for 589 s
+  okx           liquidations  -       ok     6 min   connected for 589 s
+  forexfactory  calendar      -       ok     10 min  4 high-impact USD events
+  rss           headlines     -       ok     5 min   3 of 3 feeds ok
+  polymarket    polymarket    -       ok     5 min   9 markets kept (200 read)
+
+Starts recorded: 1 (last Sat Dec 19 13:50 PST)
