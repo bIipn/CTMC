@@ -392,16 +392,20 @@ class Sequencer:
               spread_frac: float | None = None) -> Report:
         """A live trade: the BarStore first (with the hub's receive time) and the bars it closed, then the
         minute's turn, then every book's fill_pending and the shadow's at its price and time, then every
-        book's on_tick. `now` is the engine's clock (recv_ts when not given)."""
+        book's on_tick. `now` is the engine's clock (recv_ts when not given). A trade the BarStore refuses
+        (another venue's, rule 5; one of a minute already closed, whose bar was the check; a malformed one)
+        reaches no book: a late price checked against a stop that trailed since would close spuriously."""
         rep = Report()
         self._clock(now if now is not None else recv_ts, rep)
         ts, px = getattr(trade, "ts", None), getattr(trade, "px", None)
         good = _finite(ts) and _finite(px) and px > 0
         if good:
             self._start_at(ts)
-            self._note_trade(symbol, float(ts))
+        refused = (self.bars.late_trades, self.bars.foreign, self.bars.invalid)
         self._closed(symbol, self.bars.on_trade(symbol, trade, recv_ts), "bar", rep)
+        good = good and refused == (self.bars.late_trades, self.bars.foreign, self.bars.invalid)
         if good:
+            self._note_trade(symbol, float(ts))
             ts, minute = float(ts), _minute(float(ts))
             self._traded[symbol] = max(self._traded.get(symbol, minute), minute)
             self._minutes(minute, rep)

@@ -557,6 +557,12 @@ class FeedHub:
         this region (HTTP 451); skipped until restart"}. Such a source stays off until the hub restarts."""
         return dict(self._blocked_text)
 
+    def rest_reach_s(self, venue: str) -> float | None:
+        """How far back `venue`'s REST serves 1m bars, in seconds; None when it serves none (a liquidation-only
+        source) or the venue is not configured. The engine reads it to tell a replayable downtime (6.21)."""
+        reach = getattr(self._src(venue), "rest_reach_s", None) if isinstance(venue, str) else None
+        return float(reach) if _finite(reach) and reach > 0 else None
+
     # -- sources ---------------------------------------------------------------------------------
 
     def _ensure_sources(self) -> dict[str, Any]:

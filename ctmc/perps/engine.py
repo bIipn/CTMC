@@ -23,7 +23,11 @@ public trade price. The engine
     daily prune in batches, mover alerts (a worker thread; a poll is skipped while one still runs) and
     trade alerts for `alerts.trade_books`;
   * stops on SIGINT or SIGTERM: waiting orders are dropped (entries journaled `shutdown`), positions stay
-    open and saved.
+    open and saved;
+  * keeps going unattended: a venue switch that fails is tried again (the hub's venue is followed even when
+    it moves again mid-switch), a dead hub or monitor task is started again, a rate-limited REST call waits
+    out its limit, unsaved bars wait for the next flush, a clock stepped back never stops the heartbeat, and
+    a failure is logged at most once a minute per place.
 
 Memory stays bounded (rule 8, the B1s VM): every history the engine keeps is a deque with a maxlen or is
 pruned by time, no pandas, and the BarStore keeps its own fixed windows. The hub calls every sink method
@@ -48,6 +52,7 @@ from ctmc.perps.bars import BarStore, resample, tf_end
 from ctmc.perps.book import Book, ShadowBook
 from ctmc.perps.config import variant_config
 from ctmc.perps.events import EventCalendar, load_calendar
+from ctmc.perps.feeds.base import Blocked, RateLimited
 from ctmc.perps.features import InputState, build_snapshot, snapshot_inputs
 from ctmc.perps.indicators import VolumeBaseline, rolling_volume
 from ctmc.perps.models import TF_SECONDS, Bar, BookSnapshot, Liquidation, MarketCtx, StoreError, Trade
@@ -83,6 +88,10 @@ GAP_PRICE_WAIT_S = 60.0           # a lost gap closes at the next trade, else at
 PARITY_MAX_BYTES = 64 * 1024      # data/perps-parity.json is read at most 64 kB (6.20)
 VENUE_RETRY_S = 30.0              # no bar venue answered: ask again this often, beating meanwhile
 REPLAY_FETCH_TRIES = 3
+HELD_FETCH_TRIES = 6              # the replay of a symbol a book holds: a failure closes its positions risk_off
+RATE_WAIT_MIN_S = 5.0             # a rate-limited REST call is asked again after retry_after, at least this ...
+RATE_WAIT_MAX_S = 120.0           # ... and at most this
+TASK_RESTART_S = 30.0             # a hub, news or Polymarket task that ended is started again after this
 WINDOW_1H = 3600.0
 DEFAULT_FUNDING_H = {"hyperliquid": 1.0}      # else 8 h; the ctx's own interval wins when known
 TREND_TFS = ("1w", "1d", "4h", "1h", "15m")
@@ -221,9 +230,12 @@ class PerpsEngine:
         self._gap_close: dict[str, tuple[int, float]] = {}      # symbol -> (end of the lost range, when told)
         self._lost: deque = deque(maxlen=32)                    # (symbol, start, end, told at)
         self._switch_to: tuple[str, str] | None = None
+        self._switching: str | None = None                      # the venue a running switch is seeding
+        self._switch_at = -math.inf                             # a failed switch is tried again from then
         self._held: deque | None = None
         self._held_dropped = 0
         self._errors: deque[float] = deque(maxlen=_EVENTS_MAX)
+        self._err_logged: dict[str, tuple[float, int]] = {}    # where -> (last logged at, failures not logged)
         self._decisions: deque[float] = deque(maxlen=_EVENTS_MAX)
         self._skips: deque[tuple] = deque(maxlen=500)           # (ts, symbol, side, score, reason) of base skips
         self._lags: deque[float] = deque(maxlen=60)
@@ -234,6 +246,8 @@ class PerpsEngine:
         self._mover_task: asyncio.Future | None = None
         self._prune_task: asyncio.Future | None = None
         self._tasks: list[asyncio.Future] = []
+        self._supervised: dict[str, tuple[Callable[[], Any], asyncio.Future]] = {}   # hub, news, Polymarket
+        self._restart_at: dict[str, float] = {}
         self._due = {"health": -math.inf, "minute": -math.inf, "equity": -math.inf, "prune": math.inf,
                      "movers": -math.inf, "feeds": -math.inf}
         acfg = pcfg.get("alerts") or {}
@@ -275,7 +289,7 @@ class PerpsEngine:
         for sym in open_syms:
             last = self._last_bar.get(sym)
             if last is None:                       # never recorded: from the earliest open position's last check
-                times = [p.checked_t if p.checked_t is not None else p.opened_at
+                times = [max(p.checked_t or 0, _minute(p.opened_at) - 60)     # checked_t is 0 before any bar
                          for b in self.books for s, p in b.broker.positions.items() if s == sym]
                 last = min(times) if times else None
             if last is not None:
@@ -293,7 +307,9 @@ class PerpsEngine:
         self.replayed_min = await self._replay(venue, seam, now, self._replay_from(now, open_syms),
                                                unreplayable)
         self._absorb(self.seq.end_replay(self.clock()))
-        self._next_funding(self.clock())
+        # live settlements start where the replay's funding window [seam, now) ended, a minute early for a row
+        # placed on its hour (one already paid is taken once): a replay that ran past an hour loses none
+        self._next_funding(now - MINUTE_S)
         self._flush()
         log.info("perps: replayed %d min after restart (venue %s, seam %s)", self.replayed_min, venue,
                  time.strftime("%Y-%m-%d", time.gmtime(seam)))
@@ -345,12 +361,8 @@ class PerpsEngine:
         hub = self.hub
         if hub is None:
             return None
-        fn = getattr(hub, "rest_reach_s", None)
         try:
-            if callable(fn):
-                value = fn(venue)
-            else:                                   # FeedHub keeps its sources private; read the attribute
-                value = getattr(hub._src(venue), "rest_reach_s", None)
+            value = hub.rest_reach_s(venue)
         except Exception:
             return None
         return float(value) if _finite(value) and value > 0 else None
@@ -396,20 +408,29 @@ class PerpsEngine:
 
     # ------------------------------------------------------------------------------- seeding and replay
 
-    async def _rest(self, symbol: str, tf: str, start: float, end: float) -> list[Bar] | None:
-        """Closed bars of the bar venue in [start, end) from REST, or None when REST failed or there is none."""
+    async def _rest(self, symbol: str, tf: str, start: float, end: float,
+                    tries: int = REPLAY_FETCH_TRIES) -> list[Bar] | None:
+        """Closed bars of the bar venue in [start, end) from REST, or None when REST failed or there is none.
+        A rate limit is waited out (retry_after, at least RATE_WAIT_MIN_S, at most RATE_WAIT_MAX_S) instead of
+        being asked again two seconds later, and a venue that refuses this region is not asked again."""
         if self.hub is None or end <= start:
             return None if self.hub is None else []
-        for attempt in range(REPLAY_FETCH_TRIES):
+        for attempt in range(tries):
             try:
                 return list(await self.hub.backfill(symbol, tf, start, end))
             except (asyncio.CancelledError, KeyboardInterrupt):
                 raise
             except Exception as exc:
+                last = attempt + 1 >= tries or isinstance(exc, Blocked) or self._stopping
                 log.warning("perps: REST %s %s bars failed (%s: %s)%s", symbol, tf, type(exc).__name__,
-                            str(exc)[:160], "; trying again" if attempt + 1 < REPLAY_FETCH_TRIES else "")
-                if attempt + 1 < REPLAY_FETCH_TRIES:
-                    await self.sleep(2.0 * (attempt + 1))
+                            str(exc)[:160], "" if last else "; trying again")
+                if last:
+                    break
+                wait = 2.0 * (attempt + 1)
+                if isinstance(exc, RateLimited):
+                    after = getattr(exc, "retry_after", None)
+                    wait = max(wait, RATE_WAIT_MIN_S, float(after) if _finite(after) else 0.0)
+                await self.sleep(min(wait, RATE_WAIT_MAX_S))
         return None
 
     async def _seed(self, venue: str, seam: int, now: float) -> tuple[BarStore, dict, InputState]:
@@ -479,14 +500,18 @@ class PerpsEngine:
         acted = 0
         order = {sym: i for i, sym in enumerate(self.symbols)}
         open_syms = {sym for b in self.books for sym in b.broker.positions}
+        # the first price a risk_off may use: after the last check, and never before a position opened
+        floor = {sym: max([last_bar.get(sym) if last_bar.get(sym) is not None else -math.inf]
+                          + [p.opened_at for b in self.books for s, p in b.broker.positions.items() if s == sym])
+                 for sym in self.symbols}
         for sym in self.symbols:
             stored = {b.t: b for b in self.store.bars(sym, "1m", since=seam, src=venue) if b.t + 60 <= now}
-            rest = await self._rest(sym, "1m", seam, _minute(now))
-            if rest is None and self.hub is not None and sym in open_syms and sym not in unreplayable:
-                last = last_bar.get(sym)
-                if last is not None and now - last > 120:
-                    unreplayable = set(unreplayable) | {sym}       # REST failed: the hole cannot be checked
-                    log.warning("perps: REST could not replay %s's downtime; its positions close risk_off", sym)
+            held = sym in open_syms and sym not in unreplayable
+            rest = await self._rest(sym, "1m", seam, _minute(now), tries=HELD_FETCH_TRIES if held else
+                                    REPLAY_FETCH_TRIES)
+            if rest is None and self.hub is not None and held and now - floor[sym] > 120:
+                unreplayable = set(unreplayable) | {sym}           # REST failed: the hole cannot be checked
+                log.warning("perps: REST could not replay %s's downtime; its positions close risk_off", sym)
             merged = dict(stored)
             rest = [b for b in (rest or []) if b.closed and b.t + 60 <= now]
             merged.update({b.t: b for b in rest})
@@ -507,7 +532,8 @@ class PerpsEngine:
             last = last_bar.get(sym)
             acted = max(acted, sum(1 for t in merged if last is None or t > last))
         for sym in sorted(unreplayable, key=order.get):
-            first = min((e for e in events if e[3] == sym and e[2] == 1), default=None, key=lambda e: e[0])
+            first = min((e for e in events if e[3] == sym and e[2] == 1 and e[0] > floor[sym]), default=None,
+                        key=lambda e: e[0])
             if first is not None:
                 px, ts = float(first[4].o), float(first[0])
             else:
@@ -607,10 +633,10 @@ class PerpsEngine:
                 log.error("perps: %s", exc)
                 raise
             if self.hub is not None:
-                self._tasks.append(asyncio.ensure_future(self.hub.run(self.symbols)))
-            for monitor in (self.news, self.poly):
+                self._supervise("hub", lambda: self.hub.run(self.symbols))
+            for name, monitor in (("news", self.news), ("polymarket", self.poly)):
                 if monitor is not None and getattr(monitor, "http", None) is not None:
-                    self._tasks.append(asyncio.ensure_future(monitor.run()))
+                    self._supervise(name, monitor.run)
             while not self._stopping:
                 t0 = self.clock()
                 await self.step(t0)
@@ -647,7 +673,10 @@ class PerpsEngine:
                 self._absorb(self.seq.shutdown(self.clock()))
             except Exception as exc:
                 self._error("shutdown", exc)
-            self._flush()
+            try:
+                self._flush()
+            except Exception as exc:
+                self._error("store", exc)
             try:
                 self._write_health(self.clock())
             except Exception as exc:
@@ -673,7 +702,7 @@ class PerpsEngine:
             return
         if not self._started:
             return
-        if self._switch_to is not None:
+        if self._switch_to is not None and now >= self._switch_at:
             try:
                 await self._switch(now)
             except Exception as exc:
@@ -689,6 +718,7 @@ class PerpsEngine:
             self._flush()
         except Exception as exc:
             self._error("store", exc)
+        self._unjump(now)
         if now >= self._due["minute"]:
             self._due["minute"] = now + MINUTE_S
             try:
@@ -712,6 +742,8 @@ class PerpsEngine:
             self._due["prune"] = now + PRUNE_S
             if self._prune_task is None or self._prune_task.done():
                 self._prune_task = asyncio.ensure_future(self._prune(now))
+        if self._supervised:
+            self._check_tasks(now)
         if self.alerts_on and now >= self._due["movers"]:
             self._due["movers"] = now + float(self._acfg.get("poll_s", 300))
             if self._mover_task is not None and not self._mover_task.done():
@@ -863,14 +895,24 @@ class PerpsEngine:
     def on_venue(self, venue: str, reason: str) -> None:
         """The hub moved to another bar venue: the switch (a new BarStore, baseline, InputState and Sequencer
         with the same books, seeded from the store and REST) runs at the next step; meanwhile every sink
-        event is held, in order, and entries are blocked (venue_switch)."""
-        if not isinstance(venue, str) or not venue or venue == self.venue:
+        event is held, in order, and entries are blocked (venue_switch). The venue compared is the one the
+        engine is on or moving to, so a hub that moves back before (or while) the switch runs is followed;
+        events held for a venue the hub has already left are dropped (the next switch's replay covers their
+        minutes from the venue the hub is on)."""
+        if not isinstance(venue, str) or not venue:
             return
-        log.warning("perps: bar venue %s -> %s (%s)", self.venue, venue, reason)
+        target = self._switch_to[0] if self._switch_to is not None else (self._switching or self.venue)
+        if venue == target:
+            return
+        log.warning("perps: bar venue %s -> %s (%s)", target, venue, reason)
         self._switch_to = (venue, str(reason or ""))
+        self._switch_at = -math.inf
         if self._held is None:
             self._held = deque()
             self._held_dropped = 0
+        elif self._held:
+            self._held_dropped += len(self._held)
+            self._held.clear()
         if self.state is not None:
             self.state.stale_extra.add("venue_switch")
 
@@ -1012,8 +1054,15 @@ class PerpsEngine:
         after every book and the shadow processed those bars (6.12)."""
         if self._pending_bars:
             pending, self._pending_bars = self._pending_bars, {}
-            for (sym, tf), rows in pending.items():
-                self.store.save_bars(sym, tf, [rows[t] for t in sorted(rows)])
+            try:
+                while pending:
+                    (sym, tf), rows = next(iter(pending.items()))
+                    self.store.save_bars(sym, tf, [rows[t] for t in sorted(rows)])
+                    del pending[(sym, tf)]
+            except BaseException:
+                for key, rows in pending.items():          # unsaved: the next flush tries again (newer copy wins)
+                    self._pending_bars[key] = {**rows, **self._pending_bars.get(key, {})}
+                raise
         if self._last_bar_dirty:
             self._last_bar_dirty = False
             self.store.put("perps_last_bar", dict(self._last_bar))
@@ -1113,9 +1162,23 @@ class PerpsEngine:
     async def _switch(self, now: float) -> None:
         """The venue switch contract (6.14): new BarStore, baseline and InputState seeded from the store and
         REST to a new seam, a new Sequencer with the same books, the downtime replayed (exits only, after
-        perps_last_bar), then the held sink events released in order."""
+        perps_last_bar), then the held sink events released in order. A switch that fails is tried again
+        after VENUE_RETRY_S (the events stay held, entries stay blocked); one the hub overtook (it moved
+        again while this one seeded) keeps holding for the next."""
         venue, reason = self._switch_to
         self._switch_to = None
+        self._switching = venue
+        try:
+            await self._switch_to_venue(venue, reason, now)
+        except BaseException:
+            if self._switch_to is None:
+                self._switch_to = (venue, reason)
+            self._switch_at = self.clock() + VENUE_RETRY_S
+            raise
+        finally:
+            self._switching = None
+
+    async def _switch_to_venue(self, venue: str, reason: str, now: float) -> None:
         old_state = self.state
         try:
             self._absorb(self.seq.tick(now))                 # anything still due on the old venue
@@ -1131,11 +1194,17 @@ class PerpsEngine:
         self._install(venue, bars, baselines, state)
         self.store.put("perps_venue", venue)
         self._snaps = {}
-        await self._replay(venue, seam, self.clock(), dict(self._last_bar))
+        replay_now = self.clock()
+        open_syms = {sym for b in self.books for sym in b.broker.positions}
+        await self._replay(venue, seam, replay_now, self._replay_from(replay_now, open_syms))
         self._absorb(self.seq.end_replay(self.clock()))
-        state.stale_extra.discard("venue_switch")
-        self._next_funding(self.clock())
+        self._next_funding(replay_now - MINUTE_S)
         self._flush()
+        if self._switch_to is not None:
+            log.warning("perps: the hub moved on to %s while %s was seeded; switching again", self._switch_to[0],
+                        venue)
+            return
+        state.stale_extra.discard("venue_switch")
         held, self._held = self._held or deque(), None
         if self._held_dropped:
             log.warning("perps: %d events dropped while switching venues", self._held_dropped)
@@ -1146,9 +1215,55 @@ class PerpsEngine:
             except Exception:
                 pass                                         # counted in _error by the method itself
 
+    def _supervise(self, name: str, factory: Callable[[], Any]) -> None:
+        task = asyncio.ensure_future(factory())
+        self._supervised[name] = (factory, task)
+        self._tasks = [t for t in self._tasks if not t.done()] + [task]
+
+    def _check_tasks(self, now: float) -> None:
+        """The hub's and the monitors' run() never end by contract; one that does (a bug) is logged and
+        started again after TASK_RESTART_S, so the feeds never stay dead behind a beating heartbeat."""
+        for name, (factory, task) in list(self._supervised.items()):
+            if self._stopping or not task.done():
+                continue
+            at = self._restart_at.get(name)
+            if at is None or at - now > TASK_RESTART_S + 1.0:
+                if at is None:
+                    exc = None if task.cancelled() else task.exception()
+                    self._error(f"{name} task", exc if exc is not None else RuntimeError("it ended"))
+                self._restart_at[name] = now + TASK_RESTART_S
+            elif now >= at:
+                del self._restart_at[name]
+                log.warning("perps: starting the %s task again", name)
+                self._supervise(name, factory)
+
+    def _unjump(self, now: float) -> None:
+        """A clock stepped back (NTP at boot, a VM resume) leaves every periodic task due far in the future:
+        the heartbeat would stop until the clock caught up. A task due later than one period from now is due
+        now."""
+        periods = {"health": HEARTBEAT_S, "minute": MINUTE_S, "equity": EQUITY_S, "feeds": MINUTE_S,
+                   "prune": max(PRUNE_S, PRUNE_FIRST_S), "movers": float(self._acfg.get("poll_s", 300))}
+        for key, period in periods.items():
+            due = self._due.get(key)
+            if due is not None and math.isfinite(due) and due - now > period + 1.0:
+                self._due[key] = now
+        if self._switch_to is not None and self._switch_at - now > VENUE_RETRY_S + 1.0:
+            self._switch_at = now
+
     def _error(self, where: str, exc: BaseException) -> None:
-        self._errors.append(self.clock())
-        log.warning("perps engine: %s failed (%s: %s)", where, type(exc).__name__, str(exc)[:200])
+        """Count a failure (health errors_1h) and log it, at most once a minute per place: a bug hit on every
+        trade must not fill the disk of a small VM with log lines."""
+        now = self.clock()
+        self._errors.append(now)
+        last, quiet = self._err_logged.get(where, (-math.inf, 0))
+        if now - last < MINUTE_S and now >= last:
+            self._err_logged[where] = (last, quiet + 1)
+            return
+        if len(self._err_logged) > 256:
+            self._err_logged.clear()
+        self._err_logged[where] = (now, 0)
+        log.warning("perps engine: %s failed (%s: %s)%s", where, type(exc).__name__, str(exc)[:200],
+                    f" ({quiet} more in the last minute)" if quiet else "")
 
     # ------------------------------------------------------------------------------- periodic tasks
 
@@ -1385,7 +1500,7 @@ class PerpsEngine:
         cut = now - WINDOW_1H
         skips = [s for s in self._skips if s[0] >= cut]
         best = max(skips, key=lambda s: s[3]) if skips else None
-        lag = max(self._lags) if self._lags else (0.0 if self._started else None)
+        lag = max(self._lags) if self._lags else None
         notes = [f["detail"] for f in feeds if "page 2 failed" in f["detail"]]
         h: dict[str, Any] = {
             "ts": float(now), "version": self.version, "started_at": self.started_at, "paper": True,

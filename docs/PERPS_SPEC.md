@@ -2799,7 +2799,16 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   listed in `meta` as damaged. Before a symbol's first bar nothing is cleared (it was not listed yet);
   `meta.coverage[symbol]` gives `listed_from` (its first bar, when after U) and `not_listed_files` per kind. A
   minute is complete only while its file is, and a file is judged before any of its minutes is (the merge
-  holds each symbol's next bar).
+  holds each symbol's next bar). Review fixes (revision 2.6): a symbol with any seeded bar was listed by the
+  seam, so an absent 1m file of it from the seam on is missing (a gap listed in `meta`, its minutes counted
+  as gap minutes), never "not listed yet", and no `listed_from` is claimed for it. **A position open across a
+  real gap** (minutes of a missing, unverified or damaged file: nobody saw them, and its stop may have been
+  hit in them) closes as the live engine closes a gap it can never backfill (6.14, 6.11b `risk_off`): when
+  the symbol's next bar comes, before that bar, every book's position on the symbol opened before it closes
+  `risk_off` at the worse of its stop and that bar's open, `meta={"gap_unreplayable": True}`
+  (`meta.counts.gap_closes`); unknown minutes never let a position ride as if nothing happened. The
+  Backtester refuses an `end` past any symbol's loaded data (ValueError): minutes that were never streamed
+  would read, inside a complete file, as confirmed empty.
 - **Replay**, minute by minute from `start`, the symbols merged by time (`heapq.merge`); for each minute T,
   per symbol in config order. Since revision 2.6 `timing.Sequencer` (6.11b) runs these steps and the
   backtester only feeds it: `begin_minute(T)` (steps 1 and 1b), each symbol's `bar_1m` (steps 2 to 4) or
@@ -2938,17 +2947,23 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
      leaves a symbol journaled `replayed` that the backtest decided.
 
   As built (`diff_journals`, pure): decisions without a trigger id are not compared. Rows are paired per
-  `(book, trigger_id, action)` in time order; a pair agrees, and a paired entry whose fill minute differs
-  counts as difference 1 when either plan is a maker (retest) fill, else as difference 2 within 120 s, else
-  as a disagreement. An unpaired row is put down to difference 5 when the live journal holds a `replayed`
-  note at its boundary (for that book; a replay-only row, any book), to difference 4 when the live side
-  carries a `security`, `cascade` or `event` code or blocker (the live calendar, the news and the
+  `(book, trigger_id, action)` in time order, a pair only when its two rows are at most `window_s` apart
+  (parity passes the longest `retest_minutes` of the books plus 120 s; default 30 minutes plus 120 s): a
+  trigger id names a level and comes back after a rearm, so rows farther apart are different decisions and
+  each is compared on its own (revision 2.6 review fix); a pair agrees, and a paired entry whose fill
+  minute differs counts as difference 1 when either plan is a maker (retest) fill, else as difference 2
+  within 120 s, else as a disagreement. An unpaired row is put down to difference 5 when the live journal
+  holds a `replayed` note at its boundary (for that book; a replay-only row, any book), to difference 4 when
+  the live side (the other side's rows of that trigger count only within `window_s` of the row) carries a
+  `security`, `cascade` or `event` code or blocker (the live calendar, the news and the
   liquidation feed), or when a known live spread entered a plan code (`stop band leverage cost loss_cap
   notional room moved margin`, or an entry) on both sides, to difference 3 within 12 h after a stored 1m
   bar the broker would not trust on that symbol, and otherwise counts as a disagreement. `agreement` =
   agreed / (agreed + disagreements). Live decisions are compared from the first boundary the replay decides
-  (`next_boundary(start)`). The store is copied with SQLite's backup API through a read-only connection
-  (immutable when no log lies beside it) and the copy opened read-only; the venue is the most common `src`
+  (`next_boundary(start)`), and both journals over the same window `[next_boundary(start), end)`: the
+  replay's decisions at a boundary equal to `end` (whose entries could never fill) have no live row to
+  meet. The store is copied with SQLite's backup API through a read-only connection (immutable when no log
+  lies beside it) and the copy opened read-only; the venue is the most common `src`
   of the stored 1m bars in the window; seeds come from `store.bars(symbol, tf, src=venue)` (intraday from
   `backtest.warmup_days` before the seam, 1d from 1700 days); a stored minute without a bar counts as
   confirmed empty (counted in `empty_minutes`); the recorded ctx samples are replayed as they were stamped
@@ -3256,6 +3271,21 @@ flushed by `step` each second: the closed bars (one `save_bars` per symbol and t
 (the BarStore and baselines still take every bar), since nothing waits there after a restart; so a 15m bar
 of the downtime re-arms no trigger id (an id then frees by its TTL). The module attribute
 `engine._to_thread` (normally `asyncio.to_thread`) runs `movers` and `notify`; tests replace it.
+Review fixes (revision 2.6): the bar venue's REST reach comes from the public `FeedHub.rest_reach_s(venue)`
+(None when it serves no 1m bars). A REST call of the start or a switch that is rate-limited waits out
+`retry_after` (at least 5 s, at most 120 s) instead of asking again 2 s later, and a venue that refuses the
+region is not asked again; the 1m replay of a symbol a book holds is tried up to 6 times, and only then is
+its downtime unreplayable (its positions close `risk_off`). A `risk_off` of the start or a switch closes at
+the first replayed 1m open after both the symbol's `perps_last_bar` and each position's open (else the last
+stored close, at the clock), never at a time before the position opened; a held symbol without
+`perps_last_bar` counts from its positions' own last check (`checked_t`, else the minute before it
+opened). Live settlements start a minute before the start's `now` (the end of the replay's funding window),
+so a replay that runs past a settlement time loses none (one already paid is taken once). The hub's run and a
+monitor's run are supervised: one that ends (a bug) is logged and started again after 30 s. A failure is
+counted in `errors_1h` every time and logged at most once a minute per place. Bars a failed write could not
+save are kept for the next flush; a failure while saving at shutdown is logged, never raised. A periodic task
+due more than one period ahead of the clock (a clock stepped back) is due at once, so the heartbeat never
+stops for the size of the step. `loop_lag_ms` is null until the loop has measured a lag.
 
 - **Start** (rule 3; the replay below runs through `Sequencer.begin_replay`, `bar_1m` and `end_replay`,
   6.11b): refuse unless paper mode; with `enabled: false`, write `perps_health` `{"ts",
@@ -3286,7 +3316,10 @@ of the downtime re-arms no trigger id (an id then frees by its TTL). The module 
 - **Trades** (`Sequencer.trade` and `tick`, 6.11b): every trade goes first to the BarStore with the hub's
   `recv_ts` (for a trade the hub held during a backfill, the time it was received, never the time it is
   handled, so the skew stays true), and the bars it closes are handled first, as below (a decision bar
-  among them is decided in its boundary's batch, Decisions). Then, **in this order**: (1)
+  among them is decided in its boundary's batch, Decisions). A trade the BarStore refuses (another venue's,
+  rule 5; one of a minute already closed, whose bar was that minute's check; a malformed one) goes no further
+  (revision 2.6 review fix: a late price checked against a stop that trailed since would close spuriously, and
+  its time is not a fresh trade). Then, **in this order**: (1)
   `fill_pending(symbol, px, ts, spread_frac=..., in_event=...)` for every book, and
   `ShadowBook.fill_pending(symbol, px, ts, spread_frac=..., in_event=...)` with the same `in_event`, so a
   live shadow fills at the same trade as the books, with the same slippage (6.11); (2) every book's
@@ -3375,9 +3408,15 @@ of the downtime re-arms no trigger id (an id then frees by its TTL). The module 
   adds `venue_switch` to the stale names and holds every later sink event in order (at most 20,000, the
   oldest dropped and counted); the next `step` settles what is due on the old Sequencer, seeds the new venue
   to the seam 00:00 UTC yesterday, builds a new Sequencer with the same books and shadow run, replays the 1m
-  bars from the seam (books acting after `perps_last_bar`), removes `venue_switch` and releases the held
-  events. The liquidation buckets and sources carry over (they do not depend on the bar venue). Open
-  positions are not tagged `meta.venue_switch`: only the broker writes positions (6.11).
+  bars from the seam (books acting after `perps_last_bar`, as at the start: a symbol no book holds acts from
+  the minute before the replay), removes `venue_switch` and releases the held events. The liquidation buckets
+  and sources carry over (they do not depend on the bar venue). Open positions are not tagged
+  `meta.venue_switch`: only the broker writes positions (6.11). Review fixes (revision 2.6): `on_venue` compares
+  the venue with the one the engine is on or moving to, so a hub that moves back before the step, or again
+  while a switch seeds, is followed (the events held for the venue it left are dropped and counted, since the
+  next replay covers their minutes); a switch the hub overtook keeps holding and switches again at the next
+  step; a switch that fails keeps holding, keeps `venue_switch` and is tried again 30 s later, never leaving the
+  engine holding for good. Live settlements restart a minute before the switch's replay began.
 - **Decisions** (since revision 2.6 made by `timing.Sequencer`, 6.11b, which also holds every book event at
   or after a boundary until the boundary is decided, and the minute turn of a boundary minute until then):
   once per decision boundary, at `tf_end + grace_s` after every symbol was flushed, the

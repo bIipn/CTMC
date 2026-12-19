@@ -859,3 +859,305 @@ def test_simulated_live_run_through_run(tmp_path):
     assert not boundaries                                      # every boundary decided on time
     assert len(steps) >= 20 * 60 - 5
     assert store._rows("SELECT COUNT(*) FROM ctx")[0][0] >= 30            # one sample per symbol per minute
+
+
+# --------------------------------------------------------------------------------------------- review: robustness
+
+def open_wide(eng, clock, symbol="BTC", book="base"):
+    """Like open_long, with a stop and target far enough that the made-up price path never reaches them."""
+    b = next(x for x in eng.books if x.name == book)
+    t = clock()
+    price = px(symbol, t)
+    setup = mk_setup(price, symbol, ts=t, stop_d=price * 0.02, target_d=price * 0.2)
+    assert b.consider(setup, Snapshot(symbol=symbol, ts=t, price=price, venue=VENUE), t) is None
+    clock.t = t + 1
+    eng.on_trade(symbol, trade(symbol, t + 1), t + 1)
+    assert symbol in b.broker.positions
+    return b.broker.positions[symbol]
+
+
+def hl_trade(sym, ts, price=None):
+    return Trade(float(ts), price if price is not None else px(sym, ts), 0.01, "long", "hyperliquid")
+
+
+def test_a_failed_venue_switch_is_tried_again_and_never_leaves_the_engine_holding(tmp_path):
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    clock.t += 30
+    hub._venue = hub.venue = "hyperliquid"
+    eng.on_venue("hyperliquid", "binance down")
+    real_seed, calls = eng._seed, []
+
+    async def flaky(venue, seam, now):
+        calls.append(venue)
+        if len(calls) == 1:
+            raise RuntimeError("the store hiccuped")
+        return await real_seed(venue, seam, now)
+
+    eng._seed = flaky
+    run(eng.step(clock()))                               # the first try fails
+
+    async def go():
+        for s in range(int(clock()) + 1, int(clock()) + 120):
+            clock.t = float(s)
+            eng.on_trade("BTC", hl_trade("BTC", s), float(s))
+            await eng.step(float(s))
+    run(go())
+    assert len(calls) >= 2                               # tried again
+    assert eng.venue == "hyperliquid" and eng.bars.venue == "hyperliquid"
+    assert eng._held is None and eng._switch_to is None
+    assert "venue_switch" not in eng.state.stale_extra
+    assert eng.bars.last_1m("BTC") is not None and eng.bars.last_1m("BTC") >= int(clock()) - 180
+
+
+def test_a_switch_back_to_the_current_venue_before_the_step_is_not_ignored(tmp_path):
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    clock.t += 30
+    hub._venue = hub.venue = "hyperliquid"
+    eng.on_venue("hyperliquid", "binance down")
+    hub._venue = hub.venue = VENUE
+    eng.on_venue(VENUE, "hyperliquid down too")          # the hub is back on binance before the next step
+    run(eng.step(clock()))
+    assert eng.venue == VENUE and eng.bars.venue == VENUE and eng.state.venue == VENUE
+    assert eng._held is None and eng._switch_to is None
+
+
+def test_a_second_switch_during_a_switch_ends_on_the_hubs_venue(tmp_path):
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    clock.t += 30
+    hub._venue = hub.venue = "hyperliquid"
+    eng.on_venue("hyperliquid", "binance down")
+    real_seed = eng._seed
+    flipped = []
+
+    async def seed_and_flip(venue, seam, now):
+        out = await real_seed(venue, seam, now)
+        if not flipped:                                  # while the engine seeds hyperliquid, the hub moves back
+            flipped.append(venue)
+            eng.on_trade("BTC", hl_trade("BTC", clock()), clock())
+            hub._venue = hub.venue = VENUE
+            eng.on_venue(VENUE, "hyperliquid down too")
+            eng.on_trade("BTC", trade("BTC", clock() + 0.5), clock() + 0.5)
+        return out
+
+    eng._seed = seed_and_flip
+    for s in range(3):
+        clock.t += 1
+        run(eng.step(clock()))
+    assert flipped == ["hyperliquid"]
+    assert eng.venue == VENUE and eng.bars.venue == VENUE and eng.state.venue == VENUE
+    assert eng._held is None and eng._switch_to is None
+    assert "venue_switch" not in eng.state.stale_extra
+
+
+def test_a_settlement_on_the_hour_while_the_start_replays_is_paid(tmp_path):
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    pos = open_wide(eng, clock)
+    feed_seconds(eng, clock, hub, NOW + 2, NOW + 60)
+    run(eng.shutdown())
+    hour = utc(2026, 12, 16, 1)
+    store.record_settlement("BTC", utc(2026, 12, 16, 0), 0.0001, 1.0, VENUE, False)      # an hourly venue
+    store.record_ctx(MarketCtx("BTC", hour - 120, VENUE, mark=px("BTC", hour - 120), funding_rate=0.0002,
+                               funding_interval_h=1.0, open_interest=1000.0))
+    clock.t = hour - 10                                  # starts 10 s before the hour ...
+
+    class SlowHub(FakeHub):
+        async def backfill(self, symbol, tf, start, end):
+            out = await super().backfill(symbol, tf, start, end)
+            if tf == "1m":
+                self.clock.t += 30                       # ... and the replay's REST takes 30 s
+            return out
+
+    h2 = SlowHub(clock)
+    eng2, _, _, _ = make(tmp_path, clock=clock, hub=h2, store=store, books=("base",))
+    run(eng2.start(clock()))
+    assert clock() > hour
+
+    async def go():
+        for s in range(int(clock()), int(clock()) + 20):
+            clock.t = float(s)
+            eng2.on_trade("BTC", trade("BTC", s), float(s))
+            await eng2.step(float(s))
+    run(go())
+    assert [r[0] for r in store.settlements("BTC", hour - 1)] == [float(hour)]
+    paid = store._rows("SELECT ts, position_id FROM funding WHERE ts = ?", (float(hour),))
+    assert paid == [(float(hour), pos.id)]
+
+
+def test_a_late_or_foreign_trade_never_reaches_the_books(tmp_path):
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    pos = open_wide(eng, clock)
+    feed_seconds(eng, clock, hub, NOW + 2, NOW + 125)    # minutes 00:40 and 00:41 close and are checked
+    assert pos.checked_t >= NOW + 60
+    below = pos.stop * 0.99
+    t = clock()
+    # a trade of another venue (rule 5): the BarStore refuses it, and so must the books
+    eng.on_trade("BTC", Trade(t + 0.2, below, 0.01, "short", "hyperliquid"), t + 0.2)
+    assert "BTC" in eng.books[0].broker.positions
+    # a trade of a minute every book already checked: its bar was the check
+    eng.on_trade("BTC", trade("BTC", NOW + 61, price=below, side="short"), t + 0.3)
+    assert "BTC" in eng.books[0].broker.positions
+    assert eng.bars.foreign >= 1 and eng.bars.late_trades >= 1
+
+
+def test_a_failed_rest_replay_closes_at_the_first_price_after_the_last_check(tmp_path):
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    pos = open_wide(eng, clock)
+    feed_seconds(eng, clock, hub, NOW + 2, NOW + 200)
+    run(eng.shutdown())
+    last = store.get("perps_last_bar")["BTC"]
+    clock.t = NOW + 1800
+    h2 = FakeHub(clock)
+    h2.rest_fails = {"BTC"}
+    eng2, _, _, _ = make(tmp_path, clock=clock, hub=h2, store=store, books=("base",))
+    run(eng2.start(clock()))
+    rows = [t for t in store.trades("base") if t.id == pos.id and t.reason == "risk_off"]
+    assert rows and rows[-1].meta.get("gap_unreplayable") is True
+    assert rows[-1].closed_at >= pos.opened_at and rows[-1].closed_at > last
+
+
+def test_a_rate_limited_replay_waits_for_the_limit_instead_of_closing_positions(tmp_path):
+    from ctmc.perps.feeds.base import RateLimited
+    eng, clock, hub, store = started(tmp_path, books=("base",))
+    pos = open_wide(eng, clock)
+    feed_seconds(eng, clock, hub, NOW + 2, NOW + 120)
+    run(eng.shutdown())
+    clock.t = NOW + 1800
+    until = clock() + 50
+
+    class LimitedHub(FakeHub):
+        async def backfill(self, symbol, tf, start, end):
+            if self.clock() < until:
+                raise RateLimited("binance: HTTP 429", retry_after=60.0)
+            return await super().backfill(symbol, tf, start, end)
+
+    async def sleep(s):
+        clock.t += s
+        await asyncio.sleep(0)
+
+    eng2, _, _, _ = make(tmp_path, clock=clock, hub=LimitedHub(clock), store=store, books=("base",))
+    eng2.sleep = sleep
+    run(eng2.start(clock()))
+    assert [p.id for p in store.positions("base")] == [pos.id]
+    assert not [t for t in store.trades("base") if t.reason == "risk_off"]
+
+
+def test_a_clock_stepped_back_keeps_the_heartbeat_beating(tmp_path):
+    eng, clock, hub, store = started(tmp_path)
+    feed_seconds(eng, clock, hub, NOW + 1, NOW + 30)
+    back = NOW + 30 - 3600                               # NTP steps the clock back an hour
+
+    async def go():
+        for s in range(back, back + 25):
+            clock.t = float(s)
+            await eng.step(float(s))
+    run(go())
+    assert back <= store.get("perps_health")["ts"] <= back + 25
+
+
+def test_a_monitor_task_that_dies_is_started_again(tmp_path):
+    class News:
+        http = object()
+
+        def __init__(self):
+            self.runs = 0
+
+        async def run(self):
+            self.runs += 1
+            if self.runs == 1:
+                raise RuntimeError("a bug in the poll loop")
+            while True:
+                await asyncio.sleep(3600)
+
+        def upcoming(self, t, hours=24):
+            return None
+
+        def features(self, sym, now):
+            return {}
+
+        def recent(self, n=5, since=None):
+            return []
+
+        def status(self):
+            return []
+
+    news = News()
+    clock = Clock()
+    hub = FakeHub(clock)
+    store = PerpsStore(tmp_path / "perps.sqlite")
+    steps = []
+
+    async def sleep(s):
+        clock.t += max(s, 0.001)
+        steps.append(clock.t)
+        if clock.t > NOW + 200:
+            eng.stop()
+        await asyncio.sleep(0)
+
+    eng = PerpsEngine(pcfg_for(), store, hub, news, clock=clock, sleep=sleep, env={})
+    run(eng.run())
+    assert news.runs >= 2
+
+
+def test_bars_a_failed_write_could_not_save_are_saved_by_the_next_flush(tmp_path):
+    eng, clock, hub, store = started(tmp_path)
+    real = store.save_bars
+    fails = []
+
+    def broken(symbol, tf, bars):
+        if not fails:
+            fails.append(tf)
+            raise StoreError("database is locked")
+        return real(symbol, tf, bars)
+
+    store.save_bars = broken
+    feed_seconds(eng, clock, hub, NOW + 1, NOW + 90)      # minute 00:40 closes; its first write fails
+    assert fails
+    assert NOW in [b.t for b in store.bars("BTC", "1m", since=NOW)]
+
+
+def test_loop_lag_is_null_before_it_was_measured(tmp_path):
+    eng, clock, hub, store = started(tmp_path)
+    assert eng.health(clock())["loop_lag_ms"] is None
+
+
+def test_the_hub_reports_its_rest_reach_publicly(tmp_path):
+    from ctmc.perps.feeds.hub import FeedHub
+
+    class Src:
+        name = "hyperliquid"
+        kinds = frozenset({"candles"})
+        rest_reach_s = 5000 * 60.0
+
+    hub = FeedHub(pcfg_for(), None, sources={"hyperliquid": Src()})
+    assert hub.rest_reach_s("hyperliquid") == 5000 * 60.0
+    assert hub.rest_reach_s("nowhere") is None
+
+
+def test_a_failure_on_every_trade_is_counted_but_logged_at_most_once_a_minute(tmp_path, caplog):
+    eng, clock, hub, store = started(tmp_path)
+    caplog.set_level("WARNING", logger="ctmc.perps.engine")
+
+    def broken(*a, **k):
+        raise RuntimeError("a bug in the trade path")
+
+    eng.seq.trade = broken
+    for i in range(200):                                  # 20 trades a second for 10 s
+        clock.t = NOW + 1 + i / 20
+        with pytest.raises(RuntimeError):
+            eng.on_trade("BTC", trade("BTC", clock()), clock())
+    logged = [r for r in caplog.records if "trade failed" in r.getMessage()]
+    assert 1 <= len(logged) <= 2                          # the log of a small VM is not flooded
+    assert eng.health(clock())["errors_1h"] == 200        # every failure still counts
+
+
+def test_a_store_failure_at_shutdown_still_stops_cleanly(tmp_path):
+    eng, clock, hub, store = started(tmp_path)
+    feed_seconds(eng, clock, hub, NOW + 1, NOW + 5)
+
+    def broken(*a, **k):
+        raise StoreError("disk full")
+
+    store.save_bars = broken
+    eng._queue_bars("BTC", "1m", [bar("BTC", "1m", NOW)])
+    run(eng.shutdown())                                   # logged and counted, never raised
+    assert eng._stopping and eng.health(clock())["errors_1h"] >= 1
