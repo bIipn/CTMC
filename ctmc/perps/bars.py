@@ -281,6 +281,45 @@ class BarSeries:
         self.closed: deque[Bar] = deque(maxlen=maxlen)
         self.current: Bar | None = None
         self.rejected = 0                   # closed bars refused because they were not newer
+        self._memo: dict = {}               # name -> (first bar, last bar, length, extra, value): see memo()
+
+    def memo(self, name, window: Sequence[Bar], compute, extra=None):
+        """compute() for exactly this window of this series, shared by every caller that asks for the same
+        name over the same window (rule 8: computed once per bar close, shared by every book).
+
+        `window` must be a contiguous run of `closed`, as closed(), last() and a slice of either give it
+        (or the bars of such a run that pass a fixed test of each bar alone, which the same ends and count
+        pin just as well), and compute() must read nothing but that window, constants named in `name`
+        and `extra` (any other plain value it reads, compared by equality). Closed bars only ever join at
+        the newer end with a later open time (add() refuses the rest), so the first bar, the last bar
+        (compared by identity, and kept alive by the entry) and the length pin the window exactly: a new
+        bar, a late bar refused, a cleared gap that closes a bar or a new store (a venue switch, a
+        restart: new series, empty memo) can never be served an older value. One entry per name, so the
+        memo stays as small as the fixed set of names."""
+        n = len(window)
+        first = window[0] if n else None
+        last = window[-1] if n else None
+        hit = self._memo.get(name)
+        if hit is not None and hit[0] is first and hit[1] is last and hit[2] == n and hit[3] == extra:
+            return hit[4]
+        value = compute()
+        self._memo[name] = (first, last, n, extra, value)
+        return value
+
+    def memo_last(self, name, n: int, compute, extra=None):
+        """memo(name, self.last(n), lambda: compute(window), extra), with the hit found from the ends of
+        `closed` alone, so a call whose window has not changed builds no list."""
+        rows = self.closed
+        k = min(n, len(rows)) if n > 0 else 0
+        first = rows[-k] if k else None
+        last = rows[-1] if k else None
+        hit = self._memo.get(name)
+        if hit is not None and hit[0] is first and hit[1] is last and hit[2] == k and hit[3] == extra:
+            return hit[4]
+        window = self.last(n)
+        value = compute(window)
+        self._memo[name] = (first, last, k, extra, value)
+        return value
 
     def add(self, bar: Bar) -> bool:
         """Append a closed bar; False (and counted) if it is still forming or not newer than the last."""
@@ -294,7 +333,11 @@ class BarSeries:
         if n <= 0:
             return []
         size = len(self.closed)
-        return list(self.closed) if n >= size else list(islice(self.closed, size - n, None))
+        if n >= size:
+            return list(self.closed)
+        out = list(islice(reversed(self.closed), n))    # from the newer end: no walk over older bars
+        out.reverse()
+        return out
 
 
 class _SymbolState:

@@ -75,6 +75,8 @@ _RESTORE_FINITE = ("opened_at", "margin", "liq_price", "r_usd", "r_dist", "fees_
 
 def _num(x: Any) -> float | None:
     """x as a finite float, else None: bool, text and None are not numbers here."""
+    if type(x) is float:                # the common case, decided exactly as below without the checks
+        return x if math.isfinite(x) else None
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         return None
     try:
@@ -189,9 +191,40 @@ def _bar_prices(bar: Any) -> tuple[int, float, float, float, float] | None:
     return int(t), o, h, l, c
 
 
+_ATOMIC = (str, int, float, bool, type(None))
+
+
+def _plain_copy(x, seen: set):
+    """copy.deepcopy of a tree of dicts and lists holding str, int, float, bool or None: atoms are shared
+    as deepcopy shares them. Raises _NotPlain on anything else, or on a container met twice (deepcopy
+    keeps such a share, this copy would not)."""
+    t = type(x)
+    if t in _ATOMIC:
+        return x
+    if t is dict or t is list:
+        if id(x) in seen:
+            raise _NotPlain
+        seen.add(id(x))
+        if t is dict:
+            return {(k if type(k) in _ATOMIC else _not_plain()): _plain_copy(v, seen) for k, v in x.items()}
+        return [_plain_copy(v, seen) for v in x]
+    raise _NotPlain
+
+
+class _NotPlain(Exception):
+    pass
+
+
+def _not_plain():
+    raise _NotPlain
+
+
 def _snapshot(pos: Position) -> dict:
     state = dict(pos.__dict__)
-    state["meta"] = copy.deepcopy(pos.meta)
+    try:
+        state["meta"] = _plain_copy(pos.meta, set())     # the usual meta, copied without deepcopy's overhead
+    except _NotPlain:
+        state["meta"] = copy.deepcopy(pos.meta)
     return state
 
 

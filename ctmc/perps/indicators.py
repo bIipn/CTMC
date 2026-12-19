@@ -11,7 +11,7 @@ import math
 import statistics
 from collections import deque
 from datetime import datetime
-from itertools import accumulate
+from itertools import accumulate, islice
 from typing import Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,6 +25,8 @@ _EARLIER_DAY_S = 12 * 3600          # a baseline sample from an earlier day ende
 
 def _num(x) -> bool:
     """A finite real number. JSON can hold an int too big for a float: that is not usable either."""
+    if type(x) is float:                # the common case, decided exactly as below without the checks
+        return math.isfinite(x)
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         return False
     try:
@@ -45,8 +47,18 @@ def _seq(values) -> list | tuple | deque:
 
 def _tail(bars, k: int | None = None) -> list:
     """The last k closed bars (all of them when k is None), oldest first."""
+    seq = _seq(bars)
+    if type(k) is int and k >= 1:
+        # the usual case: the last k bars are all closed, so they are the answer
+        if isinstance(seq, deque):
+            cand = list(islice(reversed(seq), k))
+            cand.reverse()
+        else:
+            cand = list(seq[-k:])
+        if all(getattr(b, "closed", True) is not False for b in cand):
+            return cand
     out = []
-    for b in reversed(_seq(bars)):
+    for b in reversed(seq):
         if getattr(b, "closed", True) is False:
             continue
         out.append(b)
@@ -134,6 +146,20 @@ def ema_last(values: Sequence[float], period: int) -> float | None:
     return e
 
 
+def _ema_last_of(closes: list[float], period: int) -> float | None:
+    """ema_last(closes, period) for a list of floats already checked usable: the same steps, without
+    checking every value again."""
+    w = 5 * period
+    if len(closes) < w:
+        return None
+    win = closes[len(closes) - w:]
+    k = 2.0 / (period + 1)
+    e = sum(win[:period]) / period
+    for v in win[period:]:
+        e += k * (v - e)
+    return e
+
+
 def true_ranges(bars) -> list[float]:
     """len(bars) - 1 true ranges, each using the previous close; NaN where a number is unusable."""
     bs = list(_seq(bars))
@@ -147,10 +173,23 @@ def atr(bars, period: int = 14) -> float | None:
     w = _tail(bars, 10 * n + 1)
     if len(w) < 10 * n + 1:
         return None
-    trs = [_true_range(a, b) for a, b in zip(w, w[1:])]
-    if not all(math.isfinite(x) for x in trs):
-        return None
-    return _rma(trs, n)[-1]
+    # the true ranges of _true_range, read in one pass; any unusable one makes the ATR unknown
+    hs = [getattr(b, "h", None) for b in w]
+    ls = [getattr(b, "l", None) for b in w]
+    cs = [getattr(b, "c", None) for b in w]
+    trs = []
+    for i in range(1, len(w)):
+        pc, h, l = cs[i - 1], hs[i], ls[i]
+        if not (_num(pc) and _num(h) and _num(l)) or h < l:
+            return None
+        tr = max(h - l, abs(h - pc), abs(l - pc))
+        if not math.isfinite(tr):
+            return None
+        trs.append(tr)
+    s = sum(trs[:n]) / n                # _rma(trs, n)[-1] without the list of every step
+    for x in trs[n:]:
+        s = (s * (n - 1) + x) / n
+    return s
 
 
 def adx(bars, period: int = 14) -> float | None:
@@ -197,18 +236,24 @@ def trend_state(bars, tf: str, fast: int = 20, slow: int = 50) -> TrendState:
     """+1 when close > EMA fast > EMA slow and EMA fast rose over the last 5 bars, -1 for the mirror,
     else 0. Strength is |EMA fast - EMA slow| / (2 * ATR(min(14, slow // 2))) clamped to 0..1 (0 when
     flat). Needs 5 * slow + 5 closed bars; with fewer (or an unusable close) the state is unknown."""
+    return _trend_state(bars, tf, fast, slow, atr)
+
+
+def _trend_state(bars, tf: str, fast, slow, atr_of) -> TrendState:
+    """trend_state, with the strength's ATR taken from atr_of(window, period): `atr`, or a caller's
+    shared copy of the very same value (features keeps one per bar close)."""
     found = _trend_closes(bars, fast, slow)
     if found is None:
         return TrendState(tf, 0, 0.0, INSUFFICIENT)
     w, closes = found
-    ef, ef5, es = ema_last(closes, fast), ema_last(closes[:-5], fast), ema_last(closes, slow)
+    ef, ef5, es = _ema_last_of(closes, fast), _ema_last_of(closes[:-5], fast), _ema_last_of(closes, slow)
     if ef is None or ef5 is None or es is None:
         return TrendState(tf, 0, 0.0, INSUFFICIENT)
     close = closes[-1]
     direction = 1 if close > ef > es and ef > ef5 else -1 if close < ef < es and ef < ef5 else 0
     strength = 0.0
     if direction:
-        a = atr(w, min(14, slow // 2))
+        a = atr_of(w, min(14, slow // 2))
         if a is not None and a > 0:
             strength = min(1.0, max(0.0, abs(ef - es) / (2.0 * a)))
     return TrendState(tf, direction, strength, "")
@@ -221,7 +266,7 @@ def structure(bars, fast: int = 20, slow: int = 50) -> int | None:
     if found is None:
         return None
     _, closes = found
-    ef, es, es5 = ema_last(closes, fast), ema_last(closes, slow), ema_last(closes[:-5], slow)
+    ef, es, es5 = _ema_last_of(closes, fast), _ema_last_of(closes, slow), _ema_last_of(closes[:-5], slow)
     if ef is None or es is None or es5 is None:
         return None
     if ef > es and es > es5:
@@ -234,7 +279,9 @@ def structure(bars, fast: int = 20, slow: int = 50) -> int | None:
 # --- volume-weighted prices ---------------------------------------------------------------------
 
 def _priced(b) -> bool:
-    return all(_num(getattr(b, k, None)) for k in ("t", "h", "l", "c", "v")) and b.v >= 0
+    """t, h, l, c and v are finite numbers and v >= 0 (a missing field is not usable)."""
+    return (_num(getattr(b, "t", None)) and _num(getattr(b, "h", None)) and _num(getattr(b, "l", None))
+            and _num(getattr(b, "c", None)) and _num(getattr(b, "v", None)) and b.v >= 0)
 
 
 def vwap(bars) -> float | None:
@@ -298,13 +345,27 @@ def swing_points(bars, left: int = 2, right: int = 2) -> tuple[list[tuple[int, f
         end -= 1
     highs: list[tuple[int, float]] = []
     lows: list[tuple[int, float]] = []
+    # each bar's high and low read once; an unusable one is None, and it is never a pivot nor beaten
+    hs = [getattr(b, "h", None) for b in bs[:end]]
+    ls = [getattr(b, "l", None) for b in bs[:end]]
+    hs = [h if _num(h) else None for h in hs]
+    ls = [x if _num(x) else None for x in ls]
     for i in range(left, end - right):
-        around = [*range(i - left, i), *range(i + 1, i + right + 1)]
-        h, l = getattr(bs[i], "h", None), getattr(bs[i], "l", None)
-        if _num(h) and all(_num(getattr(bs[j], "h", None)) and bs[j].h < h for j in around):
-            highs.append((i, float(h)))
-        if _num(l) and all(_num(getattr(bs[j], "l", None)) and bs[j].l > l for j in around):
-            lows.append((i, float(l)))
+        h, l = hs[i], ls[i]
+        if h is not None:
+            for j in (*range(i - left, i), *range(i + 1, i + right + 1)):
+                o = hs[j]
+                if o is None or not o < h:
+                    break
+            else:
+                highs.append((i, float(h)))
+        if l is not None:
+            for j in (*range(i - left, i), *range(i + 1, i + right + 1)):
+                o = ls[j]
+                if o is None or not o > l:
+                    break
+            else:
+                lows.append((i, float(l)))
     return highs, lows
 
 

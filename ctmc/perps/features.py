@@ -13,13 +13,13 @@ import math
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Sequence
 
 from ctmc.perps.bars import BarStore, align, tf_end
 from ctmc.perps.config import PERPS_DEFAULTS
-from ctmc.perps.indicators import (VolumeBaseline, atr, book_imbalance, buy_ratio, cvd_slope,
-                                   rolling_volume, rolling_vwap, session_vwap, structure, swing_points,
-                                   trend_state)
+from ctmc.perps.indicators import (VolumeBaseline, _trend_state, atr, book_imbalance, buy_ratio, cvd_slope,
+                                   rolling_volume, structure, swing_points, trend_state)
 from ctmc.perps.models import (TF_SECONDS, TIMEFRAMES, Bar, BookSnapshot, ExitInputs, MarketCtx, Snapshot,
                                TrendState)
 from ctmc.perps.regime import classify, price_shock
@@ -131,9 +131,31 @@ def _merged(cfg: Mapping, name: str) -> dict:
     return out
 
 
+_PLAN_STRATEGY = ("trend_ema", "ema_fast", "ema_slow", "trend_weights", "liq_climax_floor_usd")
+
+
+def _merged_some(cfg: Mapping, name: str, keys: tuple) -> dict:
+    """The entries of _merged(cfg, name) for `keys` (those it has), worked out key by key the same way,
+    without laying the whole section over its defaults."""
+    defaults = PERPS_DEFAULTS[name]
+    got = cfg.get(name)
+    got = got if isinstance(got, Mapping) else {}
+    out = {}
+    for key in keys:
+        if key in defaults:
+            out[key] = defaults[key]
+        if key in got:
+            value, base = got[key], defaults.get(key)
+            if isinstance(base, Mapping) and isinstance(value, Mapping):
+                out[key] = {**base, **value}
+            elif not (isinstance(base, Mapping) and value is None):
+                out[key] = value
+    return out
+
+
 def _plan(pcfg) -> _Plan:
     cfg = pcfg if isinstance(pcfg, Mapping) else {}
-    strategy = _merged(cfg, "strategy")
+    strategy = _merged_some(cfg, "strategy", _PLAN_STRATEGY)
     decision_tf = cfg.get("decision_tf", PERPS_DEFAULTS["decision_tf"])
     if decision_tf not in ("1m", "5m", "15m"):
         raise ValueError(f"perps setting decision_tf must be 1m, 5m or 15m, got {decision_tf!r}")
@@ -159,7 +181,8 @@ def _plan(pcfg) -> _Plan:
                  weights=dict(weights) if isinstance(weights, Mapping) else {},
                  regime=_merged(cfg, "regime"),
                  floors=dict(floors) if isinstance(floors, Mapping) else {},
-                 limits=limits, min_samples=int(_merged(cfg, "volume_baseline")["min_samples"]))
+                 limits=limits,
+                 min_samples=int(_merged_some(cfg, "volume_baseline", ("min_samples",))["min_samples"]))
 
 
 def _limit(plan: _Plan, kind: str) -> float:
@@ -208,15 +231,15 @@ def _closes_at(bar: Bar, tf: str) -> int:
 def _closed_by(bars: BarStore, symbol: str, tf: str, now: float, n: int) -> list[Bar]:
     """The last n closed `tf` bars that had closed by `now`, oldest first. A bar that closes after `now`
     did not exist yet at `now`, so it is skipped: later bars never change an earlier snapshot."""
-    out: list[Bar] = []
     if n <= 0:
-        return out
-    for b in reversed(bars.series(symbol, tf).closed):
-        if not out and _closes_at(b, tf) > now:
-            continue                        # open times increase, so every older bar closed in time
-        out.append(b)
-        if len(out) >= n:
-            break
+        return []
+    rows = bars.series(symbol, tf).closed
+    skip = 0
+    for b in reversed(rows):
+        if _closes_at(b, tf) <= now:
+            break                           # open times increase, so every older bar closed in time
+        skip += 1
+    out = list(islice(reversed(rows), skip, skip + n))
     out.reverse()
     return out
 
@@ -469,6 +492,112 @@ def _known_state(state) -> bool:
     return isinstance(d, int) and not isinstance(d, bool) and d in (-1, 0, 1) and _num(state.strength)
 
 
+# --- values shared per bar close (rule 8) -------------------------------------------------------------
+#
+# Every book, the snapshot and the exit inputs read the same few indicators over the same windows, and a
+# 15m or 1h window changes only when its bar closes. Each value below is computed once per window and
+# kept on the BarSeries (BarSeries.memo): the key is the exact fixed window the indicator reads (its
+# first and last bar and its length), so a value never depends on how much history the caller holds and
+# a new bar, a refused late bar, a cleared gap or a new store can never be served an older value. Every
+# tail handed in here comes from the BarStore, whose closed series hold only closed bars with usable
+# prices and strictly increasing open times (6.1), so each helper returns exactly what the plain
+# indicator returns on the same tail.
+
+def _fixed(tail: list[Bar], k: int) -> list[Bar]:
+    """The last k bars of a store tail: the window an indicator that reads the last k closed bars uses."""
+    return tail[-k:] if len(tail) > k else tail
+
+
+def _shared_atr(bars: BarStore, symbol: str, tf: str, tail: list[Bar]) -> float | None:
+    """atr(tail, 14): it reads exactly the last 141 closed bars."""
+    w = _fixed(tail, _ATR_BARS)
+    return bars.series(symbol, tf).memo(("atr", _ATR_PERIOD), w, lambda: atr(w, _ATR_PERIOD))
+
+
+def _plain_ints(*xs) -> bool:
+    return all(type(x) is int for x in xs)
+
+
+def _trend_tuple(series, w: list[Bar], tf: str, fast: int, slow: int) -> tuple:
+    """trend_state(w, tf, fast, slow) as (direction, strength, note), its strength's ATR shared too: the
+    ATR reads the last 10k + 1 bars of the same store window."""
+    def atr_of(rows: list[Bar], period: int) -> float | None:
+        if type(period) is not int or period < 1:
+            return atr(rows, period)
+        tail = _fixed(rows, 10 * period + 1)
+        return series.memo(("atr", period), tail, lambda: atr(tail, period))
+    st = _trend_state(w, tf, fast, slow, atr_of)
+    return st.direction, st.strength, st.note
+
+
+def _shared_trend(bars: BarStore, symbol: str, tf: str, tail: list[Bar], fast, slow) -> TrendState:
+    """trend_state(tail, tf, fast, slow): it reads exactly the last 5 * slow + 5 closed bars. A fresh
+    TrendState each call, so no snapshot can change another's."""
+    if not _plain_ints(fast, slow):
+        return trend_state(tail, tf, fast, slow)        # let it refuse the settings as it always has
+    w = _fixed(tail, 5 * slow + 5)
+    series = bars.series(symbol, tf)
+    direction, strength, note = series.memo(("trend", fast, slow), w,
+                                            lambda: _trend_tuple(series, w, tf, fast, slow))
+    return TrendState(tf, direction, strength, note)
+
+
+def _shared_structure(bars: BarStore, symbol: str, tail: list[Bar], fast, slow) -> int | None:
+    """structure(tail, fast, slow) on 15m: it reads exactly the last 5 * slow + 5 closed bars."""
+    if not _plain_ints(fast, slow):
+        return structure(tail, fast, slow)
+    w = _fixed(tail, 5 * slow + 5)
+    return bars.series(symbol, "15m").memo(("structure", fast, slow), w, lambda: structure(w, fast, slow))
+
+
+_REGIME_ADX = 11 * _ATR_PERIOD + 1       # regime.classify reads ADX(14) of exactly the last 155 1h bars
+
+
+def _shared_regime(bars: BarStore, symbol: str, m15: list[Bar], h1: list[Bar], rcfg: dict) -> str:
+    """classify(m15, h1, rcfg): it reads exactly the last 21 15m bars, the last 155 1h bars and the five
+    thresholds. Kept on the 15m series with the 1h window and the thresholds pinned too (the 1h window by
+    its first and last bar, which only one window of that series can have, and its length)."""
+    w15, w1h = _fixed(m15, _REGIME_15M), _fixed(h1, _REGIME_ADX)
+    pins = (w1h[0] if w1h else None, w1h[-1] if w1h else None, len(w1h), dict(rcfg))
+    return bars.series(symbol, "15m").memo("regime", w15, lambda: classify(w15, w1h, rcfg), pins)
+
+
+def _bar_vwap(rows) -> float | None:
+    """indicators.vwap of store bars (every one priced): math.fsum is exact, so the order of the terms
+    never changes the sum."""
+    den = [b.v for b in rows]
+    total = math.fsum(den)
+    if total <= 0:
+        return None
+    return math.fsum([(b.h + b.l + b.c) / 3.0 * b.v for b in rows]) / total
+
+
+def _vwap_24h(m1: list[Bar]) -> float | None:
+    """rolling_vwap(m1, 1440, 10) of a store tail: the bars that opened in the 1440 minutes ending with
+    the last close, found by bisection (open times strictly increase), None with fewer than 1430."""
+    if not m1:
+        return None
+    start = m1[-1].t + 60 - 60 * _VWAP_MIN
+    i = bisect.bisect_left(m1, start, key=_open_time)
+    if len(m1) - i < _VWAP_MIN - _VWAP_TOLERANCE:
+        return None
+    return _bar_vwap(m1[i:])
+
+
+def _session_vwap(m1: list[Bar], now: float) -> float | None:
+    """session_vwap(m1, now, 240) of a store tail closed by `now`: the bars that opened since 00:00 UTC."""
+    day0 = math.floor(now) // 86400 * 86400
+    if now - day0 < 60 * _SESSION_MIN:
+        return None
+    return _bar_vwap(m1[bisect.bisect_left(m1, day0, key=_open_time):])
+
+
+def _swing_of(tail: list[Bar]) -> tuple[float | None, float | None]:
+    """(low, high) of the latest confirmed 15m swings (left = right = 2) in a tail of the last 192 15m bars."""
+    highs, lows = swing_points(tail, _SWING_SIDE, _SWING_SIDE)
+    return lows[-1][1] if lows else None, highs[-1][1] if highs else None
+
+
 def _readiness(plan: _Plan, tails: dict[str, list[Bar]], baseline, now: float | None) -> list[str]:
     """Section 5's unmet requirements, in table order, as short plain phrases ("4h trend 120/255
     bars"). Missing minutes only count where the requirement counts bars, so one missing minute never
@@ -590,8 +719,8 @@ def build_snapshot(symbol: str, now: float, bars: BarStore, pcfg: dict, baseline
     if _gap_stale(bars, symbol, now):
         names.add("gap")
 
-    trends = {tf: trend_state(tails[tf], tf, *plan.pairs[tf]) for tf in TIMEFRAMES}
-    atrs = {tf: atr(tails[tf], _ATR_PERIOD) for tf in plan.atr_tfs}
+    trends = {tf: _shared_trend(bars, symbol, tf, tails[tf], *plan.pairs[tf]) for tf in TIMEFRAMES}
+    atrs = {tf: _shared_atr(bars, symbol, tf, tails[tf]) for tf in plan.atr_tfs}
     shock = price_shock(m1, atrs["15m"], _SHOCK_MULT, _SHOCK_BARS)
     if liq_out.get("climax") is True or shock is True:
         cascade = True
@@ -603,17 +732,16 @@ def build_snapshot(symbol: str, now: float, bars: BarStore, pcfg: dict, baseline
     return Snapshot(
         symbol=symbol, ts=now, price=_price(bars, symbol, now, m1), venue=bars.venue,
         trends=trends, atr=atrs,
-        vwap_24h=rolling_vwap(m1, _VWAP_MIN, _VWAP_TOLERANCE),
-        session_vwap=session_vwap(m1, now, _SESSION_MIN),
+        vwap_24h=_vwap_24h(m1), session_vwap=_session_vwap(m1, now),
         flow=_flow(m1), volume_z=_volume_z(tails["5m"], baseline, now),
         oi_change_1h=_oi_change(ctx, oi_1h_ago),
         price_change_1h=_change(m1, 3600), price_change_24h=_change(m1, 86400),
         funding_8h=_settled_8h(funding_settled, now), funding_now_8h=_accruing_8h(ctx),
         book_imbalance=book_imbalance(book), spread_frac=_spread(book),
         liq=liq_out, cascade=cascade,
-        regime=classify(tails["15m"], tails["1h"], plan.regime),
+        regime=_shared_regime(bars, symbol, tails["15m"], tails["1h"], plan.regime),
         bias=bias, coverage=coverage,
-        structure_15m=structure(tails["15m"], *plan.pairs["15m"]),
+        structure_15m=_shared_structure(bars, symbol, tails["15m"], *plan.pairs["15m"]),
         events=events_out, news=news_out, polymarket=polymarket_out,
         stale=_stale_list(names), readiness=_readiness(plan, tails, baseline, now))   # readiness(now=now)
 
@@ -650,13 +778,21 @@ def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None, *,
     bar.t + 60, so live and backtest read the same bars. The 1h trend uses the settings' EMA pair
     (strategy.ema_fast / ema_slow, or a trend_ema pair for 1h), the same pair as the snapshot's 1h
     trend, so an exit never reads a different trend than the entry did; without pcfg, the defaults."""
-    atrs = {tf: atr(bars.closed(symbol, tf, _ATR_BARS), _ATR_PERIOD) for tf in _EXIT_ATR_TFS}
-    highs, lows = swing_points(bars.closed(symbol, "15m", _SWING_BARS), _SWING_SIDE, _SWING_SIDE)
+    # each value below is the one of the store's newest bars (bars.closed(symbol, tf, n)), shared with
+    # the snapshot and recomputed only when its timeframe closes a bar
+    atrs = {tf: bars.series(symbol, tf).memo_last(("atr", _ATR_PERIOD), _ATR_BARS,
+                                                  lambda w: atr(w, _ATR_PERIOD)) for tf in _EXIT_ATR_TFS}
+    low, high = bars.series(symbol, "15m").memo_last(("swing", _SWING_SIDE, _SWING_BARS), _SWING_BARS, _swing_of)
     fast, slow = _plan(PERPS_DEFAULTS if pcfg is None else pcfg).pairs["1h"]
-    trend = trend_state(bars.closed(symbol, "1h", 5 * slow + 5), "1h", fast, slow)
+    if _plain_ints(fast, slow):
+        h1 = bars.series(symbol, "1h")
+        direction, _, note = h1.memo_last(("trend", fast, slow), 5 * slow + 5,
+                                          lambda w: _trend_tuple(h1, w, "1h", fast, slow))
+        trend = TrendState("1h", direction, 0.0, note)      # only its direction and whether it is known
+    else:
+        trend = trend_state(bars.closed(symbol, "1h", 5 * slow + 5), "1h", fast, slow)
     minutes, kind = _event_fields(event)
-    return ExitInputs(atr=atrs, swing_low_15m=lows[-1][1] if lows else None,
-                      swing_high_15m=highs[-1][1] if highs else None,
+    return ExitInputs(atr=atrs, swing_low_15m=low, swing_high_15m=high,
                       trend_1h=trend.direction if trend.known else None,
                       minutes_to_event=minutes, event_kind=kind)
 

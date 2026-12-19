@@ -12,7 +12,7 @@ from collections import deque
 from dataclasses import dataclass
 from decimal import Decimal
 
-from ctmc.perps.bars import BarStore, align, tf_end
+from ctmc.perps.bars import BarSeries, BarStore, align, tf_end
 from ctmc.perps.indicators import donchian, swing_points
 from ctmc.perps.models import SIDES, TF_SECONDS
 
@@ -55,6 +55,8 @@ class Level:
 
 def _num(x) -> bool:
     """A finite real number. JSON can hold an int too big for a float: that is not usable either."""
+    if type(x) is float:                # the common case, decided exactly as below without the checks
+        return math.isfinite(x)
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         return False
     try:
@@ -127,7 +129,37 @@ def _tail(bars, symbol: str, tf: str, n: int, s: int) -> list:
     """The usable bars among the last n that had closed by `s`. The store cuts at `s` before it takes
     the tail, so bars it holds from after `s` (a replay, or a decision computed late) never shorten a
     window."""
-    return _closed_by(bars.closed(symbol, tf, n, until=s), tf, s)
+    return list(_shared_tail(bars, symbol, tf, n, s)[2])
+
+
+def _store_series(bars, symbol: str, tf: str) -> BarSeries | None:
+    """The real BarSeries behind `bars` (whose closed bars only ever join at the newer end), else None."""
+    try:
+        series = bars.series(symbol, tf)
+    except (AttributeError, KeyError, TypeError):
+        return None
+    return series if isinstance(series, BarSeries) else None
+
+
+def _shared_tail(bars, symbol: str, tf: str, n: int, s: int) -> tuple:
+    """(series or None, the store's tail, its usable bars), the usable bars computed once per tail and
+    shared by every decision that reads the same tail (BarSeries.memo). Every bar of a tail the real
+    store cut at `s` ends by `s`, so its usable bars depend on that tail alone."""
+    raw = bars.closed(symbol, tf, n, until=s)
+    series = _store_series(bars, symbol, tf)
+    if series is None:
+        return None, raw, _closed_by(raw, tf, s)
+    return series, raw, series.memo(("levels_tail", n), raw, lambda: _closed_by(raw, tf, s))
+
+
+def _shared_pivots(bars, symbol: str, tf: str, n: int, s: int, side: str) -> tuple[list, list[float]]:
+    """(the usable bars of the last n closed by `s`, their unmitigated pivots (3/3) on `side`)."""
+    series, raw, rows = _shared_tail(bars, symbol, tf, n, s)
+    if series is None:
+        return rows, unmitigated_pivots(rows, _PIVOT_SIDE, _PIVOT_SIDE, side)
+    found = series.memo(("levels_pivots", n, side), raw,
+                        lambda: unmitigated_pivots(rows, _PIVOT_SIDE, _PIVOT_SIDE, side))
+    return list(rows), list(found)
 
 
 def _closed_hl(bars, t: int) -> tuple[float, float] | None:
@@ -237,6 +269,18 @@ def asia_range(bars_15m, now: float) -> tuple[float, float] | None:
     return max(h for h, _ in quarters.values()), min(l for _, l in quarters.values())
 
 
+def shared_asia_range(bars, symbol: str, n: int, now: float) -> tuple[float, float] | None:
+    """asia_range(bars.closed(symbol, "15m", n, until=now), now), computed once per tail and day and
+    shared by every decision of that day that reads the same tail (BarSeries.memo): once the session is
+    over, the range depends on that tail and on now's UTC day alone."""
+    raw = bars.closed(symbol, "15m", n, until=now)
+    s = _secs(now)
+    series = _store_series(bars, symbol, "15m")
+    if series is None or s is None or s < align(s, "1d") + _ASIA_END:
+        return asia_range(raw, now)
+    return series.memo(("levels_asia", n), raw, lambda: asia_range(raw, now), align(s, "1d"))
+
+
 # --- level lists ----------------------------------------------------------------------------------
 
 def _decision_step(tf) -> int:
@@ -302,11 +346,10 @@ def breakout_levels(bars: BarStore, symbol: str, now: float, side: str, scfg: di
     day = prior_day(bars.closed(symbol, "1d", 1, until=ref), ref)
     if day is not None:
         _add(out, day[0] if long else day[1], "prior_day_high" if long else "prior_day_low")
-    asia = asia_range(bars.closed(symbol, "15m", _DAY // _QUARTER, until=ref), ref)
+    asia = shared_asia_range(bars, symbol, _DAY // _QUARTER, ref)
     if asia is not None:
         _add(out, asia[0] if long else asia[1], "asia_high" if long else "asia_low")
-    h1 = _tail(bars, symbol, "1h", _PIVOTS_1H, ref)
-    for px in unmitigated_pivots(h1, _PIVOT_SIDE, _PIVOT_SIDE, "high" if long else "low"):
+    for px in _shared_pivots(bars, symbol, "1h", _PIVOTS_1H, ref, "high" if long else "low")[1]:
         _add(out, px, "pivot_1h")
     return _ordered(out, long)
 
@@ -380,15 +423,15 @@ def target_levels(bars: BarStore, symbol: str, now: float, side: str, *,
     if s is None:
         return None
     ref = align(s, decision_tf) - step
-    h1 = _tail(bars, symbol, "1h", _PIVOTS_1H, s)
-    h4 = _tail(bars, symbol, "4h", _PIVOTS_4H, s)
+    pivot = "high" if long else "low"
+    h1, pivots_1h = _shared_pivots(bars, symbol, "1h", _PIVOTS_1H, s, pivot)
+    h4, pivots_4h = _shared_pivots(bars, symbol, "4h", _PIVOTS_4H, s, pivot)
     if len(h1) < _PIVOTS_1H or len(h4) < _PIVOTS_4H:
         return None
-    pivot = "high" if long else "low"
     out: list[Level] = []
-    for px in unmitigated_pivots(h1, _PIVOT_SIDE, _PIVOT_SIDE, pivot):
+    for px in pivots_1h:
         _add(out, px, "pivot_1h")
-    for px in unmitigated_pivots(h4, _PIVOT_SIDE, _PIVOT_SIDE, pivot):
+    for px in pivots_4h:
         _add(out, px, "pivot_4h")
     days = _tail(bars, symbol, "1d", _MONTH_DAYS, s)
     day = prior_day(days, s)

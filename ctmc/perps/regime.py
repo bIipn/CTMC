@@ -20,6 +20,8 @@ _THRESHOLDS = ("trend_adx", "trend_er", "range_adx", "chop_er", "chop_wick")
 
 def _num(x) -> bool:
     """A finite real number. JSON can hold an int too big for a float: that is not usable either."""
+    if type(x) is float:                # the common case, decided exactly as below without the checks
+        return math.isfinite(x)
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         return False
     try:

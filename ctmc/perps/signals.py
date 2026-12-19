@@ -17,9 +17,10 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ctmc.perps.bars import BarStore, align, tf_end
+from ctmc.perps.bars import BarSeries, BarStore, align, tf_end
 from ctmc.perps.indicators import adx, buy_ratio, cvd_divergence, ema_last, swing_points, wick_profile
-from ctmc.perps.levels import Level, asia_range, breakout_levels, prior_day, round_tick, target_levels
+from ctmc.perps.levels import (Level, breakout_levels, prior_day, round_tick, shared_asia_range,
+                               target_levels)
 from ctmc.perps.models import (FILTER_BLOCKERS, SAFETY_BLOCKERS, SETUP_KINDS, SIDES, STOP_BASES, TF_SECONDS,
                                Reject, Setup, Snapshot, TrendState, sign)
 from ctmc.perps.regime import recent_failed_breakout
@@ -66,6 +67,8 @@ _PACIFIC = "America/Los_Angeles"         # named "PT", as the owner reads Pacifi
 def _num(x) -> float | None:
     """x as a float when it is a finite real number, else None. bool is not a number here, and an int too
     large for a float (JSON keeps long digit runs as int) is unusable too."""
+    if type(x) is float:                # the common case, decided exactly as below without the checks
+        return x if math.isfinite(x) else None
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         return None
     try:
@@ -301,6 +304,23 @@ class _Ctx:
             self._memo[key] = make()
         return self._memo[key]
 
+    def _shared(self, tf: str, name, raw: list, make, extra=None):
+        """make() once per store tail `raw` of `tf`, shared by later decisions over the same tail
+        (BarSeries.memo); make() may read only that tail, constants named in `name` and `extra`. A store
+        that is not a real BarStore gets make() every time."""
+        try:
+            series = self.bars.series(self.symbol, tf)
+        except (AttributeError, KeyError, TypeError):
+            series = None
+        if not isinstance(series, BarSeries):
+            return make()
+        return series.memo(name, raw, make, extra)
+
+    @property
+    def _m15_raw(self) -> list:
+        """The store's last _EMA_BARS 15m bars closed by the decision time, as it gives them."""
+        return self._cached("m15_raw", lambda: self.bars.closed(self.symbol, "15m", _EMA_BARS, until=self.ts))
+
     def window(self, end: int, n: int) -> list | None:
         """The n decision bars that end with the one opening at `end`, oldest first; None when any of
         them is missing (a hole is never bridged)."""
@@ -313,36 +333,47 @@ class _Ctx:
         indicators.structure does)."""
         def make():
             rows = []
-            for b in self.bars.closed(self.symbol, "15m", _EMA_BARS, until=self.ts):
+            for b in self._m15_raw:     # each closed by the decision time: the store cut the tail there
                 t = _bar_time(b)
                 if t is not None and t % _QUARTER == 0 and t + _QUARTER <= self.ts and _bar_ok(b):
                     rows.append(b)
             return rows
-        return self._cached("m15", make)
+        return self._cached("m15", lambda: list(self._shared("15m", ("signals_m15", _EMA_BARS),
+                                                             self._m15_raw, make)))
 
     @property
     def m15_map(self) -> dict:
         return self._cached("m15_map", lambda: {b.t: b for b in self.m15})
 
     def ema(self, period: int) -> float | None:
-        return self._cached(("ema", period), lambda: ema_last([b.c for b in self.m15], period))
+        return self._cached(("ema", period), lambda: self._shared(
+            "15m", ("signals_ema", period), self._m15_raw, lambda: ema_last([b.c for b in self.m15], period)))
 
     def swing(self, side: str, until: int) -> float | None:
         """The latest confirmed 15m swing low (long) or high (short) among the 15m bars closed by `until`."""
-        def make():
+        def shared():
             rows = [b for b in self.m15 if b.t + _QUARTER <= until][-_SWING_BARS:]
-            highs, lows = swing_points(rows, _SWING_SIDE, _SWING_SIDE)
-            found = lows if side == "long" else highs
-            return found[-1][1] if found else None
-        return self._cached(("swing", side, until), make)
+
+            def make():
+                highs, lows = swing_points(rows, _SWING_SIDE, _SWING_SIDE)
+                found = lows if side == "long" else highs
+                return found[-1][1] if found else None
+            # rows are the bars of one stretch of the store that pass a test of each bar alone (_bar_ok and
+            # the alignment), so their first and last bar and their count pin them as exactly as a tail
+            return self._shared("15m", ("signals_swing", side), rows, make)
+        return self._cached(("swing", side, until), shared)
 
     @property
     def adx_1h(self) -> float | None:
-        def make():
-            rows = [b for b in self.bars.closed(self.symbol, "1h", _ADX_BARS, until=self.ts)
-                    if _bar_time(b) is not None and tf_end(_bar_time(b), "1h") <= self.ts and _bar_ok(b)]
-            return adx(rows, _ADX_PERIOD)
-        return self._cached("adx", make)
+        def make_shared():
+            raw = self.bars.closed(self.symbol, "1h", _ADX_BARS, until=self.ts)
+
+            def make():
+                rows = [b for b in raw      # each closed by the decision time: the store cut the tail there
+                        if _bar_time(b) is not None and tf_end(_bar_time(b), "1h") <= self.ts and _bar_ok(b)]
+                return adx(rows, _ADX_PERIOD)
+            return self._shared("1h", ("signals_adx", _ADX_BARS), raw, make)
+        return self._cached("adx", make_shared)
 
     def blevels(self, side: str) -> list[Level]:
         return self._cached(("blevels", side), lambda: breakout_levels(
@@ -364,7 +395,7 @@ class _Ctx:
             day = prior_day(self.bars.closed(self.symbol, "1d", 1, until=self.bt), self.bt)
             if day is not None and day[k] > 0:
                 out.append(Level(day[k], "prior_day_low" if long else "prior_day_high"))
-            asia = asia_range(self.bars.closed(self.symbol, "15m", _ASIA_BARS, until=self.bt), self.bt)
+            asia = shared_asia_range(self.bars, self.symbol, _ASIA_BARS, self.bt)
             if asia is not None and asia[k] > 0:
                 out.append(Level(asia[k], "asia_low" if long else "asia_high"))
             swing = self.swing(side, self.bt)

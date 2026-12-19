@@ -120,6 +120,8 @@ _DROPPED = {"shutdown": "the desk stopped before the order filled"}
 
 def _num(x) -> float | None:
     """x as a finite float, else None (a bool is not a number here, nor an int too large for a float)."""
+    if type(x) is float:                # the common case, decided exactly as below without the checks
+        return x if math.isfinite(x) else None
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         return None
     try:
