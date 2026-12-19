@@ -86,7 +86,7 @@ trailed up later no longer gives a spurious close. History (6.16) and the movers
 built code does. 6.18 and 6.21 now list requirements for the backtester and the engine, which are still
 to be built. Section 8 lists the new test cases, and section 9 the checks before the first deploy.
 
-**Revision 2.6** (in progress): the shared timing hooks, built before the backtester and the engine so
+**Revision 2.6** after Phases 3 and 4: the shared timing hooks, built before the backtester and the engine so
 both decide identically. `ctmc/perps/timing.py` (6.11b) owns the order of 6.18 steps 0 to 6 and of the
 engine's trade, tick, backfill and replay paths: a `Sequencer` is handed what happened (a trade, a venue 1m
 bar, a minute the venue confirmed empty, a funding settlement, a mark, the clock) and calls the BarStore,
@@ -104,6 +104,15 @@ turn of a boundary minute (its expiries and blackout cancels) comes after that b
 as in the backtest. The parity and end-to-end tests drive both paths through the Sequencer, and the live
 parity path now delivers a boundary minute's first trade before the decision run, so a fill really waits
 for a late batch.
+Then, on top of the Sequencer: `backtest.py` (6.18, with `losers_by_exit`, how each book's losers ended:
+stop hit, liquidated or another exit), `engine.py` (6.21), each followed by an adversarial review whose
+fixes 6.18 and 6.21 record (a position open across a real data gap closes `risk_off` in the backtest as
+live; parity pairs rows only within the retest window; late, foreign or invalid trades never reach the
+books; a failed venue switch, a rate-limited restart or a dead feed task no longer stops the engine); a
+speed-up that shares each fixed-window value once per bar with bit-identical results (6.6); and `cli.py`,
+`ctmc/env.py`, the `perps` dispatch, `deploy/docker-compose.perps.example.yml` (a perps service capped at
+350 MB) and `docs/PERPS.md` (6.21, 9). Engine requirements 9, 10 and 16 remain checks to run on the VM
+before the first start.
 
 BTC, ETH and SOL perpetual futures, long and short, scanned around the clock and traded **on
 paper only**. Several books trade the same signals in separate simulated accounts. Each book

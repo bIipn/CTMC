@@ -57,7 +57,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/ctmc-history
-          key: perps-history-${{ steps.req.outputs.symbols }}-${{ steps.req.outputs.start }}-${{ steps.req.outputs.end }}
+          key: perps-history-${{ hashFiles('research/perps-request.json') }}
       - name: Download public history (data.binance.vision, checksums verified)
         run: |
           mkdir -p out
