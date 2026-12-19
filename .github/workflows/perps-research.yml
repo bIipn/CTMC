@@ -1,0 +1,109 @@
+name: Perps research (paper backtest and live paper smoke run)
+
+# Runs the perps desk's research steps on GitHub's runners, which can reach the public market data
+# this project's cloud workspace cannot. Paper only: no orders, no keys, no secrets, and nothing here
+# touches the Azure VM. Start it by changing research/perps-request.json on this branch.
+on:
+  push:
+    branches: [claude/gallant-fermat-i6tcmn]
+    paths: [research/perps-request.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perps-research
+  cancel-in-progress: false
+
+jobs:
+  live-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: Probe the venues from this runner
+        run: |
+          mkdir -p out
+          python -m ctmc perps status --probe --timeout 20 2>&1 | tee out/probe.txt || true
+      - name: Live paper run (public feeds only, temporary folder, no alerts)
+        run: |
+          MIN=$(jq -r .smoke_minutes research/perps-request.json)
+          python -m ctmc perps run --minutes "$MIN" --data-dir "$RUNNER_TEMP/perps-smoke" --no-alerts \
+            > out/smoke-run.log 2>&1; echo "exit=$?" >> out/smoke-run.log
+          tail -n 200 out/smoke-run.log
+          python -m ctmc perps status --data-dir "$RUNNER_TEMP/perps-smoke" 2>&1 | tee out/smoke-status.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: live-smoke, path: out/}
+
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: Read the request
+        id: req
+        run: |
+          echo "symbols=$(jq -r .symbols research/perps-request.json)" >> "$GITHUB_OUTPUT"
+          echo "start=$(jq -r .start research/perps-request.json)" >> "$GITHUB_OUTPUT"
+          echo "end=$(jq -r .end research/perps-request.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/ctmc-history
+          key: perps-history-${{ steps.req.outputs.symbols }}-${{ steps.req.outputs.start }}-${{ steps.req.outputs.end }}
+      - name: Download public history (data.binance.vision, checksums verified)
+        run: |
+          mkdir -p out
+          python -m ctmc perps download --symbols "${{ steps.req.outputs.symbols }}" \
+            --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
+            --dest ~/ctmc-history 2>&1 | tee out/download.txt
+      - name: Backtest every book with the no-look-ahead check
+        run: |
+          python -m ctmc perps backtest --data ~/ctmc-history \
+            --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
+            --symbols "${{ steps.req.outputs.symbols }}" --out out/report --check \
+            > out/backtest.txt 2> out/backtest-stderr.txt; status=$?
+          cat out/backtest.txt; tail -n 60 out/backtest-stderr.txt
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: backtest, path: out/}
+
+  publish:
+    # Saves both results on a separate branch so they can be read without the Actions UI.
+    needs: [live-smoke, backtest]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 1}
+      - uses: actions/download-artifact@v4
+        with: {path: artifacts}
+      - name: Commit the results to claude/perps-research-results
+        run: |
+          set -e
+          dest="runs/${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin claude/perps-research-results; then
+            git checkout -B results FETCH_HEAD
+          else
+            git checkout --orphan results
+            git rm -rq --cached . && git clean -fdq -e artifacts
+          fi
+          mkdir -p "$dest"
+          cp research/perps-request.json "$dest/request.json" 2>/dev/null || git show "${GITHUB_SHA}:research/perps-request.json" > "$dest/request.json"
+          cp -r artifacts/* "$dest/" 2>/dev/null || true
+          printf '%s\n' "source commit: ${GITHUB_SHA}" "live-smoke: ${{ needs.live-smoke.result }}" "backtest: ${{ needs.backtest.result }}" > "$dest/STATUS.txt"
+          git add "$dest"
+          git commit -qm "Perps research results for run ${GITHUB_RUN_ID} (${GITHUB_SHA::7})"
+          git push origin results:claude/perps-research-results
