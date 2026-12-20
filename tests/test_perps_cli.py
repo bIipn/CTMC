@@ -253,7 +253,7 @@ def _desk_store(path: Path, *, health: bool = True) -> None:
     st = PerpsStore(path)
     if health:
         st.put("perps_health", {
-            "ts": NOW - 5, "version": "abc1234", "started_at": NOW - 7200, "paper": True, "disabled": False,
+            "ts": time.time() - 5, "version": "abc1234", "started_at": NOW - 7200, "paper": True, "disabled": False,
             "venue": "hyperliquid",
             "books": {"base": {"equity": 1012.5, "open": 1, "open_risk": 15.0, "day_net": 12.5, "paused": "",
                                "trades": 3}},
