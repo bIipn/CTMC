@@ -897,6 +897,10 @@ def test_public_functions_have_the_spec_signatures():
              "trade_alert": ["kind", "book", "item"], "deliver_text": ["text", "client", "env"]}
     for name, params in names.items():
         sig = inspect.signature(getattr(alerts, name))
+        if name == "trade_alert":        # the journal's explanation is keyword-only (6.19, 6.22)
+            assert sig.parameters["explain"].kind is inspect.Parameter.KEYWORD_ONLY
+            assert sig.parameters["explain"].default is None
+            sig = sig.replace(parameters=[p for n, p in sig.parameters.items() if n != "explain"])
         assert list(sig.parameters) == params, name
         assert all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD for p in sig.parameters.values()), name
         defaults = {n: p.default for n, p in sig.parameters.items() if p.default is not inspect.Parameter.empty}

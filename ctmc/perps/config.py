@@ -174,6 +174,7 @@ PERPS_DEFAULTS: dict = {
         "cooldown_h": 2.0,                      # once per coin and direction in this many hours
         "trade_books": ["base"],                # books whose paper opens and closes are sent as they happen
         "max_per_hour": 8,                      # never more alerts than this in one hour
+        "explain": True,                        # trade alerts carry the journal's plain-English why (6.22)
     },
     "news": {
         "calendar_url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
@@ -621,6 +622,8 @@ def validate(pcfg: dict) -> None:
     alerts = pcfg["alerts"]
     if not isinstance(alerts["enabled"], bool):
         raise ValueError("perps setting alerts.enabled must be true or false")
+    if not isinstance(alerts["explain"], bool):
+        raise ValueError("perps setting alerts.explain must be true or false")
     _num(alerts["poll_s"], "alerts.poll_s", 30)
     for key in ("meme_h1_pct", "meme_h24_pct", "perps_h1_pct", "cooldown_h"):
         _num(alerts[key], f"alerts.{key}", 0, strict_lo=True)

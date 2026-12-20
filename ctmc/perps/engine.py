@@ -55,6 +55,7 @@ from ctmc.perps.events import EventCalendar, load_calendar
 from ctmc.perps.feeds.base import Blocked, RateLimited
 from ctmc.perps.features import InputState, build_snapshot, snapshot_inputs
 from ctmc.perps.indicators import VolumeBaseline, rolling_volume
+from ctmc.perps.journal import JOURNAL_DIR, Journal, JournalWriter
 from ctmc.perps.models import TF_SECONDS, Bar, BookSnapshot, Liquidation, MarketCtx, StoreError, Trade
 from ctmc.perps.signals import Strategy
 from ctmc.perps.timing import Report, Sequencer, on_the_hour
@@ -256,6 +257,14 @@ class PerpsEngine:
         self.alerts_on = bool(acfg.get("enabled", True)) and notify is not None and _telegram_ready(env)
         self.parity_path = (Path(store.path).resolve().parent / "perps-parity.json"
                             if getattr(store, "path", ":memory:") not in ("", ":memory:") else None)
+        # the explained journal (6.22): data/perps-journal/YYYY-MM-DD.md and .jsonl beside the store
+        self.explain_on = acfg.get("explain", True) is not False
+        self.journal: Journal | None = None
+        self.journal_writer: JournalWriter | None = None
+        if self.parity_path is not None:
+            keep = int((pcfg.get("retention_days") or {}).get("decisions", 90) or 90)
+            self.journal_writer = JournalWriter(self.parity_path.parent / JOURNAL_DIR, pcfg.get("timezone"),
+                                                keep_days=keep)
         if hub is not None:
             hub.bind(self)
 
@@ -277,6 +286,9 @@ class PerpsEngine:
         self.books = [Book(variant_config(pcfg, name), pcfg, store=self.store, clock=self.clock)
                       for name in pcfg["variants"]]
         self.shadow = ShadowBook(pcfg, self.books, store=self.store)
+        self.journal = Journal(pcfg, self.books,
+                               emit=self.journal_writer.add if self.journal_writer is not None else None)
+        self.journal.track()
         self.started_at = float(now)
         self._record_start(now)
         venue = await self._choose_venue()
@@ -673,6 +685,11 @@ class PerpsEngine:
                 self._absorb(self.seq.shutdown(self.clock()))
             except Exception as exc:
                 self._error("shutdown", exc)
+            if self.journal is not None:
+                try:
+                    self.journal.finish()
+                except Exception as exc:
+                    self._error("journal", exc)
             try:
                 self._flush()
             except Exception as exc:
@@ -1066,11 +1083,32 @@ class PerpsEngine:
         if self._last_bar_dirty:
             self._last_bar_dirty = False
             self.store.put("perps_last_bar", dict(self._last_bar))
+        self._flush_journal()
+
+    def _flush_journal(self) -> None:
+        """The explained journal's lines of this second (6.22): skip groups and finished hours, then one
+        append per day file. A failure here is logged and never stops the desk (the journal only reads)."""
+        if self.journal is None:
+            return
+        now = self.clock()
+        try:
+            self.journal.tick(now)
+            if self.journal_writer is not None:
+                self.journal_writer.flush(now)
+        except Exception as exc:
+            self._error("journal", exc)
 
     def _on_entry(self, entry: tuple) -> None:
         """The Sequencer's sink: every book and shadow result the moment it happens."""
         book, sym, kind, obj = entry
         now = self.clock()
+        note = None
+        if self.journal is not None:
+            try:
+                note = self.journal.on_entry(entry)
+            except Exception as exc:
+                self._error("journal", exc)
+        explain = note.short if note is not None and self.explain_on else None
         if kind == "decision":
             self._decisions.append(now)
             if book == "base" and getattr(obj, "action", "") == "skip" and obj.code not in BOOKKEEPING_SKIPS \
@@ -1078,11 +1116,11 @@ class PerpsEngine:
                 self._skips.append((now, obj.symbol, obj.side, float(obj.score), obj.reason))
         elif kind == "opened":
             if self.alerts_on and book in self._trade_books:
-                self._queue_alert("open", book, obj)
+                self._queue_alert("open", book, obj, explain)
         elif kind == "closed":
             if self.alerts_on and book in self._trade_books:
                 row = obj if getattr(obj, "partial", False) else self._combined(book, obj)
-                self._queue_alert("close", book, row)
+                self._queue_alert("close", book, row, explain)
 
     def _combined(self, book_name: str, piece):
         """The position's combined row (piece 0) for a final close, else the piece itself (6.21 Alerts)."""
@@ -1096,10 +1134,10 @@ class PerpsEngine:
                     pass
         return piece
 
-    def _queue_alert(self, kind: str, book: str, item) -> None:
+    def _queue_alert(self, kind: str, book: str, item, explain: str | None = None) -> None:
         try:
             from ctmc import alerts
-            self._alerts.append(alerts.trade_alert(kind, book, item))
+            self._alerts.append(alerts.trade_alert(kind, book, item, explain=explain))
         except Exception as exc:
             self._error("trade alert", exc)
 

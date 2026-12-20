@@ -24,13 +24,15 @@ picks the settings file; `--data-dir DIR` (default `data`) picks where the desk'
 | `perps status [--probe] [--timeout S]` | Heartbeat, books, market, feeds, open positions, parity, from the store (read-only). `--probe` asks every configured venue once from this machine. |
 | `perps report [--days N]` | Each book's results over the last N days (default 30), R first, plus how the losers ended. |
 | `perps download --symbols BTC,ETH,SOL --start D --end D --dest DIR [--warmup-days N]` | Binance USD-M history from data.binance.vision for a backtest, checksum-verified, resumable. |
-| `perps backtest --data DIR --start D --end D [--books a,b] [--symbols ...] [--out DIR] [--check] [--force]` | History through the live code; writes `summary.json`, `report.md`, `equity.png`; prints the losers-by-exit table. |
+| `perps backtest --data DIR --start D --end D [--books a,b] [--symbols ...] [--out DIR] [--check] [--force]` | History through the live code; writes `summary.json`, `report.md`, `equity.png` and `journal.md` (every entry and exit explained); prints the losers-by-exit table. |
 | `perps parity [--days N]` | Replays what the desk stored over the last N days (default 7) and diffs the decisions; writes `data/perps-parity.json` for the desk report. |
 | `perps compare --mine FILE [--days N] [--tz ZONE]` | Your own exported trades beside the books, in the terminal only. |
+| `perps journal [--days N] [--book NAME] [--data-dir DIR]` | The explained journal: why each paper entry, exit, skip and waiting order happened (default today; `--book` shows one book). |
 
 Files under the data directory: `perps.sqlite` (positions, trades, decisions, bars, health),
 `perps-intel.sqlite` (news, calendar, Polymarket), `perps-runner.sqlite` (the lock),
-`perps-parity.json` (the last parity result).
+`perps-parity.json` (the last parity result), `perps-journal/YYYY-MM-DD.md` and `.jsonl` (the explained
+journal, one pair per Pacific day, kept 90 days).
 
 ## Run it locally
 
@@ -155,6 +157,79 @@ whether fees are already off); the books' is after fees, slippage and funding.
 
 The file is only read: it is never copied into the database, the repository or a log. A path inside the
 repository is refused unless it is under `data/private/` (git-ignored).
+
+## Reading the journal
+
+Every paper decision is written down in plain English, good or bad, so each one is a lesson: why a setup
+was taken and how it was sized, why a position closed and what that teaches, why a setup was skipped, and
+why a waiting order never filled. Nothing here is a real order.
+
+- **Where**: `data/perps-journal/YYYY-MM-DD.md` on the VM (one file per Pacific day, newest at the bottom),
+  with a `.jsonl` twin of the same entries for tools; `python -m ctmc perps journal` prints today's
+  (`--days 3` for more, `--book loose` for one book); on the VM, `docker compose exec perps python -m ctmc
+  perps journal`. Files older than 90 days are deleted once a day, and a day file stops taking skip lines
+  at 16 MB, so the volume cannot fill the disk.
+- **Telegram**: each open and close of a book in `alerts.trade_books` (base) comes with a four-line version
+  of the same explanation. `perps.alerts.explain: false` in `config.yaml` turns that off; the journal file
+  is written either way.
+- **Backtests**: `journal.md` in the report folder holds the same explanations for every book of the run,
+  plus an hourly roll-up of the skips and the run's skip totals by code.
+
+What each part means:
+
+- **R** is the planned loss of the trade, fees and slippage included: what you lose if the first stop
+  fills. -1R is the full planned loss; +2R is twice the risk won. Books are compared in R first because
+  leverage changes dollars, not R.
+- **Signals**: the score (0 to 100) and its six parts out of their weights, then the inputs behind them
+  (higher-timeframe bias, regime, how far price already ran past the 24h VWAP in hourly ATRs, volume
+  against the same 15 minutes on earlier days, taker share, open interest, funding).
+- **Reasoning**: the trigger, the trend check, the regime, the score against the book's minimum, the room to
+  the next level against the book's minimum R, any warning a looser book ignores, and the portfolio checks.
+- **Size**: where the stop sits and the rule that put it there, whether the book had to move it out to its
+  floor, the liquidation price and how far toward it the stop sits (at most half way is allowed), the
+  leverage and why every higher rung was skipped (the planned loss would pass the cap, the stop would sit
+  past half way to liquidation, or the venue's limit: SOL tops out at 20x), margin, notional and the
+  planned loss.
+- **Exit**: what closed it, how the stop moved before that (initial, breakeven, trail), prices, hold time,
+  the result after fees and funding in $ and R, the best and worst excursion, and **what this teaches**: a
+  fixed rule applied to the numbers (for example "breakouts against a ranging regime failed here" for a fast
+  stop on a breakout taken in a range, or how much of its peak a trailing stop gave back). One trade
+  proves nothing; judge a book after 100 trades.
+- **SKIP** lines: one per setup, the books grouped by the reason they skipped it, with the reason's meaning
+  and the numbers behind it, and the books that queued an entry. **SKIPS this hour** counts every skip by
+  code. **ORDER ENDED**: a waiting entry that expired, was cancelled for an economic-release window, or
+  could no longer be placed at the fill price.
+
+An example (made up), as it appears in the file. The entry:
+
+```text
+### Wed Dec 16 09:35 PST · ENTRY LONG BTC breakout · base · 20x
+
+- **Signals**: score 72.4 (trend 24.6/30, setup 20.0/25, flow 12.9/15, participation 7.8/10, positioning 7.0/10, context 10.0/10); bias +0.82, regime trend, extension +0.90 ATR(1h) past the 24h VWAP in the trade's direction, volume z +1.40, taker buys 58% (15m), OI +1.20%/1h, funding +0.0040%/8h, spread 0.002%.
+- **Setup reasons**: Higher timeframes up: 1w ▲ 1d ▲ 4h ▲ 1h ▲ 15m ▲ (bias +0.82) · 5m closed above yesterday's high 98,450 on 1.7x volume · Buyers took 58% of taker volume over 15m, CVD agrees · Volume +1.4σ for a Wednesday 09:35 PT; 5m bar 1.7x the 20-bar average · OI +1.2% in 1h with price up: new longs · Funding +0.004%/8h: not crowded · Trending (ADX 27) · 3.1R of room to 100,350.
+- **Reasoning**: The 5m bar closed above yesterday's high at 98,450 on a rising bar: a breakout long. The higher timeframes lean up (bias +0.82; a long needs +0.40 or more), so the long goes with the trend. The market read as trending at the decision. The score 72.4 cleared this book's minimum of 60. Room to last week's high at 100,350: 3.0R (this book needs 2R). The portfolio checks passed at the fill: open positions, same-direction count, cluster risk, daily loss, cooldown and losing streak.
+- **Size**: Entry 98,645: a market order at the first trade after the decision, with modelled slippage; it filled 3 s after the decision. Stop 98,068, 0.58% from the fill: the tighter of half an ATR(15m) below the broken level and just below the latest 15m swing low (15m basis). The setup's own stop (0.56% from the decision price) already cleared the book's floor (never closer than 0.25% (min_stop_pct), 1 ATR(15m), 0.55% (where fees and slippage stay under 25% of the loss)). Liquidation 94,899, 3.80% away at 20x: the stop sits 15% of the way there (the rule allows at most 50%). Leverage 20x. 25x: skipped, the planned loss would be $18.36, over the $15.00 cap; 20x: chosen, the highest rung where the planned loss ($14.69) fits the $15.00 cap and the stop is 15% of the way to liquidation. Margin $100.00, notional $2,000.00 (0.0202748 BTC). Planned loss $14.69 if the stop fills = 1R here, fees ($1.99) and stop slippage included; modelled costs $3.41 (23% of R). Target 100,350 (last week's high): about $34.57 before costs if reached; exits follow the book's breakeven and trail rules. Management: breakeven at 1.5R, trail from 1R, max hold 4 h (or 12 h once proven).
+- R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
+```
+
+and, 1h41m later, its exit:
+
+```text
+### Wed Dec 16 11:16 PST · EXIT BTC long · base · the trailing stop was hit · +$15.13 (+1.03R)
+
+- **What happened**: the trailing stop was hit at 99,540 (filled 99,490, $1.01 of slippage on this size). State before the exit: breakeven reached, trail active.
+- **Stop path**: 09:35 PST 98,068 (initial) → 10:12 PST 98,705 (trail) → … 12 more moves … → 10:30 PST 99,093 (breakeven) → … 15 more moves … → 10:53 PST 99,460 (trail) → 10:54 PST 99,492 (trail) → 10:55 PST 99,519 (trail) → 10:56 PST 99,540 (trail).
+- **Prices**: in 98,645, out 99,490, held 1h41m.
+- **Result**: +$15.13 = +1.03R after fees $2.01 and funding $0.00 (price move +$17.14; 1R = $14.69); outcome win.
+- **Excursion**: best +2.49R, worst -0.08R before the exit (on price, before costs).
+- **What this teaches**: The trail let back 1.46R of a +2.49R peak (the peak is on price, before costs). This book trails 3 ATR(15m) behind the best price, so a pullback that size ends the trade. One trade proves nothing; see the book's record after 100 trades.
+- R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
+```
+
+A note on 25x: the ladder is 25/20/10/5 with a $15 planned loss and $100 margin, so 25x needs a stop under
+about 0.45% from the fill. The base book's floor keeps 15m stops at about 0.54% or wider (so fees stay
+under a quarter of the risk), so base trades at 20x at most; the `stop5m` book, whose stops may sit 0.25%
+away, is the one that reaches 25x. The journal's ladder line says this for every entry.
 
 ## Reading the desk report and `perps status`
 

@@ -536,18 +536,46 @@ def _load_state(state: Any, now: float | None, cooldown_s: float) -> dict:
 
 # ── trade_alert ───────────────────────────────────────────────────────────────
 
-def trade_alert(kind: str, book: str, item: Position | ClosedTrade) -> str:
+def trade_alert(kind: str, book: str, item: Position | ClosedTrade, *, explain: str | None = None) -> str:
     """One line when a book opens ("open", from the Position) or closes ("close", from the combined
     ClosedTrade row) a position. Fields are read defensively, so a missing or broken value prints n/a;
-    only an unknown kind raises, because that is a programming error rather than bad data."""
+    only an unknown kind raises, because that is a programming error rather than bad data.
+
+    `explain` (the journal's short explanation, 6.22) follows the line on its own lines, cleaned of
+    control characters, HTML-escaped and cut so the whole message stays under Telegram's 4096 characters."""
     if kind not in ("open", "close"):
         raise ValueError("trade_alert kind must be 'open' or 'close'")
     symbol = _symbol(getattr(item, "symbol", None)) or "n/a"
     side = _plain(getattr(item, "side", None), 12).lower()
     book_name = _plain(book, BOOK_MAX) or "n/a"
-    if kind == "open":
-        return _open_text(item, symbol, side, book_name)
-    return _close_text(item, symbol, side, book_name)
+    head = _open_text(item, symbol, side, book_name) if kind == "open" else _close_text(item, symbol, side, book_name)
+    return head + _explain_text(explain, TG_MAX_TEXT - 96 - len(head))
+
+
+def _explain_text(explain: Any, budget: int) -> str:
+    """The explanation under a trade alert: each line cleaned, escaped, the whole cut to `budget` escaped
+    characters (an ellipsis marks a cut). "" when there is nothing to add."""
+    if not isinstance(explain, str) or budget < 40:
+        return ""
+    lines = [" ".join(clean_text(line, 2000).split()) for line in explain.split("\n")]
+    lines = [line for line in lines if line]
+    if not lines:
+        return ""
+    out: list[str] = []
+    used = 0
+    for line in lines:
+        esc = _esc(line)
+        if used + len(esc) + 1 > budget:
+            room = budget - used - 2
+            cut = line
+            while cut and len(_esc(cut)) > room:
+                cut = cut[: max(0, min(len(cut) - 1, int(len(cut) * 0.9)))]
+            if cut:
+                out.append(_esc(cut.rstrip()) + "\u2026")
+            break
+        out.append(esc)
+        used += len(esc) + 1
+    return "\n" + "\n".join(out) if out else ""
 
 
 def _open_text(item: Any, symbol: str, side: str, book: str) -> str:

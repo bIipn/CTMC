@@ -9,6 +9,7 @@
                                                               history through the live code, losers by exit
   perps parity [--days N]                                     replay what the desk stored, diff the journals
   perps compare --mine FILE [--days N] [--tz ZONE]            your exported trades beside the books (terminal only)
+  perps journal [--days N] [--book NAME] [--data-dir DIR]     the explained journal: why each paper decision
 
 Paper only: nothing here signs, sends or holds an order or a key, and `run` refuses `--live`. Dates are UTC;
 `--end` is exclusive (the midnight after the last day), so `--start 2025-01-01 --end 2025-02-01` is January.
@@ -820,7 +821,7 @@ def cmd_backtest(a, pcfg: dict) -> int:
         data = load_data(Path(a.data), symbols, s, e, int(pcfg["backtest"]["warmup_days"]))
         cal = _calendar(pcfg) or None
         t0 = time.monotonic()
-        res = Backtester(pcfg, data, books=books, calendar=cal, check=a.check).run()
+        res = Backtester(pcfg, data, books=books, calendar=cal, check=a.check, journal=True).run()
     except ValueError as exc:
         _out(f"perps backtest: {exc}")
         return 1
@@ -1148,6 +1149,30 @@ def cmd_compare(a, pcfg: dict) -> int:
 # --------------------------------------------------------------------------------------------- #
 # the parser and main
 
+# --------------------------------------------------------------------------------------------- #
+# perps journal
+
+def cmd_journal(a, pcfg: dict) -> int:
+    """Print the recent explained journal (6.22) from <data-dir>/perps-journal/YYYY-MM-DD.md."""
+    from ctmc.perps.journal import JOURNAL_DIR, read_journal
+    if not (a.days > 0) or a.days > 400:
+        raise _Refused("--days must be above 0 and at most 400")
+    if a.book is not None and a.book not in pcfg["variants"]:
+        raise _Refused(f"unknown book {a.book!r} (configured: {', '.join(pcfg['variants'])})")
+    folder = Path(a.data_dir) / JOURNAL_DIR
+    if not folder.is_dir():
+        _out(f"No journal yet under {folder}: the desk writes it while it runs (perps run).")
+        return 1
+    lines = read_journal(folder, time.time(), pcfg.get("timezone"), a.days, a.book)
+    if not lines:
+        _out(f"The journal under {folder} has nothing for the last {a.days:g} day(s)"
+             + (f" for book {a.book}" if a.book else "") + ".")
+        return 0
+    for line in lines:
+        _out(line)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m ctmc perps",
                                  description="BTC, ETH and SOL perpetuals paper desk. Paper only: no order is ever "
@@ -1204,14 +1229,18 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--mine", required=True, help="your CSV export (outside the repo, or under data/private/)")
     c.add_argument("--days", type=float, default=30.0)
     c.add_argument("--tz", default="UTC", help="time zone of times in the file that carry none (default UTC)")
-    for each in (r, s, rp, d, b, p, c):
+    j = sub.add_parser("journal", help="the explained journal: why each paper entry, exit and skip happened")
+    data_dir(j)
+    j.add_argument("--days", type=float, default=1.0, help="days to show, today counting as one (default 1)")
+    j.add_argument("--book", help="only this book's entries, exits and the skip lines that name it")
+    for each in (r, s, rp, d, b, p, c, j):
         config_too(each)
     return ap
 
 
 COMMANDS: dict[str, Callable[[Any, dict], int]] = {
     "run": cmd_run, "status": cmd_status, "report": cmd_report, "download": cmd_download,
-    "backtest": cmd_backtest, "parity": cmd_parity, "compare": cmd_compare,
+    "backtest": cmd_backtest, "parity": cmd_parity, "compare": cmd_compare, "journal": cmd_journal,
 }
 
 

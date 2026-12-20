@@ -112,7 +112,12 @@ books; a failed venue switch, a rate-limited restart or a dead feed task no long
 speed-up that shares each fixed-window value once per bar with bit-identical results (6.6); and `cli.py`,
 `ctmc/env.py`, the `perps` dispatch, `deploy/docker-compose.perps.example.yml` (a perps service capped at
 350 MB) and `docs/PERPS.md` (6.21, 9). Engine requirements 9, 10 and 16 remain checks to run on the VM
-before the first start.
+before the first start. At the owner's request ("everything done good or bad must essentially be descriptively
+said why and how it came to the conclusion ... so it's a continuous learn"), the explained journal was added
+(6.22, `explain.py` and `journal.py`): every paper entry, exit, skip and waiting order is written in plain
+English with its signals, size math and a deterministic "what this teaches" line, to
+`data/perps-journal/YYYY-MM-DD.md` and a JSONL twin, under each trade alert (`alerts.explain`), into a
+backtest's `journal.md` and through `perps journal`; it only reads, so no decision, fill or exit changes.
 
 BTC, ETH and SOL perpetual futures, long and short, scanned around the clock and traded **on
 paper only**. Several books trade the same signals in separate simulated accounts. Each book
@@ -153,7 +158,8 @@ instead of making it.
 6. **Network only where named:** `ctmc/perps/feeds/*`, `ctmc/perps/news.py`,
    `ctmc/perps/polymarket.py`, `ctmc/perps/history.py` (downloads), `ctmc/alerts.py` (DexScreener
    and Telegram) and `ctmc/desk.py` (Telegram). Every other module is pure, plus SQLite in
-   `store.py`.
+   `store.py` and local files where named (the backtest report, `perps-parity.json`, and the explained
+   journal that `journal.py` appends, 6.22).
 7. **Public repository.** No owner wallet address, transaction signature, per-trade row of the
    owner, dated balance or personal trading record in code, tests, fixtures or docs. Recorded venue
    payloads live only in `tests/fixtures/*.json`, trimmed to the fields the parser reads, with every
@@ -209,7 +215,9 @@ ctmc/perps/
   backtest.py      load_data, Backtester, parity replay, write_report
   charts.py        matplotlib PNG renders (Agg, lazy import, never pyplot)
   engine.py        PerpsEngine: the 24/7 loop
-  cli.py           `python -m ctmc perps run|status|report|download|backtest|parity|compare`
+  explain.py       plain-English explanations of entries, exits, skips and waiting orders (pure, 6.22)
+  journal.py       the explained journal: Journal (collector), day files, backtest stream, reader (6.22)
+  cli.py           `python -m ctmc perps run|status|report|download|backtest|parity|compare|journal`
   data/us_events.csv   static US release calendar (optional; built from official schedules)
 ctmc/alerts.py     DexScreener movers, mover and trade alerts, deliver_text (no matplotlib, no meme imports)
 ctmc/env.py        _load_dotenv (moved from ctmc/__main__.py, which re-exports it)
@@ -423,7 +431,9 @@ day, when BTC, ETH or SOL moves at least `perps_h1_pct` in an hour, and when a b
 `trade_books` opens or closes a position. Each coin and direction alerts at most once per
 `cooldown_h`, and at most `max_per_hour` mover alerts go out in an hour; trade alerts (a book
 opening or closing a position) are never capped (6.19). A move is reported whether or not anything
-was bought: the owner missed a +10% FARTCOIN hour because only buys were announced.
+was bought: the owner missed a +10% FARTCOIN hour because only buys were announced. `alerts.explain`
+(true by default; true or false only, anything else is refused) puts the journal's short plain-English
+explanation under each trade alert (6.22).
 
 ---
 
@@ -2777,7 +2787,9 @@ class BacktestResult:
     attribution: dict
     meta: dict                                       # venue, coverage, readiness, settings, inputs lacking, events source
     decisions: list[Decision] = []                   # only with keep_decisions (parity)
+    journal: object | None = None                    # only with journal=True: the streamed journal (6.22)
 def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.json, report.md, equity.png
+                                                                     # (+ journal.md with a journal)
 ```
 
 - **Seeding without look-ahead**: the seam U is 00:00 UTC one day before the first replayed day. `seeds[tf]`
@@ -2918,6 +2930,12 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
   coverage (each coverage segment reported separately), readiness at the start, the event source (`file`
   or `fixed_windows`) and the number of events covered, the gaps left by missing files, and the inputs
   the backtest lacks compared with live (news, book, liquidations, Polymarket).
+- **The explained journal** (6.22): `Backtester(..., journal=True)` (the CLI always passes it) feeds every
+  Report entry to a `journal.Journal` over the run's books and streams the Notes, as they come, to an unnamed
+  temporary file (`journal.StreamWriter`, skip lines and roll-ups stop at 64 MB, everything at 128 MB), so a
+  year of 15 books never sits in memory; `BacktestResult.journal` holds that file and `write_report` copies
+  it to `journal.md`, adding the run's skip totals by code. The journal only reads the books' objects: a run
+  with it and one without give identical trades, skips and summaries (tested).
 - `write_report`: `report.md` opens with the period, the venue and the events line: "events: file
   us_events.csv (N events)" or "events: fixed windows (entries only), event exits off: no calendar". Every
   book shows R first (expectancy R with its interval, then dollars), its verdict, `viable`, the symbol
@@ -3003,7 +3021,8 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
 def fetch_movers(client: httpx.Client, watchlist: dict[str, str]) -> list[dict]
 def mover_alerts(movers: list[dict], perps_market: dict[str, dict], state: dict, now: float,
                  acfg: dict) -> tuple[list[str], dict]                       # pure: alert texts, new state
-def trade_alert(kind: str, book: str, item: Position | ClosedTrade) -> str  # "open" | "close"
+def trade_alert(kind: str, book: str, item: Position | ClosedTrade, *,
+                explain: str | None = None) -> str                          # "open" | "close"
 def deliver_text(text: str, client: httpx.Client, env=os.environ) -> bool
 _sleep = time.sleep      # the one retry_after wait in deliver_text; tests replace this module attribute
 ```
@@ -3057,7 +3076,10 @@ _sleep = time.sleep      # the one retry_after wait in deliver_text; tests repla
   `partial` partial target, `time` time stop, `event` flattened before news, `liquidation` liquidated,
   `manual` manual close, `risk_off` risk-off close, `end_of_data` end of data; an unknown code is cleaned
   and escaped. Hold: `45s`, `35m`, `2h10m`. Fields are read defensively (a broken value prints n/a); only a
-  kind other than "open" or "close" raises ValueError. HTML-escaped.
+  kind other than "open" or "close" raises ValueError. HTML-escaped. `explain` (keyword-only; the journal's
+  short explanation of that open or close, 6.22) follows the line on its own lines, each cleaned of control
+  characters and HTML-escaped, the whole cut with an ellipsis so the message stays under 4096 characters;
+  None or blank adds nothing, so `trade_alert(kind, book, item)` is the bare line.
 - `deliver_text`: the same owner-only checks as the desk: the token looks like `digits:chars`,
   `TELEGRAM_OWNER_ID` is positive ASCII digits equal to `TELEGRAM_CHAT_ID`, the text is not blank and at
   most 4096 characters, and `getChat` says the chat is private and has that id. One `sendMessage`
@@ -3282,7 +3304,9 @@ three are set. `run()` installs the SIGINT and SIGTERM handlers (`stop()`), awai
 `start` is logged and raised, so the caller stops with its message. Everything a sink method does is inline
 and synchronous; a venue switch, which must await REST, runs in the next `step`. Writes are queued and
 flushed by `step` each second: the closed bars (one `save_bars` per symbol and timeframe), then
-`perps_last_bar` in its own transaction. Only a symbol some book holds is replayed bar by bar after
+`perps_last_bar` in its own transaction, then the explained journal's lines of that second (6.22: the
+Sequencer's sink hands every entry to `journal.Journal` the moment it happens, and the flush appends the
+finished Notes to `data/perps-journal/`; a journal failure is counted in the errors and never stops the desk). Only a symbol some book holds is replayed bar by bar after
 `perps_last_bar`: for one no book holds, the replay's last processed bar is the minute before the start
 (the BarStore and baselines still take every bar), since nothing waits there after a restart; so a 15m bar
 of the downtime re-arms no trigger id (an id then frees by its TTL). The module attribute
@@ -3472,7 +3496,8 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
     (it reads `✂️ PARTIAL`) and, for the final close, the position's combined row (piece 0: the row of
     `broker.recent_positions()` with the closing piece's `id`). The final piece alone would show only that
     piece's net, R and hold. `max_per_hour` caps mover alerts only (6.19): trade alerts go out as positions
-    open and close. The engine may append each trade alert's send time to `state["sent"]`, so a busy
+    open and close. With `alerts.explain` (default true) each carries the journal's short explanation of
+    that entry, partial or exit (`trade_alert(..., explain=note.short)`, 6.22). The engine may append each trade alert's send time to `state["sent"]`, so a busy
     trading hour leaves less room for mover alerts.
   - Delivery is `notify(text)` in the worker thread; a failed send is logged and dropped, never retried in a
     loop. Tests replace `alerts._sleep` (the one `retry_after` wait) rather than wait.
@@ -3597,9 +3622,13 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
     when `/proc/meminfo`'s MemTotal is under `backtest.min_mem_gib`, unless `--force`, which also lowers the
     process to `nice 19` (an unknown MemTotal runs); refuses unknown books; then `load_data(data, symbols,
     start, end, warmup_days)`, `Backtester(pcfg, data, books=..., calendar=load_calendar(events.file) or None,
-    check=...)`, `write_report(res, out)` (default `data/private/backtest-START-END`, git-ignored), a short
+    check=..., journal=True)`, `write_report(res, out)` (with `journal.md`, 6.22) (default `data/private/backtest-START-END`, git-ignored), a short
     table per book and the losers-by-exit table. A `ValueError` (no 1m history: "run `perps download` first")
     exits 1.
+  - `journal [--days N] [--book NAME] [--data-dir DIR]` (6.22): prints the explained journal of the last N days
+    (default 1, today counting as one; 0 < N <= 400) from `DIR/perps-journal/YYYY-MM-DD.md`, oldest first;
+    `--book` keeps that book's entry, exit and partial blocks and the one-line items that name it. No journal
+    folder: a sentence and exit 1; an unknown book: exit 2.
   - `parity [--days N] [--data-dir DIR]`: `parity(pcfg, DIR/perps.sqlite, now - N days, now,
     out=DIR/perps-parity.json, calendar=load_calendar(events.file))` (N = 7); prints the status, agreement,
     counts, the normalized differences, the positions open at the start and the first mismatches, or what an
@@ -3638,6 +3667,95 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
   ending; then P&L by the hour the trade opened in the desk's `timezone` (Pacific). The owner's P&L is
   labelled as exported (exchanges differ on whether fees are already off); the books' is after fees,
   slippage and funding.
+### 6.22 explain.py and journal.py — the explained journal
+
+The owner asked that "everything done good or bad must essentially be descriptively said why and how it came
+to the conclusion and such so it's a continuous learn what I just did". So every paper decision is written in
+plain English, with the numbers that made it, and every result ends with what it teaches.
+
+```python
+# explain.py (pure: no clock, no I/O, no network, no AI call)
+@dataclass
+class Note: kind: str; ts: float; book: str; symbol: str; short: str; full: str; data: dict
+def explain_entry(decision: Decision, pos: Position, vcfg, pcfg, *, waited_s=None, retest=None) -> tuple[Note, EntryInfo]
+def explain_exit(trade: ClosedTrade, pos: Position | None, vcfg, pcfg, info: EntryInfo | None = None) -> Note
+def explain_partial(piece: ClosedTrade, pos: Position | None, vcfg, pcfg) -> Note
+def explain_skips(decisions: Sequence[Decision], tz, queued=()) -> Note        # one setup, every book
+def explain_order_end(decision: Decision, tz, *, created_at=None, retest=None) -> Note
+def explain_rollup(start, end, counts: Mapping[(book, code), int], tz, repeats=0) -> Note
+def ladder_steps(plan, side, symbol, risk_cfg, costs, mmr, max_leverage) -> tuple[list[str], bool]
+def lessons(trade, pos, info, vcfg) -> list[str]
+# journal.py
+class Journal:      # __init__(pcfg, books=(), *, emit=None); on_entry(entry) -> Note | None; tick(now); finish()
+class JournalWriter:  # __init__(folder, tz, *, keep_days=90, max_bytes=16 MiB, hard_bytes=1.5 x); add; flush(now); prune
+class StreamWriter:   # one stream (a backtest's journal.md); add
+def read_journal(folder, now, tz, days=1.0, book=None) -> list[str]
+```
+
+- **What is explained.** An entry: the setup kind and side; the score and each part (`trend 24.6/30`, from
+  `Decision.components` and the book's `weights`); bias, regime, signed extension, volume z, taker share, OI
+  change, funding and spread (from `Decision.features`); the setup's own reasons, which carry the trend per
+  timeframe (`1w ▲ 1d ▲ 4h ▲ 1h ▲ 15m ▲`); a reasoning chain (the trigger and its level, the trend against the
+  book's `bias_min`, the regime, the score against `min_score`, the room against `min_rr`, any filter
+  warning the book ignores, the portfolio checks); and the size math: the fill and how it filled (market, or
+  a maker retest, and how long after the decision), the stop and the rule that placed it (6.7 per kind and
+  basis), whether the book moved it out to its floor (the setup's own `stop_pct` against the placed distance,
+  with the floor's parts), the liquidation price and distance and how far toward it the stop sits against
+  `liq_buffer`, the leverage rung and **why each higher rung was skipped**, margin, notional, the planned loss
+  (1R) with fees and the modelled costs, the target and the management rules. An exit, partial, stop, trail,
+  target, time, trend flip, event, liquidation, `risk_off` or `end_of_data`: the reason in plain words, the
+  stop's path (from `Position.stops`: the first row, the first move of each kind, the newest moves, and how
+  many were left out), the state flags (breakeven, trail, flip, partial, event protect), the slippage of a
+  stop fill against the stop, entry and exit prices, the hold, the result in $ and in R after fees and
+  funding (the combined row of the whole position, piece 0, when the book has it), the excursion, and the
+  lessons. A skipped setup: one line for every book's skip of it, grouped by code with the code's meaning
+  (`CODE_MEANINGS`, one per `SKIP_CODES` code) and one book's own sentence (the values behind it), plus the
+  books that queued an entry. A waiting entry that ended without a fill (expired, cancelled for an event
+  window, moved, refused at the fill, dropped): why, and how long it waited. An hour's roll-up: skip counts by
+  code, all books, then per book.
+- **Recorded versus worked out.** Nothing new is recorded on any position or plan: the leverage rung's reason
+  is `ladder_steps`, a replay of `plan_trade` steps 3 and 4 with the plan's own fill, stop, stop fill and cap
+  and the book's settings; it returns False, and the text says the plan's leverage stands, when the replay
+  does not land on the plan (a test checks that it always lands across symbols, sides, stops, caps and
+  books). The liquidation distance is `|fill - liq| / fill` from the plan (else the position).
+- **What this teaches** (`lessons`): fixed templates filled from the trade's numbers, in rule order: a data
+  gap (`risk_off` with `gap_unreplayable`) or the end of a backtest says the result teaches nothing about the
+  setup; a liquidation names its distance against the stop's (or funding that used up the margin); a losing
+  stop on a breakout or Donchian taken in a `range` or `chop` regime reads "breakouts against a ranging
+  regime failed here", else a stop within 30 minutes "the idea was wrong quickly", else how long the stop
+  held; a fill past -1.3R says the price jumped through the stop; a loser that was +1R or better with the
+  stop never moved names the breakeven and trail rules; breakeven says it did its job; a trail says how much
+  of the peak it let back (or kept) and how far behind the best price it trails; a time exit says which
+  hold applied and why; a filter warning the book ignores (`ignore_blockers`) is named on a loss, and on a
+  win as "won despite"; and every strategy exit ends with "One trade proves nothing; see the book's record
+  after 100 trades." Nothing is invented and nothing calls a model.
+- **Telegram** (6.19, 6.21): the short text (about four lines, cut to 1,500 characters) goes under each trade
+  alert of `alerts.trade_books` when `alerts.explain` is true (the default).
+- **The day files.** The engine writes `data/perps-journal/YYYY-MM-DD.md` (markdown, a header, then the
+  Notes, newest at the bottom) and `YYYY-MM-DD.jsonl` (one JSON row per Note: its `data`, with `type`)
+  beside the store, one pair per day of the desk's `timezone` (Pacific, the day the owner lives in); an
+  in-memory store writes none. Notes are dated by their own event time. `Journal.tick(now)` runs in the
+  engine's flush each second (the skip groups of that second, and the roll-up of each hour that ended), and
+  `JournalWriter.flush(now)` appends them with one open per file. Files more than `retention_days.decisions`
+  (90) days before today are pruned once a day; names that are not day files are left alone. Size guard: a
+  day file past 16 MB takes no more skip lines, waiting-order lines or roll-ups (one line says so), and past
+  24 MB nothing more that day. A write that fails is logged once and its lines dropped, never raised.
+- **Volume.** Skips happen every decision bar, so they are never one line per book per minute: a setup's
+  skips form one line; the same setup with the same verdicts within an hour is not listed again (counted in
+  the roll-up as repeated); `used`, `replayed` and `shutdown` are bookkeeping, counted in the roll-up and
+  never listed. Memory is bounded: open positions, waiting orders and pieces are dropped when they end,
+  at most 2,000 skip groups wait for a tick and 4,096 setups are remembered for the repeat check, and the
+  writer buffers at most 20,000 Notes.
+- **How the collector knows.** An entry's Note pairs the `enter` Decision with the `opened` Position that
+  follows it in the same Report. A waiting order's end is told from a skip at the decision by the books'
+  waiting entries, noted after each batch of decisions and at each tick (and by the codes `expired` and
+  `moved`, which only ever end an order). An exit reads the live Position object the broker changes in place
+  (its stop history and flags), noted from the `opened` entry and, after a restart, from the books at each
+  tick.
+- **It only reads.** The journal never calls a book, broker or gate method that changes anything, and the
+  engine and the backtester wrap it so an error in it is logged and never reaches the trading path. The
+  parity, end-to-end, backtest and speed-equivalence tests run unchanged.
+
 ---
 
 ## 7. Evaluation protocol (decided before any result is seen)
@@ -3674,6 +3792,12 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
 
 ## 8. Tests
 
+- `tests/test_perps_explain.py` covers explain.py and journal.py (6.22): the entry text (score parts, bias,
+  the leverage rung's reason: 25x for a BTC 1% stop where the cap allows, SOL capped at 20x, a wide stop
+  dropping to 10x, a stop past half way to liquidation), every exit kind with $, R and a lesson, the skip
+  lines, repeats and roll-ups, waiting orders that expire or are cancelled, the Telegram cap, the day files
+  with retention and the size guard, the engine writing them, the backtest's `journal.md` with unchanged
+  results, `perps journal`, and one golden entry and exit word for word.
 - `tests/test_perps_<module>.py` per module. pytest only, no network (`httpx.MockTransport`, injected
   WebSocket `connect`, injected clocks and sleeps), `tmp_path` for every file, nothing written under the
   repository's `data/`. Deterministic and fast (the whole perps suite in seconds).

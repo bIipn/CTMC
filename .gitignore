@@ -6,6 +6,7 @@ __pycache__/
 data/*.sqlite*
 data/HALT
 data/private/
+data/perps-journal/
 
 data/jupiter-study.html
 data/jupiter-study.stop

@@ -55,6 +55,7 @@ from ctmc.perps.config import variant_config
 from ctmc.perps.events import EventCalendar, load_calendar
 from ctmc.perps.features import InputState, readiness
 from ctmc.perps.indicators import VolumeBaseline, rolling_volume
+from ctmc.perps.journal import Journal, StreamWriter
 from ctmc.perps.models import (STOP_REASONS, TF_SECONDS, TIMEFRAMES, Bar, ClosedTrade, Decision, MarketCtx,
                                ShadowOutcome)
 from ctmc.perps.signals import Strategy
@@ -154,6 +155,9 @@ class BacktestResult:
     attribution: dict
     meta: dict
     decisions: list[Decision] = field(default_factory=list)   # kept only when asked (parity)
+    # the explained journal (6.22), streamed to an unnamed temporary file while the run went: write_report
+    # copies it to journal.md. None unless the Backtester was asked for it (journal=True)
+    journal: object | None = field(default=None, compare=False, repr=False)
 
 
 def _minute_up(ts: float) -> int:
@@ -426,7 +430,7 @@ class Backtester:
 
     def __init__(self, pcfg: dict, data: dict[str, BacktestData], books: list[str] | None = None,
                  start: float | None = None, end: float | None = None, calendar: list[dict] | None = None,
-                 check: bool = False, *, keep_decisions: bool = False) -> None:
+                 check: bool = False, *, keep_decisions: bool = False, journal: bool = False) -> None:
         symbols = [sym for sym in pcfg["symbols"] if sym in data]
         if not symbols:
             raise ValueError("the backtest has no data for any configured symbol")
@@ -454,6 +458,8 @@ class Backtester:
         self.calendar = list(calendar or [])
         self.check = bool(check)
         self.keep_decisions = keep_decisions
+        self.journal = bool(journal)
+        self._journal: Journal | None = None
         self.step = TF_SECONDS[self.pcfg["decision_tf"]]
         self._oi: dict[str, _Pairs] = {}
         for sym in self.symbols:
@@ -500,6 +506,11 @@ class Backtester:
                         lambda t: cal.state(t, None), mode="backtest")
         self._seq, self._store, self._state, self._books = seq, store, state, books
         self._baselines = baselines
+        jfile = None
+        if self.journal:            # the explained journal streams to disk: memory stays bounded (6.22)
+            jfile = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+            writer = StreamWriter(jfile, title=f"Perps backtest journal {_iso(self.start)} to {_iso(self.end)}")
+            self._journal = Journal(pcfg, books, emit=writer.add)
 
         self._trades: dict[str, list[ClosedTrade]] = {b: [] for b in self.book_names}
         self._skips: dict[str, Counter] = {b: Counter() for b in self.book_names}
@@ -590,11 +601,18 @@ class Backtester:
             self._add_ctx(state, now, ctx_rows, ctx_i)
             if not replaying:
                 self._absorb(seq.close_minute(t))
+                self._journal_tick(float(now))
                 if now % EQUITY_EVERY_S == 0 and now < self.end:
                     self._sample_equity(now, last, MARK_MAX_AGE_S)
         self._now = float(self.end)
         self._absorb(seq.finish({sym: (b.c, float(b.t + 60)) for sym, b in last.items()}))
         self._sample_equity(float(self.end), last, math.inf)      # every position is closed: the final equity
+        if self._journal is not None:
+            try:
+                self._journal.finish()
+                jfile.flush()
+            except Exception:
+                log.warning("the backtest journal could not be finished", exc_info=True)
 
         summary, starting = {}, {}
         for name in self.book_names:
@@ -613,7 +631,7 @@ class Backtester:
         return BacktestResult(trades=self._trades, summary=summary, equity=self._equity,
                               skips={b: dict(sorted(c.items())) for b, c in self._skips.items()},
                               shadow=self._shadow, attribution=stats.attribution(self._shadow), meta=meta,
-                              decisions=self._decisions)
+                              decisions=self._decisions, journal=jfile)
 
     # ------------------------------------------------------------------------------- inputs
 
@@ -647,7 +665,22 @@ class Backtester:
 
     # ------------------------------------------------------------------------------- results
 
+    def _journal_tick(self, now: float) -> None:
+        if self._journal is not None:
+            try:
+                self._journal.tick(now)
+            except Exception:
+                log.warning("the backtest journal stopped after an error; the results are unaffected", exc_info=True)
+                self._journal = None
+
     def _absorb(self, rep: Report) -> None:
+        if self._journal is not None:
+            try:
+                for entry in rep.entries:
+                    self._journal.on_entry(entry)
+            except Exception:
+                log.warning("the backtest journal stopped after an error; the results are unaffected", exc_info=True)
+                self._journal = None
         for book, _sym, kind, obj in rep.entries:
             if kind == "closed":
                 self._trades[book].append(obj)
@@ -960,7 +993,8 @@ def _book_lines(name: str, s: Mapping, skips: Mapping) -> list[str]:
 
 
 def write_report(result: BacktestResult, out: Path) -> list[Path]:
-    """summary.json, report.md and equity.png (left out when matplotlib cannot draw it) in `out`."""
+    """summary.json, report.md and equity.png (left out when matplotlib cannot draw it) in `out`, and
+    journal.md when the run kept the explained journal (6.22)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     meta = result.meta
@@ -1016,7 +1050,37 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]:
         png = out / "equity.png"
         _atomic_write(png, picture)
         paths.append(png)
+    if result.journal is not None:
+        jp = out / "journal.md"
+        _copy_journal(result.journal, jp, result.skips)
+        paths.append(jp)
     return paths
+
+
+def _copy_journal(src, path: Path, skips: Mapping[str, Mapping[str, int]]) -> None:
+    """Stream the run's journal into `path` (a temporary file, then os.replace), with the run's skip totals
+    by code at the end."""
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            src.flush()
+            src.seek(0)
+            while True:
+                chunk = src.read(1 << 20)
+                if not chunk:
+                    break
+                fh.write(chunk)
+            src.seek(0, os.SEEK_END)
+            fh.write("\n## Skips over the whole run, by code\n\n")
+            for book, codes in skips.items():
+                text = ", ".join(f"{c} {n}" for c, n in sorted(codes.items(), key=lambda kv: (-kv[1], kv[0])))
+                fh.write(f"- {book}: {text or 'none'}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def _attribution_lines(attr: Mapping) -> list[str]:
