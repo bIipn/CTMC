@@ -772,3 +772,15 @@ def test_the_example_compose_holds_no_secret():
     assert not re.search(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b", text)                  # no base58 address
     assert not re.search(r"(?im)^\s*-?\s*(TELEGRAM_\w+|JUPITER_API_KEY|SOLANA_RPC_URL)\s*[:=]", text)
     assert "environment:" not in text and "BEGIN" not in text
+
+
+def test_the_deployed_compose_runs_the_perps_desk_on_paper_with_a_350_mb_cap():
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    services = yaml.safe_load((root / "deploy" / "docker-compose.yml").read_text())["services"]
+    assert {"runner", "checkin", "perps"} <= set(services)
+    perps = services["perps"]
+    assert perps["command"] == ["python", "-m", "ctmc", "perps", "run"]
+    assert "--live" not in " ".join(perps["command"])
+    assert str(perps["mem_limit"]).lower() == "350m"
+    assert perps["env_file"] == "ctmc.env"

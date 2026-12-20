@@ -1,4 +1,4 @@
-# EXAMPLE ONLY: the VM's compose file with the perps paper desk added. Secret-free on purpose.
+# EXAMPLE ONLY (deploy/docker-compose.yml now lists the perps service too, so a deploy starts it).
 #
 # The real file lives only on the VM, at /opt/ctmc/docker-compose.yml, and is never committed with
 # anything private in it. Every secret (Telegram bot token, owner and chat ids, API keys) stays in

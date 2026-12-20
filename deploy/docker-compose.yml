@@ -1,7 +1,6 @@
 # Lives on the VM at /opt/ctmc/docker-compose.yml. Secrets live next to it in ctmc.env (never in git).
-# The perps paper desk service is in deploy/docker-compose.perps.example.yml (see docs/PERPS.md).
-# Note: the Run workflow copies THIS file to the VM and runs `up -d --remove-orphans`, so a service
-# added only on the VM is removed by the next deploy unless it is also listed here.
+# The Run workflow copies THIS file to the VM and runs `up -d --remove-orphans`, so every service the VM
+# should run is listed here, the perps paper desk included (operator guide: docs/PERPS.md).
 services:
   runner:
     image: ghcr.io/biipn/ctmc:latest
@@ -28,3 +27,18 @@ services:
     logging:
       driver: json-file
       options: {max-size: "2m", max-file: "2"}
+
+  perps:
+    image: ghcr.io/biipn/ctmc:latest
+    # BTC/ETH/SOL perpetuals paper desk, 24/7. Paper only: it refuses --live and reads no exchange key.
+    command: ["python", "-m", "ctmc", "perps", "run"]
+    env_file: ctmc.env        # TELEGRAM_* for trade and mover alerts; CTMC_PERPS_LIVE must stay unset
+    volumes:
+      - ./data:/app/data      # data/perps.sqlite, perps-intel.sqlite, perps-runner.sqlite
+    restart: unless-stopped
+    stop_signal: SIGINT       # a clean stop: waiting orders dropped, positions left open and saved
+    stop_grace_period: 45s
+    mem_limit: 350m           # the small VM also runs runner and checkin
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
