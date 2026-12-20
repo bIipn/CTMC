@@ -1,0 +1,5 @@
+2026-12-20 18:25:23,518 WARNING ctmc.perps.history: metrics: skipped 10 malformed row(s) and 0 unreadable file(s) of 367
+2026-12-20 18:25:24,149 WARNING ctmc.perps.history: metrics: skipped 10 malformed row(s) and 0 unreadable file(s) of 367
+2026-12-20 18:25:24,801 WARNING ctmc.perps.history: metrics: skipped 10 malformed row(s) and 0 unreadable file(s) of 367
+2026-12-20 18:44:34,481 INFO matplotlib.font_manager: Failed to extract font properties from /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf: Non-scalable fonts are not supported
+2026-12-20 18:44:35,425 INFO matplotlib.font_manager: generated new fontManager

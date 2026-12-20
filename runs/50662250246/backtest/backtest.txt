@@ -1,0 +1,78 @@
+Backtest done in 1152 s (paper only). Report: out/report/summary.json, out/report/report.md, out/report/equity.png, out/report/journal.md
+book         positions  exp R   net       liq  verdict
+-----------  ---------  ------  --------  ---  -----------------
+base         72         -0.31R  -$280.31  0    too early to tell
+loose        282        -0.24R  -$933.86  0    judged
+score70      33         -0.21R  -$109.49  0    too early to tell
+score80      2          -0.43R  -$8.83    0    too early to tell
+confirm      57         -0.32R  -$231.32  0    too early to tell
+stop5m       106        -0.48R  -$508.99  0    judged
+retest       64         -0.43R  -$315.17  0    too early to tell
+no_be        71         -0.35R  -$315.55  0    too early to tell
+quick        72         -0.36R  -$311.25  0    too early to tell
+ride         72         -0.31R  -$280.31  0    too early to tell
+fixed10      73         -0.32R  -$72.53   0    too early to tell
+conviction   72         -0.31R  -$187.83  0    too early to tell
+scale        72         -0.36R  -$314.11  0    too early to tell
+flat_events  72         -0.31R  -$280.31  0    too early to tell
+night        15         -0.66R  -$127.17  0    too early to tell
+
+How the losers ended (positions closed at a loss)
+base: 51 losers of 72 positions · stop hit 50 (avg -0.99R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 15 · stop hit 15 · liquidated 0 · other 0
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+loose: 195 losers of 282 positions · stop hit 184 (avg -0.93R) · liquidated 0 (avg n/a) · other 11 (time 11)
+  BTC: 46 · stop hit 36 · liquidated 0 · other 10
+  ETH: 69 · stop hit 69 · liquidated 0 · other 0
+  SOL: 80 · stop hit 79 · liquidated 0 · other 1
+score70: 24 losers of 33 positions · stop hit 24 (avg -0.99R) · liquidated 0 (avg n/a) · other 0
+  BTC: 7 · stop hit 7 · liquidated 0 · other 0
+  ETH: 10 · stop hit 10 · liquidated 0 · other 0
+  SOL: 7 · stop hit 7 · liquidated 0 · other 0
+score80: 1 losers of 2 positions · stop hit 1 (avg -1.00R) · liquidated 0 (avg n/a) · other 0
+  SOL: 1 · stop hit 1 · liquidated 0 · other 0
+confirm: 41 losers of 57 positions · stop hit 41 (avg -0.98R) · liquidated 0 (avg n/a) · other 0
+  BTC: 13 · stop hit 13 · liquidated 0 · other 0
+  ETH: 12 · stop hit 12 · liquidated 0 · other 0
+  SOL: 16 · stop hit 16 · liquidated 0 · other 0
+stop5m: 81 losers of 106 positions · stop hit 80 (avg -0.93R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 26 · stop hit 26 · liquidated 0 · other 0
+  ETH: 25 · stop hit 24 · liquidated 0 · other 1
+  SOL: 30 · stop hit 30 · liquidated 0 · other 0
+retest: 47 losers of 64 positions · stop hit 45 (avg -0.99R) · liquidated 0 (avg n/a) · other 2 (time 2)
+  BTC: 15 · stop hit 14 · liquidated 0 · other 1
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 16 · stop hit 15 · liquidated 0 · other 1
+no_be: 55 losers of 71 positions · stop hit 54 (avg -0.95R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 16 · stop hit 16 · liquidated 0 · other 0
+  ETH: 19 · stop hit 19 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+quick: 51 losers of 72 positions · stop hit 50 (avg -0.99R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 15 · stop hit 15 · liquidated 0 · other 0
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+ride: 51 losers of 72 positions · stop hit 50 (avg -0.99R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 15 · stop hit 15 · liquidated 0 · other 0
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+fixed10: 52 losers of 73 positions · stop hit 51 (avg -0.99R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 16 · stop hit 16 · liquidated 0 · other 0
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+conviction: 51 losers of 72 positions · stop hit 50 (avg -0.99R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 15 · stop hit 15 · liquidated 0 · other 0
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+scale: 53 losers of 72 positions · stop hit 52 (avg -0.97R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 16 · stop hit 16 · liquidated 0 · other 0
+  ETH: 17 · stop hit 17 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+flat_events: 51 losers of 72 positions · stop hit 50 (avg -0.99R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 15 · stop hit 15 · liquidated 0 · other 0
+  ETH: 16 · stop hit 16 · liquidated 0 · other 0
+  SOL: 20 · stop hit 19 · liquidated 0 · other 1
+night: 10 losers of 15 positions · stop hit 10 (avg -1.01R) · liquidated 0 (avg n/a) · other 0
+  BTC: 3 · stop hit 3 · liquidated 0 · other 0
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  SOL: 3 · stop hit 3 · liquidated 0 · other 0
