@@ -226,10 +226,12 @@ and, 1h41m later, its exit:
 - R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
 ```
 
-A note on 25x: the ladder is 25/20/10/5 with a $15 planned loss and $100 margin, so 25x needs a stop under
-about 0.45% from the fill. The base book's floor keeps 15m stops at about 0.54% or wider (so fees stay
-under a quarter of the risk), so base trades at 20x at most; the `stop5m` book, whose stops may sit 0.25%
-away, is the one that reaches 25x. The journal's ladder line says this for every entry.
+A note on 25x: the shipped config.yaml uses the ladder 25/20/10/5 on $75 of margin per trade with a $15
+planned loss, so 25x ($1,875 notional) fits stops up to about 0.6% from the fill, 20x ($1,500) up to about
+0.8%, and 10x ($750) wider ones (SOL tops out at 20x on Hyperliquid). The example above was made with the
+defaults ($100 margin), where 25x would need a stop under about 0.45%. Either way the planned loss stays
+at the cap and the stop sits at most half way to liquidation. The journal's ladder line says which rung
+was taken and why for every entry.
 
 ## Reading the desk report and `perps status`
 

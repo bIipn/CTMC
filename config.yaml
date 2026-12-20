@@ -363,8 +363,10 @@ perps:
   enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
   risk:
     # Paper leverage up to 25x where the venue allows it (BTC and ETH; SOL tops out at 20x on
-    # Hyperliquid). The planned loss per trade (max_loss_usd) is unchanged: higher leverage only ties
-    # up less margin, and the stop must still sit at most half way to the liquidation price.
+    # Hyperliquid), on $75 of margin per trade, so 25x controls $1,875. The planned loss per trade
+    # (max_loss_usd, $15) is unchanged, and the stop must still sit at most half way to liquidation.
+    # Typical result: 25x for stops up to about 0.6%, 20x up to about 0.8%, 10x for wider stops.
+    margin_usd: 75.0
     leverage_ladder: [25, 20, 10, 5]
   report:
     meme_watchlist:            # shown in the hourly desk report and watched for instant mover alerts
