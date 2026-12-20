@@ -36,6 +36,8 @@ jobs:
             > out/smoke-run.log 2>&1; echo "exit=$?" >> out/smoke-run.log
           tail -n 200 out/smoke-run.log
           python -m ctmc perps status --data-dir "$RUNNER_TEMP/perps-smoke" 2>&1 | tee out/smoke-status.txt || true
+          python -m ctmc perps journal --days 1 --data-dir "$RUNNER_TEMP/perps-smoke" > out/smoke-journal.txt 2>&1 || true
+          cp -r "$RUNNER_TEMP/perps-smoke/perps-journal" out/ 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: live-smoke, path: out/}
