@@ -1,0 +1,3 @@
+Downloading Binance USD-M history for BTC, ETH, SOL: 2025-06-01 to 2026-05-31 (UTC, both included), 60 warm-up days, 2091 files into /home/runner/ctmc-history
+Ready: 2091 files (2091 downloaded now, 0 already there and verified). Not published (HTTP 404: not out yet, or before the listing): 0. Failed their checksum: 0.
+Next: python -m ctmc perps backtest --data /home/runner/ctmc-history --start 2025-06-01 --end 2026-06-01

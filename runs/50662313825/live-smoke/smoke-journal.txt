@@ -1,0 +1,9 @@
+# Perps paper journal · 2026-12-20 (America/Los_Angeles)
+
+Paper only: nothing here is a real order. Newest at the bottom. Every entry says why it was taken and how it was sized, every exit why it closed and what it teaches, and skipped setups say why not. R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
+
+- 10:50 PST · SKIP ETH long Donchian breakout score 33.9 · not_ready x15 [base, loose, score70, score80 and 11 more]: not enough history yet for an indicator the setup needs (not ready: taker flow 4/60 bars)
+- 10:50 PST · SKIP BTC long Donchian breakout score 27.8 · not_ready x15 [base, loose, score70, score80 and 11 more]: not enough history yet for an indicator the setup needs (not ready: taker flow 4/60 bars)
+- 10:55 PST · SKIP SOL long breakout score 39.0 · not_ready x15 [base, loose, score70, score80 and 11 more]: not enough history yet for an indicator the setup needs (not ready: taker flow 9/60 bars)
+- 10:55 PST · SKIP SOL long Donchian breakout score 39.0 · not_ready x15 [base, loose, score70, score80 and 11 more]: not enough history yet for an indicator the setup needs (not ready: taker flow 9/60 bars)
+- 10:00 PST–11:00 PST · SKIPS this hour, all books: not_ready 60 · base: not_ready 4 · confirm: not_ready 4 · conviction: not_ready 4 · fixed10: not_ready 4 · flat_events: not_ready 4 · loose: not_ready 4 · night: not_ready 4 · no_be: not_ready 4 · quick: not_ready 4 · retest: not_ready 4 · ride: not_ready 4 · scale: not_ready 4 · score70: not_ready 4 · score80: not_ready 4 · stop5m: not_ready 4

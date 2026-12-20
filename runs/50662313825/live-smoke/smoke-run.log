@@ -1,0 +1,5 @@
+2026-12-20 18:45:38,818 INFO ctmc.perps.cli: perps paper desk starting (data in /home/runner/work/_temp/perps-smoke, stopping after 10 min, alerts off)
+2026-12-20 18:45:38,882 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-20 18:45:53,368 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-19)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0

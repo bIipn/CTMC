@@ -1,0 +1,52 @@
+Perps paper desk · status · Sun Dec 20 10:55 PST (paper only)
+Store: /home/runner/work/_temp/perps-smoke/perps.sqlite
+Heartbeat: 0 s ago, fresh
+  version n/a · up 10 min · bar venue hyperliquid · paper True
+
+Books
+  book         equity     open  open risk  day net  trades  paused
+  -----------  ---------  ----  ---------  -------  ------  ------
+  base         $1,000.00  0     $0.00      +$0.00   0       -
+  loose        $1,000.00  0     $0.00      +$0.00   0       -
+  score70      $1,000.00  0     $0.00      +$0.00   0       -
+  score80      $1,000.00  0     $0.00      +$0.00   0       -
+  confirm      $1,000.00  0     $0.00      +$0.00   0       -
+  stop5m       $1,000.00  0     $0.00      +$0.00   0       -
+  retest       $1,000.00  0     $0.00      +$0.00   0       -
+  no_be        $1,000.00  0     $0.00      +$0.00   0       -
+  quick        $1,000.00  0     $0.00      +$0.00   0       -
+  ride         $1,000.00  0     $0.00      +$0.00   0       -
+  fixed10      $1,000.00  0     $0.00      +$0.00   0       -
+  conviction   $1,000.00  0     $0.00      +$0.00   0       -
+  scale        $1,000.00  0     $0.00      +$0.00   0       -
+  flat_events  $1,000.00  0     $0.00      +$0.00   0       -
+  night        $1,000.00  0     $0.00      +$0.00   0       -
+
+Market
+  BTC 46,880.00 · 1h +0.4% · 24h +0.0% · funding/8h +0.0100% · regime n/a · waits for: taker flow 9/60 bars
+  ETH 1,551.30 · 1h +0.2% · 24h +0.6% · funding/8h +0.0100% · regime range · waits for: taker flow 9/60 bars
+  SOL 60.37 · 1h +0.2% · 24h +1.2% · funding/8h +0.0071% · regime trend · waits for: taker flow 9/60 bars
+
+Blocked for this run (a region refusal stays off until restart): {"binance": "blocked in this region (HTTP 451); skipped until restart"}
+
+Errors last hour 0 · loop lag 2 ms · decisions last hour 60 · CPU 0.3% · RSS 71 MB
+
+Feeds
+  source        kind          symbol  state  age     detail
+  ------------  ------------  ------  -----  ------  --------------------------------------------------------
+  binance       candles       -       FAIL   n/a     blocked in this region (HTTP 451); skipped until restart
+  hyperliquid   candles       -       ok     9 min   bar venue
+  hyperliquid   trades        BTC     ok     0 s     streaming
+  hyperliquid   trades        ETH     ok     0 s     streaming
+  hyperliquid   trades        SOL     ok     2 s     streaming
+  hyperliquid   ctx           -       ok     4 s     polling
+  hyperliquid   book          -       ok     9 s     polling
+  hyperliquid   funding       -       ok     10 min  polling
+  binance       liquidations  -       FAIL   n/a     blocked in this region (HTTP 451); skipped until restart
+  bybit         liquidations  -       ok     9 min   connected for 585 s
+  okx           liquidations  -       ok     3 min   connected for 585 s
+  forexfactory  calendar      -       ok     10 min  2 high-impact USD events
+  rss           headlines     -       ok     5 min   3 of 3 feeds ok
+  polymarket    polymarket    -       ok     5 min   10 markets kept (200 read)
+
+Starts recorded: 1 (last Sun Dec 20 10:45 PST)
