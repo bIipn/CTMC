@@ -776,11 +776,14 @@ def test_the_example_compose_holds_no_secret():
     assert "environment:" not in text and "BEGIN" not in text
 
 
-def test_the_deployed_compose_runs_the_perps_desk_on_paper_with_a_600_mb_cap():
+def test_the_deployed_compose_runs_the_meme_bot_and_the_perps_desk_on_paper_with_a_600_mb_cap():
     import yaml
     root = Path(__file__).resolve().parents[1]
     services = yaml.safe_load((root / "deploy" / "docker-compose.yml").read_text())["services"]
-    assert set(services) == {"checkin", "perps"}
+    assert set(services) == {"runner", "checkin", "perps"}
+    runner = services["runner"]
+    assert runner["command"] == ["python", "-m", "ctmc", "run", "--market-only"]   # the meme-coin bot, paper only
+    assert "--live" not in " ".join(runner["command"])
     perps = services["perps"]
     assert perps["command"] == ["python", "-m", "ctmc", "perps", "run"]
     assert "--live" not in " ".join(perps["command"])

@@ -2,6 +2,20 @@
 # The Run workflow copies THIS file to the VM and runs `up -d --remove-orphans`, so every service the VM
 # should run is listed here, the perps paper desk included (operator guide: docs/PERPS.md).
 services:
+  runner:
+    image: ghcr.io/biipn/ctmc:latest
+    # Solana meme-coin bot, paper only (market-only: trends and manual orders, no X or smart wallets).
+    command: ["python", "-m", "ctmc", "run", "--market-only"]
+    env_file: ctmc.env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}   # keeps logs from filling the small disk
+
   checkin:
     image: ghcr.io/biipn/ctmc:latest
     # Hourly perps snapshot to the owner's private Telegram chat: chart first, then a short text.
@@ -25,7 +39,7 @@ services:
     restart: unless-stopped
     stop_signal: SIGINT       # a clean stop: waiting orders dropped, positions left open and saved
     stop_grace_period: 45s
-    mem_limit: 600m           # eight symbols; the spot runner is no longer started
+    mem_limit: 600m           # eight symbols; the VM also runs runner and checkin
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
