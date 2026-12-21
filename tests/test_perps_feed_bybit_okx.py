@@ -460,7 +460,7 @@ def test_ws_url_option_is_the_address_connected(venue):
     run(go())
 
 
-@pytest.mark.parametrize("symbols", [["DOGE"], ["BTC", "btc"], [], None, "", [None], [["BTC"]], 7],
+@pytest.mark.parametrize("symbols", [["XYZ"], ["BTC", "btc"], [], None, "", [None], [["BTC"]], 7],
                          ids=["unknown", "lowercase", "empty", "none", "empty-text", "none-item", "nested", "number"])
 def test_symbols_are_checked_before_connecting(venue, symbols):
     connect = FakeConnect(FakeWS())

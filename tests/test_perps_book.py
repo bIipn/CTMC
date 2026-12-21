@@ -360,9 +360,9 @@ def test_the_gate_counts_pending_entries_against_the_slots():
 def test_a_coin_without_margin_settings_is_skipped_leverage():
     store = FakeStore()
     b = mk_book(store=store)
-    setup = mk_setup(symbol="DOGE")
-    d = b.consider(setup, mk_snap("DOGE"), NOW)
-    assert (d.code, d.reason) == ("leverage", "no maintenance margin or leverage limit is set for DOGE")
+    setup = mk_setup(symbol="XYZ")
+    d = b.consider(setup, mk_snap("XYZ"), NOW)
+    assert (d.code, d.reason) == ("leverage", "no maintenance margin or leverage limit is set for XYZ")
     assert b.pending == {} and b.used(setup.trigger_id, NOW)
 
 

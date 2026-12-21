@@ -51,7 +51,7 @@ UP, DOWN = "#3fb950", "#f85149"
 EMA_FAST_COLOR, EMA_SLOW_COLOR = "#58a6ff", "#d29922"
 ENTRY_LINE, STOP_LINE = "#8b949e", "#f0883e"
 BOOK_COLORS = ("#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ff7b72", "#39c5cf", "#e3b341", "#f778ba")
-DECIMALS = {"BTC": 0, "ETH": 2, "SOL": 2}
+DECIMALS = {"BTC": 0, "ETH": 2, "SOL": 2, "DOGE": 5, "kPEPE": 6, "WIF": 5, "FARTCOIN": 5, "TRUMP": 4}
 TF_NAMES = {60: "1m", 300: "5m", 600: "10m", 900: "15m", 1800: "30m", 3600: "1h", 14400: "4h", 86400: "1d"}
 
 
@@ -95,7 +95,9 @@ def price_label(symbol: str, value) -> str:
     x = _num(value)
     if x is None:
         return "n/a"
-    places = DECIMALS.get(str(symbol).upper())
+    from ctmc.perps.models import canonical_symbol
+    canon = canonical_symbol(symbol)
+    places = DECIMALS.get(canon) if canon else DECIMALS.get(str(symbol).upper())
     if places is None:
         size = abs(x)
         if size >= 1000:

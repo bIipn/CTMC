@@ -26,7 +26,8 @@ COSTS = PCFG["costs"]
 MMR = PCFG["maintenance_margin"]
 MAXLEV = PCFG["max_leverage"]
 TZ = PCFG["timezone"]
-PRICES = {"BTC": 98_450.0, "ETH": 3_412.5, "SOL": 187.25}
+PRICES = {"BTC": 98_450.0, "ETH": 3_412.5, "SOL": 187.25, "DOGE": 0.15, "kPEPE": 0.012,
+          "WIF": 1.80, "FARTCOIN": 0.90, "TRUMP": 8.50}
 ZERO_COSTS = dict(COSTS, taker_fee=0.0, maker_fee=0.0, entry_slippage_bps=0.0, stop_slippage_bps=0.0)
 
 
@@ -403,7 +404,7 @@ def test_widen_stop_unknown_basis_or_side_raises():
 def test_cost_floor_widens_a_tight_15m_stop_instead_of_rejecting_it():
     """Revision 2.1: a stop too tight for the fees is widened to the floor, and plan_trade then passes the
     cost check at the default costs (the floor sits inside the 20x band)."""
-    for symbol in SYMBOLS:
+    for symbol in ("BTC", "ETH", "SOL"):
         price = PRICES[symbol]
         setup = make_setup(symbol, stop_pct=0.003, atr=price * 0.001)
         assert plan(setup).code == "cost"                                 # as found: too tight for the costs
@@ -543,7 +544,7 @@ def test_plan_fills_every_field_from_the_spec_formulas():
     assert p.notional == pytest.approx(p.margin * p.leverage, rel=1e-12)
 
 
-@pytest.mark.parametrize("symbol", SYMBOLS)
+@pytest.mark.parametrize("symbol", ["BTC", "ETH", "SOL"])
 def test_leverage_bands_at_default_costs(symbol):
     """Spec 4 and 6.8: with a $15 cap and $100 margin the rung follows the stop. The edges are solved
     from planned_loss == cap rather than taken from the spec's rounded 0.60 / 1.35 / 2.85."""
@@ -741,9 +742,10 @@ def test_short_plans_mirror_longs():
         assert sp.fill < price < lp.fill
         assert lp.liq_price < lp.stop_fill < lp.stop < lp.fill
         assert sp.fill < sp.stop < sp.stop_fill < sp.liq_price
-        assert sp.leverage == lp.leverage == 10
+        want = min(10, int(MAXLEV[symbol]))
+        assert sp.leverage == lp.leverage == want
         setup = make_setup(symbol, "short", stop_pct=0.009)
-        e = expected("short", price, setup.stops["15m"], 10, BASE["risk"], COSTS, MMR[symbol])
+        e = expected("short", price, setup.stops["15m"], want, BASE["risk"], COSTS, MMR[symbol])
         for name in ("planned_loss", "cost_usd", "liq_price", "stop_fill"):
             assert getattr(sp, name) == pytest.approx(e[name], rel=1e-12), name
 

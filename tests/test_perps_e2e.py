@@ -55,7 +55,7 @@ from ctmc.perps.stats import summarize
 from ctmc.perps.store import PerpsStore
 from ctmc.perps.timing import Sequencer
 
-PCFG = perps_section_config({})
+PCFG = perps_section_config({"symbols": ["BTC", "ETH", "SOL"]})   # the synthetic tape is these three
 SYMBOLS = tuple(PCFG["symbols"])
 BOOKS = tuple(PCFG["variants"])
 VENUE = "binance"

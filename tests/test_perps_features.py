@@ -528,7 +528,7 @@ def test_empty_store_gives_an_unknown_snapshot_not_an_error():
 def test_unknown_symbol_and_unusable_time_are_errors():
     st = full_store({tf: 0 for tf in FULL if tf != "1m"})
     with pytest.raises(KeyError):
-        build_snapshot("DOGE", SEAM, st, PCFG, None)
+        build_snapshot("XYZ", SEAM, st, PCFG, None)
     for bad in (math.nan, None, "now"):
         with pytest.raises(ValueError):
             build_snapshot(SYM, bad, st, PCFG, None)

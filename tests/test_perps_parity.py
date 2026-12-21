@@ -51,7 +51,7 @@ from ctmc.perps.models import TF_SECONDS, TIMEFRAMES, Bar, MarketCtx, Trade
 from ctmc.perps.signals import Strategy
 from ctmc.perps.timing import Sequencer
 
-PCFG = perps_section_config({})
+PCFG = perps_section_config({"symbols": ["BTC", "ETH", "SOL"]})   # the synthetic tape is these three
 SYMBOLS = tuple(PCFG["symbols"])                 # config order: BTC, ETH, SOL
 BOOKS = tuple(PCFG["variants"])                  # all 15 books
 VENUE = "binance"

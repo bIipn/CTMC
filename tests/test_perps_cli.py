@@ -41,7 +41,8 @@ def _utc(y: int, mo: int, d: int, h: int = 0, mi: int = 0) -> int:
 def cfg(tmp_path) -> Path:
     """A config.yaml with a short warm-up and two books, so a backtest stays small."""
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({"perps": {"backtest": {"warmup_days": WARMUP}}}))
+    path.write_text(yaml.safe_dump({"perps": {"symbols": ["BTC", "ETH", "SOL"],
+                                              "backtest": {"warmup_days": WARMUP}}}))
     return path
 
 
@@ -114,7 +115,8 @@ def test_an_invalid_config_is_refused_with_the_setting_name(tmp_path, capsys):
 
 def test_the_shipped_config_validates_and_keeps_the_desk_paper_and_on():
     pcfg = cli.load_pcfg(REPO / "config.yaml")
-    assert pcfg["enabled"] is True and pcfg["symbols"] == ["BTC", "ETH", "SOL"]
+    assert pcfg["enabled"] is True and pcfg["symbols"] == ["BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF",
+                                                            "FARTCOIN", "TRUMP"]
     assert "liquidations" not in pcfg["stale_after_s"] and "blocked_retry_hours" not in pcfg
     assert pcfg["sources"]["bars"][-1] == "hyperliquid"          # the venue a US region can reach
     text = (REPO / "config.yaml").read_text()
@@ -363,7 +365,7 @@ def test_download_fetches_the_backtest_files_verifies_them_and_lists_the_missing
     assert _main(cfg, "download", "--symbols", "BTC", "--start", "2025-03-05", "--end", "2025-03-07",
                  "--dest", str(dest), "--warmup-days", "2") == 0
     assert len(asked) - n == len(funding)          # verified files are not asked for again; a 404 checksum is
-    assert _main(cfg, "download", "--symbols", "DOGE", "--start", "2025-03-05", "--end", "2025-03-07",
+    assert _main(cfg, "download", "--symbols", "XYZ", "--start", "2025-03-05", "--end", "2025-03-07",
                  "--dest", str(dest)) == 2
 
 
@@ -754,7 +756,7 @@ def test_the_example_compose_adds_a_capped_perps_service_and_keeps_the_others():
     doc = yaml.safe_load(EXAMPLE.read_text())
     perps = doc["services"]["perps"]
     assert perps["command"] == ["python", "-m", "ctmc", "perps", "run"]
-    assert perps["mem_limit"] == "350m"
+    assert perps["mem_limit"] == "600m"
     assert perps["restart"] == "unless-stopped" and perps["stop_signal"] == "SIGINT"
     assert perps["stop_grace_period"] and perps["env_file"] == "ctmc.env"
     assert perps["volumes"] == ["./data:/app/data"]
@@ -774,13 +776,13 @@ def test_the_example_compose_holds_no_secret():
     assert "environment:" not in text and "BEGIN" not in text
 
 
-def test_the_deployed_compose_runs_the_perps_desk_on_paper_with_a_350_mb_cap():
+def test_the_deployed_compose_runs_the_perps_desk_on_paper_with_a_600_mb_cap():
     import yaml
     root = Path(__file__).resolve().parents[1]
     services = yaml.safe_load((root / "deploy" / "docker-compose.yml").read_text())["services"]
-    assert {"runner", "checkin", "perps"} <= set(services)
+    assert set(services) == {"checkin", "perps"}
     perps = services["perps"]
     assert perps["command"] == ["python", "-m", "ctmc", "perps", "run"]
     assert "--live" not in " ".join(perps["command"])
-    assert str(perps["mem_limit"]).lower() == "350m"
+    assert str(perps["mem_limit"]).lower() == "600m"
     assert perps["env_file"] == "ctmc.env"

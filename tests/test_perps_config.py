@@ -288,15 +288,15 @@ def test_symbol_keyed_maps_reject_unknown_symbols(path, value):
     rejected(nest(path, value), "perps setting " + ".".join(path[:-1]) + " symbol must be one of", "'SOLL'")
 
 
-@pytest.mark.parametrize("symbol", ["sol", "BTC ", "DOGE", ""], ids=repr)
+@pytest.mark.parametrize("symbol", ["sol", "BTC ", "XYZ", ""], ids=repr)
 def test_symbol_keys_must_be_spelled_exactly(symbol):
     rejected({"max_leverage": {symbol: 10}}, "max_leverage symbol must be one of")
 
 
 def test_a_stray_max_leverage_key_cannot_lift_the_leverage_cap():
     rejected({"risk": {"leverage": 150, "leverage_ladder": [150, 100]}}, "risk.leverage")   # the cap holds
-    rejected({"max_leverage": {"DOGE": 200}, "risk": {"leverage": 150, "leverage_ladder": [150, 100]}},
-             "max_leverage symbol", "'DOGE'")
+    rejected({"max_leverage": {"XYZ": 200}, "risk": {"leverage": 150, "leverage_ladder": [150, 100]}},
+             "max_leverage symbol", "'XYZ'")
 
 
 def test_the_leverage_cap_is_the_highest_symbol_cap():
@@ -722,7 +722,7 @@ def test_poll_intervals_have_floors(path, floor):
 @pytest.mark.parametrize("section, words", [
     ({"enabled": "yes"}, "perps setting enabled must be true or false"),
     ({"enabled": 1}, "perps setting enabled must be true or false"),
-    ({"symbols": ["BTC", "DOGE"]}, "perps.symbols must be distinct values"),
+    ({"symbols": ["BTC", "XYZ"]}, "perps.symbols must be distinct values"),
     ({"symbols": ["BTC", "BTC"]}, "perps.symbols must be distinct values"),
     ({"symbols": []}, "perps.symbols must be distinct values"),
     ({"symbols": "BTC"}, "perps.symbols must be distinct values"),
@@ -794,7 +794,7 @@ def test_other_bad_values_are_rejected(section, words):
                  id="ignore_blockers-nested"),
     pytest.param({"alerts": {"trade_books": [["base"]]}}, "perps alerts.trade_books must list books",
                  id="trade_books-nested"),
-    pytest.param({"max_leverage": {"DOGE": None}}, "perps setting max_leverage symbol must be one of",
+    pytest.param({"max_leverage": {"XYZ": None}}, "perps setting max_leverage symbol must be one of",
                  id="max_leverage-extra-null"),
     # A YAML integer with hundreds of digits loads as a Python int that no float holds.
     pytest.param({"grace_s": 10 ** 400}, "perps setting grace_s must be a finite number", id="huge-int-number"),

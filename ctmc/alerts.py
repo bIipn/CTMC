@@ -30,7 +30,7 @@ import httpx
 
 from ctmc.perps.config import PERPS_DEFAULTS
 from ctmc.perps.feeds.base import clean_text, num
-from ctmc.perps.models import SCRATCH_R, SYMBOLS, ClosedTrade, Position
+from ctmc.perps.models import MAJORS, SCRATCH_R, SYMBOLS, ClosedTrade, Position
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,8 @@ _OWNER_ID = re.compile(r"[1-9][0-9]{0,19}")                    # a person's chat
 _TOKEN_IN_URL = re.compile(r"(api\.telegram\.org/(?:file/)?bot)[^/\s\"']+")
 
 _UNKNOWN_PAIR = {"price": None, "h1": None, "h24": None, "liquidity_usd": None, "url": None}
-_PERPS_DP = {"BTC": 0, "ETH": 2, "SOL": 2}                     # the desk's price decimals
+_PERPS_DP = {"BTC": 0, "ETH": 2, "SOL": 2, "DOGE": 5, "kPEPE": 6,
+             "WIF": 5, "FARTCOIN": 5, "TRUMP": 4}             # the desk's price decimals
 
 UP, DOWN = "\U0001F680", "\U0001F53B"                          # rocket, red down triangle
 LONG_ICON, SHORT_ICON, NEUTRAL = "\U0001F7E2", "\U0001F534", "\u26AA"
@@ -367,6 +368,7 @@ class _Settings(NamedTuple):
     meme_h1: float
     meme_h24: float
     perps_h1: float
+    meme_perp_h1: float
     cooldown_s: float
     max_per_hour: int
 
@@ -437,6 +439,7 @@ def _settings(acfg: Any) -> _Settings:
         meme_h1=positive("meme_h1_pct"),
         meme_h24=positive("meme_h24_pct"),
         perps_h1=positive("perps_h1_pct"),
+        meme_perp_h1=positive("meme_perp_h1_pct"),
         cooldown_s=positive("cooldown_h") * HOUR_S,
         max_per_hour=min(int(cap), STATE_MAX_SENT) if cap is not None and cap >= 1 else int(base["max_per_hour"]),
     )
@@ -450,13 +453,14 @@ def _perps_candidates(perps_market: Any, cfg: _Settings) -> list[_Candidate]:
         if not isinstance(row, Mapping):
             continue
         hour = _perps_change(row.get("chg_1h"))
-        if hour is None or not _reaches(abs(hour), cfg.perps_h1):
+        threshold = cfg.perps_h1 if symbol in MAJORS else cfg.meme_perp_h1
+        if hour is None or not _reaches(abs(hour), threshold):
             continue
         day = _perps_change(row.get("chg_24h"))
         price = _within(row.get("price"), 0.0, PRICE_MAX, lo_open=True)
         price_text = "price n/a" if price is None else "$" + _price(symbol, price)
         text = _mover_text(symbol, hour, "1h", price_text, "24h", day, _held(row.get("held")))
-        out.append(_Candidate(abs(hour) / cfg.perps_h1, order, symbol, _key(symbol, hour), text))
+        out.append(_Candidate(abs(hour) / threshold, order, symbol, _key(symbol, hour), text))
     return out
 
 

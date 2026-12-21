@@ -377,8 +377,8 @@ def test_price_labels_use_thousands_separators():
     assert charts.price_label("BTC", 97450.4) == "97,450"
     assert charts.price_label("ETH", 3512.456) == "3,512.46"
     assert charts.price_label("SOL", 187.4) == "187.40"
-    assert charts.price_label("WIF", 1234.5) == "1,234"
-    assert charts.price_label("WIF", 2.345678) == "2.35"
+    assert charts.price_label("WIF", 1234.5) == "1,234.50000"
+    assert charts.price_label("WIF", 2.345678) == "2.34568"
     assert charts.price_label("BONK", 0.00002345) == "0.00002345"
     assert charts.price_label("BTC", float("nan")) == "n/a" and charts.price_label("BTC", None) == "n/a"
 

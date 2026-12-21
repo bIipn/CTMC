@@ -41,8 +41,10 @@ PERPS_DEFAULTS: dict = {
     # age limits per feed; liquidations have none: a source counts after 6 h connected (liq_since)
     "stale_after_s": {"trades": 30, "ctx": 60, "book": 45, "bar_1m": 150,
                       "calendar": 86400, "headlines": 1800, "polymarket": 900},
-    "max_leverage": {"BTC": 40, "ETH": 25, "SOL": 20},          # venue ceilings (Hyperliquid)
-    "maintenance_margin": {"BTC": 0.0125, "ETH": 0.02, "SOL": 0.025},
+    # Hyperliquid ceilings, checked December 2026. Maintenance margin is half the initial margin at that ceiling.
+    "max_leverage": {"BTC": 40, "ETH": 25, "SOL": 20, "DOGE": 10, "kPEPE": 10, "WIF": 5, "FARTCOIN": 5, "TRUMP": 10},
+    "maintenance_margin": {"BTC": 0.0125, "ETH": 0.02, "SOL": 0.025, "DOGE": 0.05, "kPEPE": 0.05,
+                           "WIF": 0.10, "FARTCOIN": 0.10, "TRUMP": 0.05},
     "costs": {
         "taker_fee": 0.0005,                    # conservative: Binance taker; Hyperliquid base is 0.00045
         "maker_fee": 0.0002,
@@ -94,8 +96,11 @@ PERPS_DEFAULTS: dict = {
         "require_confirm": False,               # taker flow and participation must both score >= 0.5
         "min_volume_z": None,                   # None = scored, not required
         "funding_crowded_8h": 0.0005,           # 0.05% per 8h against the trade counts as crowded
-        "liq_climax_floor_usd": {"BTC": 1_000_000.0, "ETH": 500_000.0, "SOL": 250_000.0},   # 5-min totals
-        "tick": {"BTC": 1.0, "ETH": 0.1, "SOL": 0.01},   # level rounding for trigger ids
+        "liq_climax_floor_usd": {"BTC": 1_000_000.0, "ETH": 500_000.0, "SOL": 250_000.0,
+                                 "DOGE": 100_000.0, "kPEPE": 50_000.0, "WIF": 25_000.0,
+                                 "FARTCOIN": 25_000.0, "TRUMP": 50_000.0},   # 5-min totals
+        "tick": {"BTC": 1.0, "ETH": 0.1, "SOL": 0.01, "DOGE": 0.00001, "kPEPE": 0.000001,
+                 "WIF": 0.0001, "FARTCOIN": 0.00001, "TRUMP": 0.0001},   # level rounding for trigger ids
         "hours_pt": None,                       # [start, end) local hours, None = around the clock
         "ignore_blockers": [],                  # filter blocker codes this book ignores
         "entry_mode": "market",                 # market | retest (breakouts wait for a retest of the level)
@@ -174,7 +179,8 @@ PERPS_DEFAULTS: dict = {
         "cooldown_h": 2.0,                      # once per coin and direction in this many hours
         "trade_books": ["base"],                # books whose paper opens and closes are sent as they happen
         "max_per_hour": 8,                      # never more alerts than this in one hour
-        "explain": True,                        # trade alerts carry the journal's plain-English why (6.22)
+        "explain": False,                       # the journal keeps the why; Telegram trade pings stay one line
+        "meme_perp_h1_pct": 8.0,                # a meme perp moving this much in 1h sends an alert
     },
     "news": {
         "calendar_url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
@@ -625,7 +631,7 @@ def validate(pcfg: dict) -> None:
     if not isinstance(alerts["explain"], bool):
         raise ValueError("perps setting alerts.explain must be true or false")
     _num(alerts["poll_s"], "alerts.poll_s", 30)
-    for key in ("meme_h1_pct", "meme_h24_pct", "perps_h1_pct", "cooldown_h"):
+    for key in ("meme_h1_pct", "meme_h24_pct", "perps_h1_pct", "meme_perp_h1_pct", "cooldown_h"):
         _num(alerts[key], f"alerts.{key}", 0, strict_lo=True)
     _int(alerts["max_per_hour"], "alerts.max_per_hour", 1)
     books = alerts["trade_books"]

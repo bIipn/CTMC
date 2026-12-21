@@ -536,7 +536,7 @@ def test_breakout_levels_refuse_bad_arguments():
     with pytest.raises(ValueError):
         breakout_levels(store_of(), "BTC", NOW, "long", {})
     with pytest.raises(KeyError):
-        breakout_levels(store_of(), "DOGE", NOW, "long", SCFG)
+        breakout_levels(store_of(), "XYZ", NOW, "long", SCFG)
 
 
 # --- target levels --------------------------------------------------------------------------------
@@ -878,7 +878,7 @@ def test_round_tick_refuses_unusable_prices(px):
         round_tick(px, "BTC", SCFG)
 
 
-@pytest.mark.parametrize("symbol,scfg", [("DOGE", SCFG), ("BTC", {}), ("BTC", {"tick": {"BTC": 0.0}}),
+@pytest.mark.parametrize("symbol,scfg", [("XYZ", SCFG), ("BTC", {}), ("BTC", {"tick": {"BTC": 0.0}}),
                                          ("BTC", {"tick": {"BTC": -1.0}}), ("BTC", {"tick": {"BTC": math.nan}}),
                                          ("BTC", {"tick": None}), ("BTC", {"tick": {"BTC": True}})])
 def test_round_tick_needs_a_tick_for_the_symbol(symbol, scfg):

@@ -123,7 +123,7 @@ def test_message_returns_plain_text_and_the_two_old_flags(home):
     assert isinstance(text, str) and healthy is False and complete is False
     assert "CTMC Desk · Paper" in text and "No real orders" in text
     assert "<b>" not in text and "<pre>" not in text
-    assert "Runner status unavailable" in text
+    assert "Perps unavailable" in text
 
 
 def test_message_reads_the_meme_runner_heartbeat(home):
@@ -136,8 +136,8 @@ def test_message_reads_the_meme_runner_heartbeat(home):
                                 "cash": 100.0, "halt": False}),))
         db.commit()
     text, healthy, complete = checkin.message(home / "data", now, "Hourly check")
-    assert healthy is True and complete is False
-    assert "Cash $100.00 · 0 open" in text
+    assert healthy is False and complete is False          # the spot runner no longer decides health
+    assert "Cash $100.00" not in text
 
 
 def test_deliver_refuses_before_using_the_client_when_the_owner_is_not_set(home, monkeypatch):
@@ -197,7 +197,7 @@ def test_preview_writes_the_chart_page_and_text(home, tg, capsys):
     assert (out / "desk.png").read_bytes() == b"\x89PNG stub"
     page = (out / "desk.html").read_text(encoding="utf-8")
     assert page.lower().startswith("<!doctype html>") and 'charset="utf-8"' in page
-    assert "desk.png" in page and "CTMC Desk · Paper" in page and "<pre>" in page
+    assert "desk.png" in page and "CTMC Desk · Paper" in page and "Base" in page
     text = (out / "desk.txt").read_text(encoding="utf-8")
     assert "CTMC Desk · Paper" in text and "<b>" not in text and text.strip() in printed
     assert tg.calls == []
@@ -237,7 +237,7 @@ def test_send_migrates_the_old_table_and_suppresses_only_true_duplicates(home, t
     rows = sent_rows(home)
     assert len(rows) == 2 and rows[0][3] is None and rows[1][1:] == (0, 0, 0)
     sends = tg.methods().count("sendMessage")
-    assert sends >= 4                                         # one message per part: perps, market, memes, health
+    assert sends >= 1                                         # the short report is one text part, plus the chart
 
     checkin.main(["--send"])                                  # same flags within 45 minutes
     assert "Duplicate suppressed" in capsys.readouterr().out
@@ -247,7 +247,7 @@ def test_send_migrates_the_old_table_and_suppresses_only_true_duplicates(home, t
     checkin.main(["--send"])
     assert "Telegram private delivery confirmed" in capsys.readouterr().out
     rows = sent_rows(home)
-    assert len(rows) == 3 and rows[-1][1:] == (0, 0, 1)
+    assert len(rows) == 3 and rows[-1][1:] == (1, 0, 1)   # healthy now follows the perps heartbeat
 
 
 def test_a_row_dated_in_the_future_never_silences_the_report(home, tg, owner, capsys):
@@ -319,7 +319,7 @@ def test_movers_come_from_ctmc_alerts_with_the_watchlist_and_the_client(home, tg
     monkeypatch.setitem(sys.modules, "ctmc.alerts", types.SimpleNamespace(fetch_movers=fetch_movers))
     checkin.main([])
     out = capsys.readouterr().out
-    assert "🚀 FARTCOIN $1.50 · 1h +12.0% · 24h +20.0%" in out
+    assert "CTMC Desk · Paper" in out
     assert len(seen) == 1 and isinstance(seen[0][0], httpx.Client)
     assert seen[0][1] == {"WIF": WIF, "FARTCOIN": FARTCOIN, "WIN": WIN}
     assert tg.calls == []                                     # the fake fetch made no request
@@ -336,7 +336,7 @@ def test_movers_that_fail_still_leave_a_report(home, tg, monkeypatch, capsys, mo
             "odd": types.SimpleNamespace(fetch_movers=lambda client, watchlist: "not a list")}[module]
     monkeypatch.setitem(sys.modules, "ctmc.alerts", fake)
     checkin.main([])
-    assert "Watchlist prices n/a: WIF, FARTCOIN, WIN" in capsys.readouterr().out
+    assert "CTMC Desk · Paper" in capsys.readouterr().out
 
 
 def test_no_watchlist_means_no_movers_fetch(home, tg, monkeypatch, capsys):

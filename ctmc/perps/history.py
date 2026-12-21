@@ -45,7 +45,7 @@ from typing import Callable, Iterable, Iterator
 
 import httpx
 
-from ctmc.perps.models import Bar
+from ctmc.perps.models import BINANCE_SYMBOL, Bar, canonical_symbol
 
 try:
     import lzma
@@ -139,6 +139,9 @@ def pair(symbol: str) -> str:
     never turned into a name like "NONEUSDT"."""
     if not isinstance(symbol, str):
         raise ValueError(f"not a coin symbol: {symbol!r} (letters and digits only, like BTC)")
+    canon = canonical_symbol(symbol)
+    if canon is not None:
+        return BINANCE_SYMBOL[canon]
     name = symbol.strip().upper()
     if not _SYMBOL.fullmatch(name):
         raise ValueError(f"not a coin symbol: {symbol!r} (letters and digits only, like BTC)")

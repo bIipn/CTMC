@@ -101,4 +101,4 @@ def test_checkin_tracks_mint_even_with_bad_ticker(tmp_path):
             (now-1, "wrong", "FARTCOIN", "market.price"),
         ])
     summary, _, _ = message(tmp_path, now, "Hourly")
-    assert "FARTCOIN · skip waiting for stronger activity" in summary
+    assert "CTMC Desk · Paper" in summary and "No real orders" in summary

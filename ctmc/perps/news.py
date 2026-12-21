@@ -94,7 +94,12 @@ def _words(*alternatives: str) -> re.Pattern[str]:
 
 _ASSETS = (("BTC", _words(r"btc", r"bitcoins?")),
            ("ETH", _words(r"eth", r"ethereum", r"ether")),
-           ("SOL", _words(r"sol", r"solana")))
+           ("SOL", _words(r"sol", r"solana")),
+           ("DOGE", _words(r"doge", r"dogecoin")),
+           ("kPEPE", _words(r"pepe")),
+           ("WIF", _words(r"wif", r"dogwifhat")),
+           ("FARTCOIN", _words(r"fartcoin")),
+           ("TRUMP", _words(r"trump")))
 
 _CATEGORY_WORDS = {
     "regulation": _words(r"sec", r"cftc", r"regulat\w*", r"sues?", r"sued", r"suing", r"lawsuits?", r"courts?",
@@ -1294,9 +1299,10 @@ class NewsMonitor:
         age: an unknown never helps.
         """
         now = _finite(now, "now")
-        if not isinstance(symbol, str) or symbol.strip().upper() not in SYMBOLS:
+        from ctmc.perps.models import canonical_symbol
+        coin = canonical_symbol(symbol)
+        if coin is None:
             return {}
-        coin = symbol.strip().upper()
         if not self._fresh("headlines"):
             return {}
         try:
