@@ -33,12 +33,12 @@ import httpx
 
 from ctmc.perps.feeds.base import (WS, BaseSource, Connect, FeedError, OnLiquidation, clean_text, pos, sane_ts,
                                    ts_seconds, ws_error)
-from ctmc.perps.models import SYMBOLS, Liquidation
+from ctmc.perps.models import BYBIT_SYMBOL, SYMBOLS, Liquidation
 
 WS_URL = "wss://stream.bybit.com/v5/public/linear"
 PING_S = 20.0                      # Bybit asks for a ping every 20 s to keep a public connection open
 TOPIC = "allLiquidation."
-VENUE: dict[str, str] = {symbol: f"{symbol}USDT" for symbol in SYMBOLS}     # canonical -> Bybit symbol
+VENUE: dict[str, str] = dict(BYBIT_SYMBOL)     # canonical -> Bybit symbol
 MAX_MESSAGE = 1_048_576            # characters read from one message; a real push is a few hundred
 MAX_URL = 200
 # Bybit documents S as the side of the liquidated position, so "Buy" means a long was liquidated and "Sell"

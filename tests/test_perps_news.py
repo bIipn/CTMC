@@ -829,7 +829,7 @@ def test_features_count_the_last_hour_and_raise_security_alerts(tmp_path):
     assert mon.features("SOL", T0 + 10 * M) == dict(quiet, security_alert=True)   # first seen 10 minutes ago
     assert mon.features("ETH", T0 + 10 * M)["count_1h"] == 0
     assert mon.features("BTC", T0 + 10 * M - 1) == quiet                     # not seen yet at that moment
-    assert mon.features("DOGE", T0 + 10 * M) == {}                           # a symbol we cannot tag
+    assert mon.features("XYZ", T0 + 10 * M) == {}                            # a symbol we cannot tag
     json.dumps(btc)
 
     web.routes[FEED_B] = (200, atom(B2, B1))

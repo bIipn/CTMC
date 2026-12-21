@@ -468,8 +468,8 @@ def test_the_trade_alert_carries_the_short_explanation_escaped_and_under_4096():
     assert len(telegram_cut("y" * 5000)) <= 1500
 
 
-def test_alerts_explain_is_a_validated_setting_on_by_default():
-    assert PERPS_DEFAULTS["alerts"]["explain"] is True and PCFG["alerts"]["explain"] is True
+def test_alerts_explain_is_a_validated_setting_off_by_default():
+    assert PERPS_DEFAULTS["alerts"]["explain"] is False and PCFG["alerts"]["explain"] is False
     assert perps_section_config({"alerts": {"explain": False}})["alerts"]["explain"] is False
     with pytest.raises(ValueError, match="alerts.explain must be true or false"):
         perps_section_config({"alerts": {"explain": "yes"}})

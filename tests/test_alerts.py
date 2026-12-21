@@ -418,7 +418,7 @@ def test_perps_unknown_or_implausible_moves_never_alert():
                 {"price": 97_250.0, "chg_1h": -1.5}, {"price": 97_250.0, "chg_1h": True},
                 {"price": 97_250.0, "chg_1h": 10 ** 400}, None, "BTC", 5, []):
         assert mover_alerts([], {"BTC": row}, {}, T0, ACFG)[0] == [], row
-    assert mover_alerts([], {"DOGE": {"price": 1.0, "chg_1h": 0.5}}, {}, T0, ACFG)[0] == []   # BTC, ETH, SOL only
+    assert mover_alerts([], {"XYZ": {"price": 1.0, "chg_1h": 0.5}}, {}, T0, ACFG)[0] == []   # not a desk symbol
     for market in (None, [], "x", 7):
         assert mover_alerts([], market, {}, T0, ACFG)[0] == []
 

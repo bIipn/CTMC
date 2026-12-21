@@ -33,11 +33,11 @@ import httpx
 from ctmc.perps.feeds.base import (MAX_FUTURE_S, BaseSource, Blocked, Connect, FeedError, OnLiquidation, OnTrade,
                                    RateLimited, _retry_after_header, classify_http, clean_text, nonneg, num, pos,
                                    raise_for, sane_ts, ts_seconds, valid_bar, ws_error)
-from ctmc.perps.models import SYMBOLS, TF_SECONDS, Bar, BookSnapshot, Liquidation, MarketCtx, Trade
+from ctmc.perps.models import BINANCE_SYMBOL, SYMBOLS, TF_SECONDS, Bar, BookSnapshot, Liquidation, MarketCtx, Trade
 
 REST_URL = "https://fapi.binance.com"
 WS_URL = "wss://fstream.binance.com"
-VENUE: dict[str, str] = {symbol: f"{symbol}USDT" for symbol in SYMBOLS}     # canonical -> Binance symbol
+VENUE: dict[str, str] = dict(BINANCE_SYMBOL)     # canonical -> Binance symbol
 CANONICAL: dict[str, str] = {venue: symbol for symbol, venue in VENUE.items()}
 # Native kline intervals we serve. Binance has others (3m, 2h, ...) but the desk uses none of them, and
 # 10m is resampled by the engine from 5m so a bar always says which venue built it.

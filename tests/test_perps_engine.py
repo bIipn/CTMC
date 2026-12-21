@@ -706,14 +706,14 @@ def test_trade_alerts_for_opens_partials_and_the_combined_final_row(tmp_path):
     # each alert's first line is the trade line; the journal's plain-English why follows (alerts.explain, 6.22)
     partials = [s for s in sent if "PARTIAL" in s]
     assert [s.split("\n", 1)[0] for s in partials] == [alerts.trade_alert("close", "base", piece)]
-    assert "\nWhy: part of the position was taken" in partials[0]
+    assert "\n" not in partials[0]
     final = [s for s in sent if "CLOSED BTC" in s or "❌" in s and "PARTIAL" not in s]
     combined = b.broker.recent_positions(1)[0]
     last_piece = [t for t in store.trades("base") if t.id == pos.id and not t.partial][-1]
     assert combined.piece == 0 and combined.net != last_piece.net
     # the whole position, not the last piece
     assert [s.split("\n", 1)[0] for s in final] == [alerts.trade_alert("close", "base", combined)]
-    assert "\nWhy it closed:" in final[0] and "Lesson:" in final[0]
+    assert "\n" not in final[0]
 
 
 def test_no_alerts_without_the_telegram_owner_settings(tmp_path):

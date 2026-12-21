@@ -767,8 +767,10 @@ def _symbols(text: str | None, pcfg: Mapping) -> list[str]:
     from ctmc.perps.models import SYMBOLS
     if not text:
         return list(pcfg["symbols"])
-    out = list(dict.fromkeys(s.strip().upper() for s in text.split(",") if s.strip()))
-    bad = [s for s in out if s not in SYMBOLS]
+    from ctmc.perps.models import canonical_symbol
+    parsed = [canonical_symbol(s) for s in text.split(",") if s.strip()]
+    bad = [s.strip() for s, canon in zip((p for p in text.split(",") if p.strip()), parsed) if canon is None]
+    out = list(dict.fromkeys(s for s in parsed if s is not None))
     if bad or not out:
         raise _Refused(f"--symbols takes {', '.join(SYMBOLS)}; got {', '.join(bad) or 'nothing'}")
     return out

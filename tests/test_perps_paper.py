@@ -373,7 +373,7 @@ def test_open_raises_for_mismatched_or_unknown_inputs():
     with pytest.raises(ValueError):
         b.open(make_plan("long", symbol="BTC"), make_setup("long", symbol="ETH"), float(T0))
     with pytest.raises(ValueError):                 # no maintenance margin is set for it
-        b.open(make_plan("long", symbol="DOGE"), make_setup("long", symbol="DOGE"), float(T0))
+        b.open(make_plan("long", symbol="XYZ"), make_setup("long", symbol="XYZ"), float(T0))
     sol = make_plan("long", symbol="SOL")
     sol.leverage, sol.margin = 40.0, sol.notional / 40.0   # 40x needs a maintenance margin below 1/40; SOL's is 0.025
     with pytest.raises(ValueError):

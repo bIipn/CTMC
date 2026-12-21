@@ -426,7 +426,9 @@ def _context(root: Path, now: float, cfg: Mapping, movers: Any, vm: Any) -> Simp
             health = None
         ctx.health = health if isinstance(health, dict) else None
     ctx.perps_healthy = _fresh_heartbeat(ctx.health, now)
+    ctx.healthy = ctx.perps_healthy          # the machine runs the perps desk; the spot runner is not started
     _load_meme(ctx)
+    ctx.healthy = ctx.perps_healthy          # a leftover spot heartbeat must not mark the desk healthy
     _load_jupiter(ctx)
     return ctx
 
@@ -527,7 +529,7 @@ def _summary(ctx: SimpleNamespace, book: str) -> dict:
 def _symbols(ctx: SimpleNamespace) -> list[str]:
     symbols = (ctx.pcfg or {}).get("symbols")
     if isinstance(symbols, (list, tuple)) and symbols:
-        return [str(s) for s in symbols if isinstance(s, str)][:6]
+        return [str(s) for s in symbols if isinstance(s, str)][:12]
     return list(SYMBOLS)
 
 
@@ -614,12 +616,16 @@ def _build(root: Path, now: Any, cfg: Any, movers: Any, vm: Any) -> DeskReport:
     ctx = _context(root, now, cfg, movers, vm)
     try:
         chart = _chart(ctx)
-        sections = []
-        for title, name, fn_name in _PARTS:
-            sections.append(_part(title, name, fn_name, ctx))
-        sections[0].insert(0, _header(ctx))
-        sections[-1].append(NO_ORDERS)
-        parts = _pack(sections)
+        blocks = [_header(ctx)]
+        try:
+            blocks.extend(b for b in _short_blocks(ctx) if b)
+        except Exception as exc:
+            log.warning("desk: the short report failed (%s)", type(exc).__name__)
+            blocks.append(f"Report unavailable: {_esc(_why(exc, ctx.root), 200)}")
+        if ctx.chart_note:
+            blocks.append(ctx.chart_note)
+        blocks.append(NO_ORDERS)
+        parts = _pack([blocks])
         plain = "\n\n".join(_plain(p) for p in parts)
         return DeskReport(parts, _caption(ctx), chart, plain, bool(ctx.healthy), bool(ctx.perps_healthy),
                           bool(ctx.complete))
@@ -662,7 +668,7 @@ def _caption(ctx: SimpleNamespace) -> str:
     dt = _local(ctx.now, ctx.zone)
     lines = [f"<b>{TITLE}</b> · " + (f"{dt:%a %b} {dt.day} {dt:%H:%M %Z}" if dt else "time unknown")]
     prices = []
-    for sym in _symbols(ctx):
+    for sym in _chart_symbols(ctx):
         px = _positive(_market_row(ctx, sym).get("price"))
         if px is not None:
             prices.append(f"{_esc(sym, 8)} {price_label(sym, px)}")
@@ -687,6 +693,128 @@ def _caption(ctx: SimpleNamespace) -> str:
     return text if len(text) <= CAPTION_LIMIT else f"<b>{TITLE}</b>"
 
 
+def _chart_symbols(ctx: SimpleNamespace) -> list[str]:
+    """Up to six symbols for the phone chart: open base positions first, then the configured order."""
+    ordered = _symbols(ctx)
+    held: list[str] = []
+    if ctx.store is not None:
+        try:
+            held = [p.symbol for p in ctx.store.positions("base") if isinstance(getattr(p, "symbol", None), str)]
+        except Exception:
+            held = []
+    picked: list[str] = []
+    for sym in held + ordered:
+        if sym in ordered and sym not in picked:
+            picked.append(sym)
+        if len(picked) == 6:
+            break
+    return picked or ordered[:6]
+
+
+def _short_blocks(ctx: SimpleNamespace) -> list[str]:
+    """The hourly Telegram text: book, positions, last hour, one line per perp, and a stale warning."""
+    if ctx.perps_error:
+        return [f"Perps unavailable: {_esc(ctx.perps_error, 200)}"]
+    if ctx.disabled:
+        return ["Perps disabled in config.yaml: no paper trading and no chart."]
+    if ctx.store is None:
+        return [f"Perps unavailable: {_esc(ctx.store_error, 200)}"]
+    blocks = [_guard("Book", _short_book, ctx), _guard("Open", _short_open, ctx),
+              _guard("Last hour", _short_closed, ctx), _guard("Market", _short_market, ctx)]
+    if not ctx.perps_healthy:
+        blocks.append(_esc(_perps_beat(ctx), 160))
+    event = _short_event(ctx)
+    if event:
+        blocks.append(event)
+    return blocks
+
+
+def _short_book(ctx: SimpleNamespace) -> str:
+    pieces = _by_book(ctx).get("base", [])
+    midnight = _midnight(ctx.now, ctx.zone)
+    today = math.fsum(_num(p.net) or 0.0 for p in pieces if _between(p.closed_at, midnight, ctx.now))
+    positions = [p for p in _all_positions(ctx) if p.variant == "base"]
+    view = _BookView(positions, pieces, ctx.pcfg["costs"])
+    line = (f"<b>Base</b> · equity {_money(_equity(ctx))} · today {_smoney(today)} · "
+            f"open risk {_money(view.open_risk())} · {len(positions)} open")
+    status = _gate_status(ctx, view)
+    return line + ("\n⏸ " + _esc(status, 160) if status else "")
+
+
+def _short_open(ctx: SimpleNamespace) -> str:
+    base = [p for p in _all_positions(ctx) if p.variant == "base"]
+    if not base:
+        return "<b>Open</b> · none"
+    lines = ["<b>Open</b>"]
+    for p in base[:6]:
+        side = p.side if p.side in ("long", "short") else "?"
+        mark = _mark(ctx, p.symbol)
+        upnl = _num(p.unrealized(mark)) if mark is not None else None
+        lev = _positive(p.leverage)
+        lines.append(f"{'🟢' if side == 'long' else '🔴'} {_esc(p.symbol, 8)} {side} "
+                     f"{f'{lev:g}x' if lev else 'n/a'} · {_smoney(upnl)} · "
+                     f"stop {price_label(p.symbol, p.stop)} · liq {price_label(p.symbol, p.liq_price)}")
+    if len(base) > 6:
+        lines.append(f"and {len(base) - 6} more")
+    return "\n".join(lines)
+
+
+def _short_closed(ctx: SimpleNamespace) -> str:
+    since = ctx.now - 3600
+    closed = [p for p in positions_from_pieces(_by_book(ctx).get("base", []))
+              if _between(p.closed_at, since, ctx.now)]
+    closed.sort(key=lambda p: p.closed_at, reverse=True)
+    if not closed:
+        return "<b>Last hour</b> · no closes"
+    lines = ["<b>Last hour</b>"]
+    for p in closed[:6]:
+        reason = _EXIT_SHORT.get(p.reason, _esc(p.reason, 16))
+        lines.append(f"{_esc(p.symbol, 8)} {_esc(p.side, 6)} {_smoney(p.net)} · {_r(p.r_multiple)} · {reason}")
+    if len(closed) > 6:
+        lines.append(f"and {len(closed) - 6} more")
+    return "\n".join(lines)
+
+
+def _short_market(ctx: SimpleNamespace) -> str:
+    if _market(ctx) is None:
+        return "<b>Market</b> · no snapshot yet"
+    lines = ["<b>Market</b>"]
+    for sym in _symbols(ctx):
+        row = _market_row(ctx, sym)
+        px = _positive(row.get("price"))
+        regime = _ascii(row.get("regime"), 8) or "n/a"
+        price = price_label(sym, px) if px is not None else "n/a"
+        lines.append(f"{_esc(sym, 8)} {price} · 1h {_pct(row.get('chg_1h'))} · {regime}")
+    return "\n".join(lines)
+
+
+def _short_event(ctx: SimpleNamespace) -> str:
+    """One line for the next high-impact release when it is inside a day."""
+    try:
+        text = _event_block(ctx)
+    except Exception:
+        return ""
+    stamp = None
+    monitor = _news(ctx)
+    if monitor is not None:
+        try:
+            rows = monitor.upcoming(ctx.now, hours=24) or []
+        except Exception:
+            rows = []
+        future = [_num(r.get("ts")) for r in rows if isinstance(r, Mapping)]
+        future = [ts for ts in future if ts is not None and ts >= ctx.now]
+        stamp = min(future) if future else None
+    if stamp is None:
+        candidate = _intel(ctx).get("next_event")
+        if isinstance(candidate, Mapping):
+            stamp = _num(candidate.get("ts"))
+    if stamp is None or not 0 <= stamp - ctx.now <= 86400:
+        return ""
+    lines = _plain(text).splitlines()
+    title = lines[1] if len(lines) > 1 else "event"
+    return f"<b>Next event</b> · {_esc(title, 60)} · in {_span(stamp - ctx.now)}"
+
+
 def _chart(ctx: SimpleNamespace) -> bytes | None:
     """The picture per 6.17: chart_tf bars of every symbol, the base book's trades and positions, and
     7 days of every book's equity. None when charts are off, perps are off or nothing could be drawn."""
@@ -701,7 +829,7 @@ def _chart(ctx: SimpleNamespace) -> bytes | None:
         return None
     since = ctx.now - 3600.0 * hours - 250 * TF_SECONDS[tf]
     try:
-        bars = {sym: ctx.store.bars(sym, tf, since=since) for sym in _symbols(ctx)}
+        bars = {sym: ctx.store.bars(sym, tf, since=since) for sym in _chart_symbols(ctx)}
         trades = ctx.store.trades("base", since=since)
         positions = ctx.store.positions("base")
         equity = {}

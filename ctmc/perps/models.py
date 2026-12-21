@@ -1,11 +1,11 @@
-"""Shared data shapes for the perps paper desk (BTC, ETH and SOL perpetual futures).
+"""Shared data shapes for the perps paper desk (majors and liquid meme perpetual futures).
 
 Every module in ctmc.perps speaks these types, so the parts can be built and tested on their own.
 
 Conventions (docs/PERPS_SPEC.md has the full contract):
   * times are epoch seconds, UTC; a bar is keyed by its open time, aligned to its timeframe
   * prices are in the quote currency (USD, USDT and USDC are all treated as USD)
-  * sizes are base units (BTC, ETH, SOL); money is USD
+  * sizes are in the desk's canonical unit (Hyperliquid's name: kPEPE is 1000 PEPE); money is USD
   * None always means "unknown" and never stands in for zero. An unknown input must not count
     as a confirming signal anywhere.
   * paper only: nothing in ctmc.perps signs, sends or holds a real order or a key
@@ -17,7 +17,43 @@ from typing import Literal
 
 Side = Literal["long", "short"]
 SIDES: tuple[str, ...] = ("long", "short")
-SYMBOLS: tuple[str, ...] = ("BTC", "ETH", "SOL")
+# Canonical names match Hyperliquid, the bar venue when Binance refuses the region.
+# kPEPE is Hyperliquid's 1000-PEPE contract. Thin or freshly listed memes stay off this list:
+# the paper desk needs a venue ceiling, a liquidation feed and enough history to seed the trends.
+SYMBOLS: tuple[str, ...] = ("BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF", "FARTCOIN", "TRUMP")
+MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL")
+
+# Venue spellings. A missing key means that venue does not list the contract.
+BINANCE_SYMBOL: dict[str, str] = {
+    "BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT", "DOGE": "DOGEUSDT",
+    "kPEPE": "1000PEPEUSDT", "WIF": "WIFUSDT", "FARTCOIN": "FARTCOINUSDT", "TRUMP": "TRUMPUSDT",
+}
+BYBIT_SYMBOL: dict[str, str] = dict(BINANCE_SYMBOL)
+OKX_SYMBOL: dict[str, str] = {
+    "BTC": "BTC-USDT-SWAP", "ETH": "ETH-USDT-SWAP", "SOL": "SOL-USDT-SWAP", "DOGE": "DOGE-USDT-SWAP",
+    "kPEPE": "PEPE-USDT-SWAP", "WIF": "WIF-USDT-SWAP", "FARTCOIN": "FARTCOIN-USDT-SWAP",
+    "TRUMP": "TRUMP-USDT-SWAP",
+}
+# Coins of the canonical unit per OKX contract. Checked against OKX ctVal in December 2026:
+# DOGE 1000, PEPE 10_000_000 PEPE (= 10_000 kPEPE), WIF 1, FARTCOIN 1, TRUMP 0.1.
+OKX_CONTRACT: dict[str, str] = {
+    "BTC": "0.01", "ETH": "0.1", "SOL": "1", "DOGE": "1000",
+    "kPEPE": "10000", "WIF": "1", "FARTCOIN": "1", "TRUMP": "0.1",
+}
+
+
+def canonical_symbol(text: object) -> str | None:
+    """The desk's spelling of a symbol, or None. Case may differ (KPEPE -> kPEPE); spaces may not."""
+    if not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if raw in SYMBOLS:
+        return raw
+    folded = raw.upper()
+    for symbol in SYMBOLS:
+        if symbol.upper() == folded:
+            return symbol
+    return None
 TIMEFRAMES: tuple[str, ...] = ("1m", "5m", "10m", "15m", "30m", "1h", "4h", "1d", "1w", "1M")
 # Fixed-length timeframes. "1M" is a calendar month (UTC) and "1w" starts Monday 00:00 UTC;
 # bars.align() handles both.

@@ -39,18 +39,18 @@ import httpx
 
 from ctmc.perps.feeds.base import (WS, BaseSource, Connect, FeedError, OnLiquidation, clean_text, pos, sane_ts,
                                    ts_seconds, ws_error)
-from ctmc.perps.models import SYMBOLS, Liquidation
+from ctmc.perps.models import OKX_CONTRACT, OKX_SYMBOL, SYMBOLS, Liquidation
 
 # Port 443, not the 8443 OKX documents: 443 completes the same subscription and streams the same channel
 # (checked live in December 2026), and it also passes HTTPS proxies and firewalls that open no other port.
 WS_URL = "wss://ws.okx.com:443/ws/v5/public"
 PING_S = 25.0                      # OKX drops a connection that carries nothing for 30 s
 CHANNEL = "liquidation-orders"
-VENUE: dict[str, str] = {symbol: f"{symbol}-USDT-SWAP" for symbol in SYMBOLS}   # canonical -> OKX instId
+VENUE: dict[str, str] = dict(OKX_SYMBOL)   # canonical -> OKX instId
 # Coins per contract (ctVal of each USDT swap), checked live in December 2026: the public open-interest
 # channel gives oiCcy / oi = 0.01, 0.1 and 1. Decimal, so 13 ETH contracts are 1.3 ETH and not
 # 1.3000000000000003. Liquidation sizes can be fractional contracts ("45.01").
-CONTRACT: dict[str, Decimal] = {"BTC": Decimal("0.01"), "ETH": Decimal("0.1"), "SOL": Decimal("1")}
+CONTRACT: dict[str, Decimal] = {symbol: Decimal(value) for symbol, value in OKX_CONTRACT.items()}
 MAX_MESSAGE = 1_048_576            # characters read from one message; the channel carries every swap
 MAX_URL = 200
 _PING = "ping"                     # OKX's keep-alive is plain text, and so is its answer

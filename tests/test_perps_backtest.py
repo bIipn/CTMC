@@ -31,7 +31,7 @@ from ctmc.perps.models import TF_SECONDS, Bar, ClosedTrade, Decision, MarketCtx,
 from ctmc.perps.store import PerpsStore
 from ctmc.perps.timing import Sequencer
 
-PCFG = perps_section_config({})
+PCFG = perps_section_config({"symbols": ["BTC", "ETH", "SOL"]})
 SYMS = ("BTC", "ETH", "SOL")
 BOOKS = ["base", "loose"]
 STEP = TF_SECONDS[PCFG["decision_tf"]]

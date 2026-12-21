@@ -51,7 +51,7 @@ from ctmc.perps.models import TF_SECONDS, TIMEFRAMES, Bar, MarketCtx, Trade
 from ctmc.perps.signals import Strategy
 from ctmc.perps.timing import Sequencer
 
-PCFG = perps_section_config({})
+PCFG = perps_section_config({"symbols": ["BTC", "ETH", "SOL"]})   # the synthetic tape is these three
 SYMBOLS = tuple(PCFG["symbols"])                 # config order: BTC, ETH, SOL
 BOOKS = tuple(PCFG["variants"])                  # all 15 books
 VENUE = "binance"
@@ -685,7 +685,7 @@ def test_seeding_from_candles_and_from_history_builds_the_same_store():
         assert (ten.t, ten.o, ten.h, ten.l, ten.c, ten.v) == (
             five[0].t, five[0].o, max(five[0].h, five[1].h), min(five[0].l, five[1].l), five[1].c,
             five[0].v + five[1].v)
-        assert a["ready"] == b["ready"] == ["24h VWAP 0/1430 bars", "taker flow 0/60 bars"]
+        assert a["ready"] == b["ready"] == ["24h VWAP 0/1430 bars"]
         assert a["seam"] == b["seam"]                                  # the week in progress, primed alike
         # the seeded 5m history spans the Los Angeles fall-back; both baselines count the same samples
         assert market().seeds[sym]["5m"][0].t < FALL_BACK < U

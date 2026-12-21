@@ -26,7 +26,7 @@ from ctmc.perps.models import Bar, BookSnapshot, Decision, MarketCtx, Setup, Tra
 from ctmc.perps.timing import (REPLAYED, Sequencer, decision_boundary, is_blackout, is_boundary, is_fresh,
                                is_real_event, next_boundary, on_the_hour)
 
-PCFG = perps_section_config({})
+PCFG = perps_section_config({"symbols": ["BTC", "ETH", "SOL"]})
 SYMBOLS = tuple(PCFG["symbols"])                 # BTC, ETH, SOL
 VENUE = "binance"
 GRACE = float(PCFG["grace_s"])

@@ -678,7 +678,7 @@ def test_backfill_serves_native_intervals_only_and_pages():
             with pytest.raises(ValueError):
                 await hub.backfill("BTC", tf, T0 - 3600, T0)
         with pytest.raises(ValueError):
-            await hub.backfill("DOGE", "1m", T0 - 3600, T0)
+            await hub.backfill("XYZ", "1m", T0 - 3600, T0)
         with pytest.raises(ValueError):
             await hub.backfill("BTC", "1m", float("nan"), T0)
         bn.calls.clear()
@@ -1503,7 +1503,7 @@ def test_untrusted_trades_are_dropped_and_counted():
         bad = [tr(T0 + 10, px=float("nan")), tr(T0 + 10, sz=0.0), tr(T0 + 10, sz=-1.0), tr(T0 + 10, side="buy"),
                tr(T0 + 10 + 3600), tr(1_000_000_000), tr(T0 + 10, src="hyperliquid"), tr(T0 + 10, px=float("inf"))]
         steps = [(T0 + 10, "BTC", t) for t in bad]
-        steps += [(T0 + 10, "DOGE", tr(T0 + 10)), (T0 + 10, None, tr(T0 + 10)),
+        steps += [(T0 + 10, "XYZ", tr(T0 + 10)), (T0 + 10, None, tr(T0 + 10)),
                   (T0 + 10, "BTC", {"ts": T0 + 10}), (T0 + 11, "BTC", tr(T0 + 11))]
         bn.trade_conns = [script(vt, steps)]
         sink = FakeSink(vt)
@@ -1812,7 +1812,7 @@ def test_a_liquidation_source_raising_blocked_while_the_others_keep_running():
                                     (T0 + 90, Liquidation("BTC", T0 + 90, "bybit", "short", 101.0, 1.0))])]
         ok.liq_conns = [script(vt, [(T0 + 60, Liquidation("ETH", T0 + 60, "okx", "short", 50.0, 3.0)),
                                     (T0 + 61, Liquidation("ETH", T0 + 61, "okx", "short", float("nan"), 3.0)),
-                                    (T0 + 62, Liquidation("DOGE", T0 + 62, "okx", "long", 1.0, 3.0))])]
+                                    (T0 + 62, Liquidation("XYZ", T0 + 62, "okx", "long", 1.0, 3.0))])]
         sink = FakeSink(vt)
         hub = make_hub(vt, {"hyperliquid": hl, "binance": bnl, "bybit": by, "okx": ok}, sink,
                        bars=("hyperliquid",), liqs=("binance", "bybit", "okx"))
@@ -1952,8 +1952,9 @@ def test_a_clean_cancel_stops_every_task_and_delivers_nothing_after():
 
 def test_run_accepts_none_a_bare_symbol_and_ignores_unknown_symbols():
     async def main():
-        for given, expected in ((None, ("BTC", "ETH", "SOL")), ("BTC", ("BTC",)),
-                                (["DOGE", "BTC", "BTC", 7, "SOL"], ("BTC", "SOL"))):
+        for given, expected in ((None, ("BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF", "FARTCOIN", "TRUMP")),
+                                ("BTC", ("BTC",)),
+                                (["XYZ", "BTC", "BTC", 7, "SOL"], ("BTC", "SOL"))):
             vt = VirtualTime()
             bn = FakeSource("binance", vt)
             history(bn)

@@ -531,7 +531,7 @@ def test_month_with_wrong_close_time_is_dropped():
     assert bars == [] and src.dropped == {"candles": 1}
 
 
-@pytest.mark.parametrize("symbol", ["btc", "BTCUSDT", "DOGE", "", None])
+@pytest.mark.parametrize("symbol", ["btc", "BTCUSDT", "XYZ", "", None])
 def test_candles_unknown_symbol_raises(symbol):
     rest = Rest({"/fapi/v1/klines": []})
     with pytest.raises(ValueError):
@@ -758,7 +758,7 @@ def test_ctx_symbols():
     _, out = call(rest, lambda s: s.ctx(["SOL", "BTC", "SOL"]))
     assert list(out) == ["BTC", "SOL"]
     with pytest.raises(ValueError):
-        call(rest, lambda s: s.ctx(["BTC", "DOGE"]))
+        call(rest, lambda s: s.ctx(["BTC", "XYZ"]))
 
 
 @pytest.mark.parametrize("symbols", [None, 5, [None], [["BTC"]]])
@@ -835,7 +835,7 @@ def test_book_with_one_empty_side_is_allowed():
 
 def test_book_unknown_symbol_raises():
     with pytest.raises(ValueError):
-        call(Rest(), lambda s: s.book("DOGE"))
+        call(Rest(), lambda s: s.book("XYZ"))
 
 
 # ---------------------------------------------------------------- funding history
@@ -1415,7 +1415,7 @@ def test_cancelling_a_stream_closes_the_connection():
 
 
 @pytest.mark.parametrize("method", ["stream_trades", "stream_liquidations"])
-@pytest.mark.parametrize("symbols", [[], ["DOGE"], ["BTC", "btc"], None])
+@pytest.mark.parametrize("symbols", [[], ["XYZ"], ["BTC", "btc"], None])
 def test_stream_symbols_are_checked_before_connecting(method, symbols):
     conn = FakeConnect([])
 

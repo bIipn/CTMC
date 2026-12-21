@@ -100,7 +100,7 @@ def _client() -> httpx.Client:
 
 
 def _movers(cfg: Mapping, client: httpx.Client) -> list[dict] | None:
-    """Watchlist prices from DexScreener through ctmc.alerts; None when there is no watchlist or no answer."""
+    """Spot watchlist prices. The perps-only desk leaves the watchlist empty, so this returns None."""
     try:
         watch = perps_config(dict(cfg))["report"]["meme_watchlist"]
     except Exception:

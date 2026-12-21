@@ -47,7 +47,7 @@ LIQ_KEYS = {"long_usd_5m", "short_usd_5m", "long_usd_15m", "short_usd_15m", "lon
 FAIL_CLOSED = {"blackout": True, "next_title": None, "next_ts": None, "minutes_to_next": None, "kind": None,
                "source": "none"}
 EMPTY_READINESS = [
-    "24h VWAP 0/1430 bars", "taker flow 0/60 bars",
+        "24h VWAP 0/1430 bars",
     "5m trend 0/255 bars", "15m trend 0/255 bars", "1h trend 0/255 bars", "4h trend 0/255 bars",
     "1d trend 0/255 bars", "1w trend 0/105 bars",
     "5m ATR 0/141 bars", "15m ATR 0/141 bars", "1h ATR 0/141 bars", "4h ATR 0/141 bars", "1d ATR 0/141 bars",
@@ -528,7 +528,7 @@ def test_empty_store_gives_an_unknown_snapshot_not_an_error():
 def test_unknown_symbol_and_unusable_time_are_errors():
     st = full_store({tf: 0 for tf in FULL if tf != "1m"})
     with pytest.raises(KeyError):
-        build_snapshot("DOGE", SEAM, st, PCFG, None)
+        build_snapshot("XYZ", SEAM, st, PCFG, None)
     for bad in (math.nan, None, "now"):
         with pytest.raises(ValueError):
             build_snapshot(SYM, bad, st, PCFG, None)
@@ -916,12 +916,10 @@ def test_readiness_24h_vwap_needs_1430_closed_minutes():
     assert readiness(full_store({"1m": 1430}), SYM, PCFG, baseline_for(SEAM)) == []
 
 
-def test_readiness_taker_flow_counts_known_buy_volume_in_the_last_60_minutes():
+def test_readiness_does_not_wait_for_taker_flow():
+    """Unknown buy volume is scored as unknown. It must not hold every entry."""
     st = full_store(buy_1m=False)
-    assert readiness(st, SYM, PCFG, baseline_for(SEAM)) == ["taker flow 0/60 bars"]
-    for b in walk(SEAM, 60, 30, seed=13):
-        st.on_bar_1m(SYM, b)
-    assert readiness(st, SYM, PCFG, baseline_for(SEAM + 1800)) == ["taker flow 30/60 bars"]
+    assert readiness(st, SYM, PCFG, baseline_for(SEAM)) == []
 
 
 def test_readiness_volume_baseline_samples():

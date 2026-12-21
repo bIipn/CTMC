@@ -30,4 +30,4 @@ VOLUME ["/app/data"]
 
 # The bot treats Ctrl+C (SIGINT) as a clean stop.
 STOPSIGNAL SIGINT
-CMD ["python", "-m", "ctmc", "run", "--market-only"]
+CMD ["python", "-m", "ctmc", "perps", "run"]
