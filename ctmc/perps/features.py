@@ -610,9 +610,9 @@ def _readiness(plan: _Plan, tails: dict[str, list[Bar]], baseline, now: float | 
         in_day = len(m1) - bisect.bisect_left(m1, start, key=_open_time)
     if in_day < _VWAP_READY:
         out.append(f"24h VWAP {in_day}/{_VWAP_READY} bars")
-    flow = sum(1 for b in m1[-_FLOW_BARS:] if b.buy_v is not None)
-    if flow < _FLOW_BARS:
-        out.append(f"taker flow {flow}/{_FLOW_BARS} bars")
+    # Taker flow is scored when it is known and left unknown otherwise. Hyperliquid candles carry no
+    # buy volume, and a quiet minute never fills one in, so requiring 60 known minutes kept the desk
+    # from ever opening a paper trade.
     for tf in _TREND_READY:
         need, n = 5 * plan.pairs[tf][1] + 5, len(tails[tf])
         if n < need:

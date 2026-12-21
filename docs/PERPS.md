@@ -1,7 +1,8 @@
 # Perps paper desk: operator guide
 
 The perps desk watches BTC, ETH, SOL, DOGE, kPEPE, WIF, FARTCOIN and TRUMP perpetual futures around the clock
-and trades them, long and short, **on paper only**. The hourly Telegram message is the chart, then a short
+and trades them, long and short, **on paper only**. The shipped settings are set to collect trades: score 45,
+1.3R of room, breakouts allowed in a range, and unknown taker flow no longer blocks every entry. The hourly Telegram message is the chart, then a short
 text: base equity, open positions, the last hour's closes, and one line per market. Several books trade the same signals in separate simulated accounts, each differing from
 `base` in one setting, so a difference in results has one cause. A shadow run follows every setup, taken or
 not, so each filter's value can be measured. A backtester replays history through the same code, and the
