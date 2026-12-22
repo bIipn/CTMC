@@ -225,6 +225,18 @@ ctmc/desk.py       the hourly Telegram desk report (perps + market + memes + hea
 ctmc/checkin.py    CLI that builds and sends the desk report (keeps its name for compose)
 ```
 
+**Revision 2.7** (December 2026) adds settings for faster paper trading. Each default keeps the behaviour above;
+`config.yaml` turns them on. `strategy.leaders`, `leader_weight` and `leader_push_atr`: a follower's bias is
+`(1 - w) * own + w * leader`, and the filter blocker `leader` (after `bias`) fires when the leader's last five
+closed minutes moved at least `leader_push_atr` x its ATR(15m) against the trade; a leader whose bars are
+missing, late or short is ignored. `reclaim_wick`: a bar that made the sweep's extreme, with a wick of that share
+of its range on 1.5x the mean volume of its 20 bars before, confirms a reclaim. `reclaim_swing_tf`: `5m` adds the
+latest confirmed 5m swing (level kinds `swing_5m_low`, `swing_5m_high`). `pullback_trend_tf`, `flip_tf` and
+`wick_tf` name the timeframe of the pullback's trend, of the exit's trend flip (still `ExitInputs.trend_1h`) and
+of the context wick. A `trend_weights` entry of 0 leaves that timeframe out. `risk.refill_below_usd` and
+`refill_usd` add paper money after a close; the amount is worked out from the closed trades, is part of equity
+and free margin, and is never part of realized results.
+
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
 feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are done and verified

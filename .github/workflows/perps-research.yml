@@ -43,8 +43,15 @@ jobs:
         with: {name: live-smoke, path: out/}
 
   backtest:
+    # The shipped settings, and beside them the settings from before the 1m/5m change, on the same days.
     runs-on: ubuntu-latest
     timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: backtest, config: config.yaml}
+          - {name: backtest-before, config: research/config-before-1m.yaml}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,9 +73,13 @@ jobs:
           python -m ctmc perps download --symbols "${{ steps.req.outputs.symbols }}" \
             --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
             --dest ~/ctmc-history 2>&1 | tee out/download.txt
+      - name: Measure how the memes follow their leader coins
+        if: matrix.name == 'backtest'
+        continue-on-error: true
+        run: python research/meme_lead.py --data ~/ctmc-history --volumes 2>&1 | tee out/meme-lead.txt
       - name: Backtest every book with the no-look-ahead check
         run: |
-          python -m ctmc perps backtest --data ~/ctmc-history \
+          python -m ctmc perps --config ${{ matrix.config }} backtest --data ~/ctmc-history \
             --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
             --symbols "${{ steps.req.outputs.symbols }}" --out out/report --check \
             > out/backtest.txt 2> out/backtest-stderr.txt; status=$?
@@ -76,7 +87,7 @@ jobs:
           exit $status
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: backtest, path: out/}
+        with: {name: "${{ matrix.name }}", path: out/}
 
   publish:
     # Saves both results on a separate branch so they can be read without the Actions UI.

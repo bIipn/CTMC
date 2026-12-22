@@ -609,7 +609,7 @@ def test_health_has_the_spec_keys_units_and_nulls(tmp_path):
     row = h["market"]["BTC"]
     assert set(row) >= {"price", "chg_1h", "chg_24h", "trends", "funding_8h", "oi_chg_1h", "buy_ratio_1h",
                         "volume_z", "regime", "liq_1h", "readiness", "skew_s"}
-    assert set(row["trends"]) == {"1w", "1d", "4h", "1h", "15m"}
+    assert set(row["trends"]) == {"1d", "4h", "1h", "15m", "5m", "1m"}
     assert all(v in (1, 0, -1, None) for v in row["trends"].values())
     assert row["price"] > 0 and (row["chg_1h"] is None or abs(row["chg_1h"]) < 1)
     assert row["liq_1h"] is None                               # no liquidation source has warmed up

@@ -95,7 +95,7 @@ RATE_WAIT_MAX_S = 120.0           # ... and at most this
 TASK_RESTART_S = 30.0             # a hub, news or Polymarket task that ended is started again after this
 WINDOW_1H = 3600.0
 DEFAULT_FUNDING_H = {"hyperliquid": 1.0}      # else 8 h; the ctx's own interval wins when known
-TREND_TFS = ("1w", "1d", "4h", "1h", "15m")
+TREND_TFS = ("1d", "4h", "1h", "15m", "5m", "1m")
 BOOKKEEPING_SKIPS = frozenset({"used", "replayed", "shutdown"})
 _EVENTS_MAX = 5000                # timestamps kept for the hourly counters (errors, decisions)
 
@@ -1367,7 +1367,7 @@ class PerpsEngine:
             if eq is None:
                 continue
             realized = b.broker.realized
-            self.store.record_equity(now, b.name, eq, realized, eq - b.broker.starting_equity - realized,
+            self.store.record_equity(now, b.name, eq, realized, eq - b.broker.starting_equity - b.broker.topups - realized,
                                      len(b.broker.positions))
 
     # ------------------------------------------------------------------------------- health

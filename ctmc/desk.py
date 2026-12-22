@@ -36,6 +36,7 @@ from ctmc.perps.config import PERPS_DEFAULTS, perps_config, variant_config
 from ctmc.perps.events import load_calendar
 from ctmc.perps.models import EXIT_REASONS, STOP_REASONS, SYMBOLS, TF_SECONDS
 from ctmc.perps.news import NewsMonitor
+from ctmc.perps.paper import paper_topups
 from ctmc.perps.polymarket import PolymarketWatch
 from ctmc.perps.risk import RiskGate, open_risk
 from ctmc.perps.stats import attribution, positions_from_pieces, summarize
@@ -77,7 +78,7 @@ _EXIT_SHORT = {"stop_initial": "initial stop", "stop_breakeven": "breakeven", "s
                "risk_off": "risk-off", "end_of_data": "end of data"}
 _SOURCES = {"forexfactory": "Forex Factory", "file": "event file", "fixed_windows": "fixed windows"}
 _ARROWS = {1: "↑", 0: "→", -1: "↓"}
-_TRENDS = ("1w", "1d", "4h", "1h", "15m")
+_TRENDS = ("4h", "1h", "15m", "5m", "1m")
 
 
 @dataclass
@@ -519,6 +520,14 @@ def _starting_equity(ctx: SimpleNamespace, book: str) -> float:
             return float(PERPS_DEFAULTS["risk"]["starting_equity"])
 
 
+def _topups(ctx: SimpleNamespace, book: str) -> float:
+    """Paper money added to the book so far, worked out as the engine does (paper.paper_topups)."""
+    risk = variant_config(ctx.pcfg, book)["risk"]
+    rows = sorted(_by_book(ctx).get(book, []), key=lambda t: _num(t.closed_at) or 0.0)
+    return paper_topups([net for t in rows if (net := _num(t.net)) is not None], float(risk["starting_equity"]),
+                        risk.get("refill_below_usd"), float(risk.get("refill_usd", 1000.0)))
+
+
 def _summary(ctx: SimpleNamespace, book: str) -> dict:
     key = "summary:" + book
     if key not in ctx.cache:
@@ -737,6 +746,9 @@ def _short_book(ctx: SimpleNamespace) -> str:
     view = _BookView(positions, pieces, ctx.pcfg["costs"])
     line = (f"<b>Base</b> · equity {_money(_equity(ctx))} · today {_smoney(today)} · "
             f"open risk {_money(view.open_risk())} · {len(positions)} open")
+    added = _topups(ctx, "base")
+    if added:
+        line += f"\nPaper refills so far: {_money(added)} (not profit)"
     status = _gate_status(ctx, view)
     return line + ("\n⏸ " + _esc(status, 160) if status else "")
 
@@ -1240,7 +1252,7 @@ def _market_part(ctx: SimpleNamespace) -> list[str]:
 def _market_tables(ctx: SimpleNamespace) -> str:
     symbols = _symbols(ctx)
     prices = [f"{'':<4}{'Price':>11}{'1h':>8}{'24h':>9}"]
-    trends = [f"{'':<4}{'1w':>3}{'1d':>3}{'4h':>3}{'1h':>3}{'15m':>4}  Regime"]
+    trends = [f"{'':<4}{'4h':>3}{'1h':>3}{'15m':>4}{'5m':>3}{'1m':>3}  Regime"]
     derivs = [f"{'':<4}{'Fund 8h':>10}{'OI 1h':>8}{'Buyers':>9}"]
     for sym in symbols:
         row = _market_row(ctx, sym)
@@ -1250,7 +1262,7 @@ def _market_tables(ctx: SimpleNamespace) -> str:
         raw = row.get("trends")
         marks = [_trend_arrow(raw.get(tf)) if isinstance(raw, Mapping) else "·" for tf in _TRENDS]
         regime = _ascii(row.get("regime"), 10) or "n/a"
-        trends.append(f"{name:<4}{marks[0]:>3}{marks[1]:>3}{marks[2]:>3}{marks[3]:>3}{marks[4]:>4}  {regime}")
+        trends.append(f"{name:<4}{marks[0]:>3}{marks[1]:>3}{marks[2]:>4}{marks[3]:>3}{marks[4]:>3}  {regime}")
         buyers = _num(row.get("buy_ratio_1h"))
         buyers_text = _pct(buyers, 0, signed=False) if buyers is not None and 0 <= buyers <= 1 else "n/a"
         derivs.append(f"{name:<4}{_fit_pct(row.get('funding_8h'), 10, 3):>10}{_fit_pct(row.get('oi_chg_1h'), 8):>8}"

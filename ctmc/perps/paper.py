@@ -454,6 +454,21 @@ class _Pieces:
 # --------------------------------------------------------------------------------------------- #
 # the broker
 
+def paper_topups(nets, start: float, below: float | None, amount: float) -> float:
+    """Paper money added to a book so far: after each close, one `amount` at a time until start + top-ups +
+    realized is back at `below` or more. Worked out from the closed results alone (oldest first), so a
+    restart finds the same figure and nothing extra is stored. `below` None = never."""
+    total, realized = 0.0, 0.0
+    for net in nets:
+        realized += net
+        total += _topup(start + total + realized, below, amount)
+    return total
+
+
+def _topup(cash: float, below: float | None, amount: float) -> float:
+    return 0.0 if below is None or cash >= below else math.ceil((below - cash) / amount) * amount
+
+
 class PerpsPaperBroker:
     """One book's paper positions (isolated margin, at most one per symbol), their fills and their money.
 
@@ -462,7 +477,8 @@ class PerpsPaperBroker:
     (backtests and shadow books)."""
 
     def __init__(self, variant: str, costs: dict, starting_equity: float, mmr: dict[str, float],
-                 store: PerpsStore | None = None, clock=time.time):
+                 store: PerpsStore | None = None, clock=time.time, *,
+                 refill_below: float | None = None, refill_usd: float = 1000.0):
         if not isinstance(variant, str) or not variant or _clean(variant, _BOOK_MAX) != variant:
             raise ValueError(f"the book needs a short plain name, got {variant!r}")
         if not isinstance(costs, Mapping):
@@ -491,6 +507,10 @@ class PerpsPaperBroker:
         self.variant = variant
         self.costs = dict(costs)
         self.starting_equity = equity
+        if refill_below is not None and _pos_num(refill_below) is None or _pos_num(refill_usd) is None:
+            raise ValueError("a refill needs a positive floor and a positive amount")
+        self._refill_below, self._refill_usd = refill_below, float(refill_usd)
+        self.topups = 0.0                  # paper money added so far: part of equity, never of realized
         self.mmr = rates
         self.store = store
         self.positions: dict[str, Position] = {}
@@ -515,7 +535,7 @@ class PerpsPaperBroker:
             raise ValueError(f"now must be a time, got {now!r}")
         if isinstance(max_age_s, bool) or not isinstance(max_age_s, (int, float)) or not max_age_s >= 0:
             raise ValueError(f"max_age_s must be zero or more, got {max_age_s!r}")
-        terms = [self.starting_equity, *self._parts]
+        terms = [self.starting_equity, self.topups, *self._parts]
         for symbol, pos in self.positions.items():
             mark = marks.get(symbol) if isinstance(marks, Mapping) else None
             if not isinstance(mark, (tuple, list)) or len(mark) != 2:
@@ -531,7 +551,7 @@ class PerpsPaperBroker:
         entry fees and unallocated funding. Funding is paid out of the posted margin, so without its own
         term a payment would come back as free margin (and received funding, which sits in the margin,
         would be counted as spent): the cash left minus the margin still posted is the honest figure."""
-        terms = [self.starting_equity, *self._parts]
+        terms = [self.starting_equity, self.topups, *self._parts]
         for pos in self.positions.values():
             terms += [-pos.margin, -pos.fees_paid, -pos.funding_paid]
         return _fsum(terms)
@@ -632,6 +652,8 @@ class PerpsPaperBroker:
         self._finished = finished[-_KEEP_FINISHED:]
         self._parts = parts if _fsum(parts) == realized else [realized]
         self.realized = realized
+        nets = [net for t in sorted(trades, key=_close_time) if (net := _num(t.net)) is not None]
+        self.topups = paper_topups(nets, self.starting_equity, self._refill_below, self._refill_usd)
         self._day.clear()
         self._day_newest = -math.inf
         for trade in sorted(trades, key=_close_time):
@@ -1092,6 +1114,7 @@ class PerpsPaperBroker:
         """Book-wide bookkeeping for a piece the store accepted: realized, day_net and the combined rows."""
         _add_exact(self._parts, trade.net)
         self.realized = _fsum(self._parts)
+        self.topups += _topup(self.starting_equity + self.topups + self.realized, self._refill_below, self._refill_usd)
         self._remember_day(trade.closed_at, trade.net)
         fold = self._open_pieces.setdefault(trade.id, _Pieces())
         fold.add(trade)

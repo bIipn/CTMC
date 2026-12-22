@@ -29,7 +29,7 @@ from ctmc.perps.risk import stop_floor
 # Blockers are listed (and checked by passes_variant) in the spec's order.
 _SAFETY_ORDER = ("price_unknown", "stale", "not_ready", "coverage", "room_unknown", "event", "cascade",
                  "security", "no_stop")
-_FILTER_ORDER = ("bias", "structure", "daily", "regime", "extension", "chase", "funding")
+_FILTER_ORDER = ("bias", "leader", "structure", "daily", "regime", "extension", "chase", "funding")
 _COMPONENTS = ("trend", "setup", "flow", "participation", "positioning", "context")
 _STALE_WORDS = {"trades": "trades", "bar_1m": "1m bars", "gap": "a hole in the 1m bars",
                 "venue_switch": "the bar venue just switched"}
@@ -54,6 +54,7 @@ _SWING_BARS, _SWING_SIDE = 192, 2        # the latest confirmed 15m swing, as ex
 _ASIA_BARS = 96                 # a day of 15m bars holds today's Asia session (00:00-08:00 UTC)
 _ADX_PERIOD = 14
 _ADX_BARS = 11 * _ADX_PERIOD + 1
+_WICK_VOLUME = 1.5              # a rejection wick confirms a reclaim only on this multiple of normal volume
 _FLAT_OI = 0.003                # |oi_change_1h| under this is neutral
 _FLAT_FUNDING = 0.0001          # |funding_8h| at or under this is not crowded at all
 _WIDEN_STEPS = 64               # float steps a floored stop may take to land on or beyond the floor
@@ -263,6 +264,7 @@ class _Trigger:
     spike: bool | None = None       # reclaim: liquidation spike (None = no liquidation feed)
     spike_mult: float | None = None
     ref_name: str = ""              # pullback: the level the dip touched
+    wick: str = ""                  # reclaim: the timeframe whose rejection wick on volume confirmed it
 
 
 class _Ctx:
@@ -364,6 +366,41 @@ class _Ctx:
         return self._cached(("swing", side, until), shared)
 
     @property
+    def m5(self) -> list:
+        """The last 192 usable 5m bars closed by the decision time."""
+        return self._cached("m5", lambda: [b for b in self.bars.closed(self.symbol, "5m", _SWING_BARS, until=self.ts)
+                                           if _bar_time(b) is not None and _bar_ok(b)])
+
+    def swing_5m(self, side: str, until: int) -> float | None:
+        """The latest confirmed 5m swing low (long) or high (short) among the 5m bars closed by `until`."""
+        highs, lows = swing_points([b for b in self.m5 if b.t + 300 <= until], _SWING_SIDE, _SWING_SIDE)
+        found = lows if side == "long" else highs
+        return found[-1][1] if found else None
+
+    def last_bar(self, tf: str):
+        """The 5m or 15m bar that closed at the newest boundary by the decision time, or None."""
+        step = TF_SECONDS[tf]
+        t = align(self.ts, tf) - step
+        if tf == "15m":
+            return self.m15_map.get(t)
+        return next((b for b in reversed(self.m5) if b.t == t), None)
+
+    def rejection_wick(self, side: str, share: float, sweep: float) -> str:
+        """The timeframe (the decision bar's, else 5m) of a bar that made the sweep's extreme and was thrown
+        back: a wick of at least `share` of its range, on 1.5x the mean volume of its 20 bars before. ""
+        when neither did, or when that volume is not known."""
+        end, k = ("lower", "l") if side == "long" else ("upper", "h")
+        if getattr(self.b, k) == sweep and wick_profile(self.b)[end] >= share \
+                and self.mean20 is not None and self.b.v >= _WICK_VOLUME * self.mean20:
+            return self.D
+        bar = self.last_bar("5m")
+        if self.D != "1m" or bar is None or getattr(bar, k) != sweep or wick_profile(bar)[end] < share:
+            return ""
+        before = [b for b in self.m5 if bar.t - _VOLUME_BARS * 300 <= b.t < bar.t]
+        mean = _mean_v(before) if len(before) == _VOLUME_BARS else None
+        return "5m" if mean is not None and bar.v >= _WICK_VOLUME * mean else ""
+
+    @property
     def adx_1h(self) -> float | None:
         def make_shared():
             raw = self.bars.closed(self.symbol, "1h", _ADX_BARS, until=self.ts)
@@ -384,7 +421,8 @@ class _Ctx:
         return self._cached("mean20", lambda: _mean_v(self.window(self.bt - self.step, _VOLUME_BARS) or []))
 
     def reclaim_levels(self, side: str) -> list[Level]:
-        """Exactly the spec's three, as they stood when b opened: the prior UTC day's low
+        """The spec's three, as they stood when b opened (and, with reclaim_swing_tf 5m, the latest confirmed
+        5m swing): the prior UTC day's low
         (levels.prior_day), today's Asia low once the session is over (levels.asia_range) and the latest
         confirmed 15m swing low (2/2) closed by b's open; the highs for a short. Never a Donchian or
         pivot level. The order is the levels tie order, so equal prices keep the named level."""
@@ -401,6 +439,10 @@ class _Ctx:
             swing = self.swing(side, self.bt)
             if swing is not None and swing > 0:
                 out.append(Level(swing, "swing_15m_low" if long else "swing_15m_high"))
+            if self.strat.strategy_cfg.get("reclaim_swing_tf", "15m") == "5m":
+                swing = self.swing_5m(side, self.bt)
+                if swing is not None and swing > 0:
+                    out.append(Level(swing, "swing_5m_low" if long else "swing_5m_high"))
             return out
         return self._cached(("reclaim_levels", side), make)
 
@@ -475,6 +517,9 @@ class Strategy:
         if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback < 1:
             raise ValueError(f"strategy.breakout_lookback must be a whole number of bars >= 1, got {lookback!r}")
         self.lookback = lookback
+        self.pullback_tf = _map(strategy_cfg).get("pullback_trend_tf", "1h")
+        self.wick_tf = _map(strategy_cfg).get("wick_tf", "15m")
+        self.reclaim_wick = _num(_map(strategy_cfg).get("reclaim_wick"))
         self.base_bars = _lookback_bars(strategy_cfg, self.step)
         # decision bars one call may read: the longest window, counted back from b
         self.need = max(_FAILED_LOOKBACK + _FAILED_N, _VOLUME_BARS + 1, _PRE_DIP_BARS + _DIP_BARS + 1,
@@ -532,7 +577,7 @@ class Strategy:
         """A dip to EMA20(15m) or the 24h VWAP inside an up structure, then b closing back over p's high."""
         s, b, p = sign(side), c.b, c.p
         long = side == "long"
-        if _direction(c.snap.structure_15m) != s or _trend_dir(c.trends.get("1h")) != s:
+        if _direction(c.snap.structure_15m) != s or _trend_dir(c.trends.get(self.pullback_tf)) != s:
             return None
         ema20, atr = c.ema(_EMA_FAST), c.atr15
         if ema20 is None or atr is None:
@@ -554,7 +599,8 @@ class Strategy:
 
     def _reclaim(self, c: _Ctx, side: str) -> _Trigger | None:
         """A level swept by at least 0.2 x ATR(15m) in the last 3 bars and closed back over, confirmed by
-        a CVD divergence or a liquidation spike. No confirmation known: no reclaim (fail closed)."""
+        a CVD divergence, a liquidation spike or (reclaim_wick) a rejection wick on volume. No confirmation
+        known: no reclaim (fail closed)."""
         s, long = sign(side), side == "long"
         if c.atr15 is None:
             return None
@@ -571,9 +617,10 @@ class Strategy:
             return None
         cvd = c.cvd_div(side)
         spike, mult = c.liq_spike(side)
-        if cvd is not True and spike is not True:
+        wick = c.rejection_wick(side, self.reclaim_wick, sweep) if self.reclaim_wick is not None else ""
+        if cvd is not True and spike is not True and not wick:
             return None
-        return _Trigger("reclaim", best.px, best.kind, sweep=sweep, cvd=cvd, spike=spike, spike_mult=mult)
+        return _Trigger("reclaim", best.px, best.kind, sweep=sweep, cvd=cvd, spike=spike, spike_mult=mult, wick=wick)
 
     def _donchian(self, c: _Ctx, side: str) -> _Trigger | None:
         """b closing beyond the extreme of the breakout_lookback decision bars before it (all present)."""
@@ -617,6 +664,7 @@ class Strategy:
                                  if entry is not None and stops[basis] is not None else None)
                          for basis in STOP_BASES},
             "level": trig.level, "level_kind": trig.level_kind,
+            "leader": dict(c.snap.leader) if _map(c.snap.leader) else None, "wick": trig.wick or None,
             "cascade": c.snap.cascade if isinstance(c.snap.cascade, bool) else None,
             "news_count_1h": _keep(news.get("count_1h")), "news_sentiment_1h": _keep(news.get("sentiment_1h")),
             "fed_cut_next": _keep(poly.get("fed_cut_next")), "fed_cut_d24h": _keep(poly.get("fed_cut_d24h")),
@@ -716,7 +764,8 @@ class Strategy:
         value = _clamp(sign(side) * bias) if bias is not None else 0.0
         bias_min = _cfg_num(self.strategy_cfg, "bias_min", 0.40)
         marks = []
-        for tf in sorted(_map(self.strategy_cfg.get("trend_weights")), key=lambda x: -_tf_len(x)):
+        weights = _map(self.strategy_cfg.get("trend_weights"))
+        for tf in sorted((tf for tf, w in weights.items() if (_num(w) or 0.0) > 0), key=lambda x: -_tf_len(x)):
             d = _trend_dir(c.trends.get(tf))
             marks.append(f"{tf} {'?' if d is None else '▲' if d > 0 else '▼' if d < 0 else '–'}")
         if bias is None:
@@ -724,14 +773,20 @@ class Strategy:
         else:
             word = "up" if bias >= bias_min else "down" if bias <= -bias_min else "mixed"
             tail = f"(bias {bias:+.2f})"
-        return value, f"Higher timeframes {word}: " + " ".join(marks + [tail])
+        text = f"Higher timeframes {word}: " + " ".join(marks + [tail])
+        lead = _map(c.snap.leader)
+        lead_bias, push = _num(lead.get("bias")), _num(lead.get("push"))
+        if lead_bias is not None and push is not None:
+            text += f"; {lead.get('symbol')} leads (trend {lead_bias:+.2f}, last 5 min {push:+.1f} ATR)"
+        return value, text
 
     def _level_name(self, kind: str, side: str) -> str:
         high = side == "long"
         names = {"prior_day_high": "yesterday's high", "prior_day_low": "yesterday's low",
                  "asia_high": "the Asia high", "asia_low": "the Asia low",
                  "pivot_1h": f"the 1h pivot {'high' if high else 'low'}",
-                 "swing_15m_low": "the 15m swing low", "swing_15m_high": "the 15m swing high"}
+                 "swing_15m_low": "the 15m swing low", "swing_15m_high": "the 15m swing high",
+                 "swing_5m_low": "the 5m swing low", "swing_5m_high": "the 5m swing high"}
         if kind == "donchian":
             hours = _num(_map(self.strategy_cfg).get("breakout_lookback_h"))
             return f"the {hours:g}h {'high' if high else 'low'}" if hours else "the Donchian level"
@@ -764,7 +819,7 @@ class Strategy:
             ema50 = c.ema(_EMA_SLOW)
             if ema50 is not None and s * (trig.level - ema50) >= 0:
                 tenths += 2                         # the pullback held EMA50(15m)
-            strength = _trend_strength(c.trends.get("1h"))
+            strength = _trend_strength(c.trends.get(self.pullback_tf))
             if strength is not None and strength >= 0.5:
                 tenths += 2
             text = (f"Pullback to {trig.ref_name}, {'low' if long else 'high'} "
@@ -780,6 +835,9 @@ class Strategy:
                 who = "long" if long else "short"
                 confirms.append(f"{who} liquidations {trig.spike_mult:.1f}x their 6h average"
                                 if trig.spike_mult is not None else f"{who} liquidations spiking")
+            if trig.wick:
+                tenths += 3
+                confirms.append(f"{trig.wick} rejection wick on volume")
             text = (f"Swept {self._level_name(trig.level_kind, side)} "
                     f"{_fmt_px(trig.level, sym, self.strategy_cfg)} and closed back "
                     f"{'above' if long else 'below'} it ({', '.join(confirms)})")
@@ -827,6 +885,8 @@ class Strategy:
         lead = "taker flow unavailable" if trig.cvd is None else "no CVD divergence"
         if trig.spike is True:
             return 0.5, f"{lead[0].upper()}{lead[1:]}; the liquidation spike confirms"
+        if trig.wick:
+            return 0.5, f"{lead[0].upper()}{lead[1:]}; the {trig.wick} rejection wick on volume confirms"
         return 0.0, lead
 
     def _volume_slot(self, c: _Ctx) -> str | None:
@@ -932,7 +992,7 @@ class Strategy:
         tenths = 10
         if regime not in ("trend", "chop"):
             tenths -= 4                             # range, unknown, or a value that is no regime
-        last = c.m15_map.get(align(c.ts, "15m") - _QUARTER)
+        last = c.last_bar(self.wick_tf)
         wick = None if last is None else wick_profile(last)["upper" if long else "lower"]
         if wick is None or wick >= 0.5:
             tenths -= 4
@@ -942,9 +1002,9 @@ class Strategy:
         words = self._regime_words(c, regime)
         text = words[0].upper() + words[1:]
         if wick is None:
-            text += "; last 15m bar unknown"
+            text += f"; last {self.wick_tf} bar unknown"
         elif wick >= 0.5:
-            text += f"; {'upper' if long else 'lower'} wick on the last 15m bar"
+            text += f"; {'upper' if long else 'lower'} wick on the last {self.wick_tf} bar"
         if failed is None:
             text += "; failed-breakout check unknown"
         elif failed:
@@ -1012,6 +1072,10 @@ class Strategy:
             out["bias"] = "higher-timeframe trend unknown"
         elif s * bias < _cfg_num(scfg, "bias_min", 0.40):
             out["bias"] = f"against the higher-timeframe trend (bias {bias:+.2f})"
+        push = _num(_map(snap.leader).get("push"))
+        if push is not None and s * push <= -_cfg_num(scfg, "leader_push_atr", 0.5):
+            out["leader"] = (f"{snap.leader.get('symbol')} just moved {abs(push):.1f} ATR "
+                             f"{'down' if push < 0 else 'up'} in 5 minutes, and {c.symbol} follows it")
         structure = _direction(snap.structure_15m)
         if structure is None:
             out["structure"] = "15m structure is unknown"

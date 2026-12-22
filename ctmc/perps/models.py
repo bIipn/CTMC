@@ -74,7 +74,7 @@ SAFETY_BLOCKERS: frozenset[str] = frozenset({
     "price_unknown", "stale", "not_ready", "coverage", "room_unknown", "event", "cascade",
     "security", "no_stop"})
 FILTER_BLOCKERS: frozenset[str] = frozenset({
-    "bias", "structure", "daily", "regime", "extension", "chase", "funding"})
+    "bias", "leader", "structure", "daily", "regime", "extension", "chase", "funding"})
 
 # Every code a skip Decision (Decision.code) or a Reject may carry. Reports group skips by these.
 SKIP_CODES: frozenset[str] = SAFETY_BLOCKERS | FILTER_BLOCKERS | frozenset({
@@ -263,6 +263,8 @@ class Snapshot:
     bias: float | None = None                                      # -1..1
     coverage: float | None = None                                  # 0..1, known share of trend weight
     structure_15m: int | None = None
+    leader: dict = field(default_factory=dict)                     # the coin this one follows (strategy.leaders):
+                                                                   # {"symbol", "bias", "push"}; {} = none or unknown
     events: dict = field(default_factory=dict)
     news: dict = field(default_factory=dict)
     polymarket: dict = field(default_factory=dict)
@@ -499,7 +501,7 @@ class ExitInputs:
     atr: dict[str, float | None] = field(default_factory=dict)   # ATR(14) of 5m, 15m and 1h
     swing_low_15m: float | None = None      # latest confirmed 15m swing low (left = right = 2)
     swing_high_15m: float | None = None
-    trend_1h: int | None = None             # +1 / 0 / -1, None when unknown
+    trend_1h: int | None = None             # strategy.flip_tf's trend (1h by default): +1 / 0 / -1, None = unknown
     minutes_to_event: float | None = None   # to the next high-impact window; 0 inside one; None = none known
     event_kind: str | None = None
 

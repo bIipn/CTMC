@@ -361,45 +361,68 @@ monitor:
 # Secrets never go here: the Telegram settings come from ctmc.env / .env.
 perps:
   enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
+  decision_tf: 1m              # look for a long or short every time a 1-minute candle closes
   risk:
-    # Paper leverage up to 25x where the venue allows it (BTC and ETH; SOL tops out at 20x on
-    # Hyperliquid), on $75 of margin per trade, so 25x controls $1,875. The planned loss per trade
-    # (max_loss_usd, $15) is unchanged, and the stop must still sit at most half way to liquidation.
-    # Typical result: 25x for stops up to about 0.6%, 20x up to about 0.8%, 10x for wider stops.
-    margin_usd: 75.0
-    leverage_ladder: [25, 20, 10, 5]
-    # 5x on $75 is $375. WIF and FARTCOIN top out at 5x on Hyperliquid, so the old $500 floor
-    # would refuse every one of those trades before the loss cap even ran.
+    # Every trade puts down $100 of paper margin. The desk then picks the highest leverage the venue
+    # allows whose planned loss, fees included, stays within max_loss_usd.
+    margin_usd: 100.0
+    leverage_ladder: [25, 20, 10, 5]     # WIF and FARTCOIN top out at 5x on Hyperliquid
     min_notional_usd: 300.0
-    max_open_positions: 6
-    max_same_direction: 4
-    cluster_risk_usd: 60.0
-    daily_loss_usd: 90.0
-    cooldown_after_loss_min: 10
-    losing_streak_pause: [5, 30]
+    # Data gathering: every coin may hold a trade at once, in the same direction if that is the market.
+    max_open_positions: 8
+    max_same_direction: 8
+    cluster_risk_usd: 120.0              # 8 trades x $15
+    daily_loss_usd: 300.0
+    cooldown_after_loss_min: 5
+    losing_streak_pause: [8, 15]
+    # Under $850 a book could not fund all 8 trades, so it gets another $1,000 of paper money.
+    # Refills are listed on their own in the report and never counted as profit.
+    refill_below_usd: 850.0
+    refill_usd: 1000.0
   strategy:
-    # Collect paper trades. The old gates (score 60, 2R of room, trend-only breakouts) left the
-    # books flat, so there was no trade record to judge.
+    # Collect paper trades: a trade needs a modest score and some room, not a perfect setup.
     min_score: 45
-    min_rr: 1.3
+    min_rr: 1.0
     bias_min: 0.15
+    # Trend comes from the fast candles; 1h and 4h only zoom out. 0 leaves a timeframe out.
+    trend_weights: {1w: 0, 1d: 0, 4h: 1, 1h: 2, 15m: 3, 5m: 3, 1m: 2}
+    pullback_trend_tf: 5m
+    flip_tf: 15m               # tighten the stop when this trend turns against an open trade
+    # Candle wicks: a sweep of a level that is thrown back on 1.5x volume is a trade by itself.
+    wick_tf: 5m
+    reclaim_swing_tf: 5m
+    reclaim_wick: 0.5
+    breakout_lookback_h: 1     # breakouts of the last hour's range ...
+    breakout_lookback: 30      # ... and of the last 30 one-minute candles
+    trigger_ttl_h: 1           # the same level can be traded again after an hour
+    # Memes follow their chain's coin, late and often harder: its trend is part of theirs, and a hard
+    # five-minute move in it blocks trades the other way.
+    leaders: {DOGE: BTC, kPEPE: ETH, WIF: SOL, FARTCOIN: SOL, TRUMP: SOL}
+    leader_weight: 0.4
+    leader_push_atr: 0.5
+    ignore_blockers: [daily]   # do not wait for the daily trend
     kinds: [breakout, pullback, reclaim, donchian]
     allowed_regimes:
-      breakout: [trend, range]
-      pullback: [trend, range]
-      reclaim: [trend, range]
+      breakout: [trend, range, unknown]
+      pullback: [trend, range, unknown]
+      reclaim: [trend, range, chop, unknown]
       donchian: [trend, range]
     max_extension_atr: 3.5
     chase_atr: 1.25
+  exits:
+    max_hold_h: 2              # a trade going nowhere frees its slot
   volume_baseline:
     min_samples: 2
   report:
+    chart_tf: 5m
+    chart_hours: 8
     meme_watchlist:            # instant spot alerts only; the hourly Telegram report no longer lists them
       WIF:      EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm
       FARTCOIN: 9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump
       WIN:      9QvRgJU4orfQacN2jWQ9jzU4nLHWuVqi8RT1udnepump
   alerts:
     enabled: true
+    max_per_hour: 30           # room for every trade ping now that there are more trades
     explain: false             # the journal keeps the why; Telegram gets the one-line trade ping
     perps_h1_pct: 3            # BTC, ETH or SOL
     meme_perp_h1_pct: 8        # DOGE, kPEPE, WIF, FARTCOIN, TRUMP

@@ -56,6 +56,8 @@ PERPS_DEFAULTS: dict = {
     },
     "risk": {
         "starting_equity": 1000.0,              # simulated USD per book
+        "refill_below_usd": None,               # paper top-up when start + top-ups + realized falls under this
+        "refill_usd": 1000.0,                   # size of one top-up; results never count it as profit
         "margin_usd": 100.0,                    # isolated margin per trade
         "size_mode": "fit_leverage",            # fit_leverage | fixed | fit_margin
         "leverage": 10,                         # fixed and fit_margin
@@ -79,6 +81,15 @@ PERPS_DEFAULTS: dict = {
         "bias_min": 0.40,                       # higher-timeframe agreement needed to trade that side
         "min_htf_coverage": 0.8,                # share of trend weight that must be known
         "trend_weights": {"1w": 1, "1d": 2, "4h": 2, "1h": 3, "15m": 1},
+        "flip_tf": "1h",                        # an open trade's stop tightens when this trend turns against it
+        "pullback_trend_tf": "1h",              # a pullback needs this trend on its side
+        "wick_tf": "15m",                       # context checks the last closed bar of this timeframe for a wick
+        "reclaim_swing_tf": "15m",              # swept swing points come from this timeframe
+        "reclaim_wick": None,                   # a rejection wick of this share of the bar, on 1.5x volume, confirms
+                                                # a reclaim (decision bar or last 5m bar); None = off
+        "leaders": {},                          # coin -> the coin it follows, e.g. WIF: SOL
+        "leader_weight": 0.4,                   # share of a follower's trend that is its leader's trend
+        "leader_push_atr": 0.5,                 # leader's 5-minute move, in its ATR(15m), that blocks the other side
         "trend_ema": {"1w": [10, 20]},          # timeframes not listed use ema_fast / ema_slow
         "ema_fast": 20,
         "ema_slow": 50,
@@ -210,7 +221,7 @@ _SECTIONS = ("risk", "strategy", "exits")
 # Maps whose keys are data (timeframes, symbols, kinds, coins, groups) rather than setting names.
 # Their keys are checked by validate() where a fixed list exists; elsewhere any string key is allowed.
 FREE_MAPS: frozenset[tuple[str, ...]] = frozenset({
-    ("strategy", "trend_weights"), ("strategy", "trend_ema"), ("strategy", "allowed_regimes"),
+    ("strategy", "leaders"), ("strategy", "trend_weights"), ("strategy", "trend_ema"), ("strategy", "allowed_regimes"),
     ("strategy", "liq_climax_floor_usd"), ("strategy", "tick"), ("strategy", "weights"),
     ("events", "windows_min"), ("max_leverage",), ("maintenance_margin",),
     ("report", "meme_watchlist"), ("polymarket", "groups"),
@@ -394,6 +405,10 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     top = max(pcfg["max_leverage"][sym] for sym in SYMBOLS)
     _num(risk["starting_equity"], f"{where}risk.starting_equity", 0, strict_lo=True)
     _num(risk["margin_usd"], f"{where}risk.margin_usd", 0, strict_lo=True)
+    _num(risk["refill_below_usd"], f"{where}risk.refill_below_usd", 0, allow_none=True, strict_lo=True)
+    _num(risk["refill_usd"], f"{where}risk.refill_usd", 1)
+    if risk["refill_below_usd"] is not None and risk["refill_below_usd"] > risk["starting_equity"]:
+        raise ValueError(f"perps setting {where}risk.refill_below_usd must not exceed starting_equity")
     _choice(risk["size_mode"], f"{where}risk.size_mode", ("fit_leverage", "fixed", "fit_margin"))
     _num(risk["leverage"], f"{where}risk.leverage", 1, top)
     ladder = risk["leverage_ladder"]
@@ -447,7 +462,21 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
         raise ValueError(f"perps setting {where}strategy.trend_weights must map timeframes to weights")
     for tf, w in weights.items():
         _choice(tf, f"{where}strategy.trend_weights timeframe", TIMEFRAMES)
-        _num(w, f"{where}strategy.trend_weights.{tf}", 0, strict_lo=True)
+        _num(w, f"{where}strategy.trend_weights.{tf}", 0)      # 0 leaves the timeframe out of the trend
+    if not any(weights.values()):
+        raise ValueError(f"perps setting {where}strategy.trend_weights needs at least one weight above 0")
+    _choice(strategy["flip_tf"], f"{where}strategy.flip_tf", ("5m", "15m", "1h", "4h"))
+    _choice(strategy["pullback_trend_tf"], f"{where}strategy.pullback_trend_tf", ("5m", "15m", "1h", "4h"))
+    _choice(strategy["wick_tf"], f"{where}strategy.wick_tf", ("5m", "15m"))
+    _choice(strategy["reclaim_swing_tf"], f"{where}strategy.reclaim_swing_tf", ("5m", "15m"))
+    _num(strategy["reclaim_wick"], f"{where}strategy.reclaim_wick", 0, 1, allow_none=True, strict_lo=True)
+    for sym, lead in strategy["leaders"].items():
+        _choice(sym, f"{where}strategy.leaders symbol", SYMBOLS)
+        _choice(lead, f"{where}strategy.leaders.{sym}", SYMBOLS)
+        if lead == sym:
+            raise ValueError(f"perps setting {where}strategy.leaders.{sym} cannot be the coin itself")
+    _num(strategy["leader_weight"], f"{where}strategy.leader_weight", 0, 1)
+    _num(strategy["leader_push_atr"], f"{where}strategy.leader_push_atr", 0, strict_lo=True)
     for tf, pair in strategy["trend_ema"].items():
         _choice(tf, f"{where}strategy.trend_ema timeframe", TIMEFRAMES)
         shape = f"perps setting {where}strategy.trend_ema.{tf} must be [fast, slow] with 2 <= fast < slow"

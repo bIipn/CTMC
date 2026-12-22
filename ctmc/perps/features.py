@@ -91,6 +91,8 @@ class _Plan:
     floors: dict
     limits: dict
     min_samples: int
+    leaders: dict
+    leader_weight: float
 
 
 # --- small helpers --------------------------------------------------------------------------------
@@ -131,7 +133,7 @@ def _merged(cfg: Mapping, name: str) -> dict:
     return out
 
 
-_PLAN_STRATEGY = ("trend_ema", "ema_fast", "ema_slow", "trend_weights", "liq_climax_floor_usd")
+_PLAN_STRATEGY = ("leaders", "leader_weight", "trend_ema", "ema_fast", "ema_slow", "trend_weights", "liq_climax_floor_usd")
 
 
 def _merged_some(cfg: Mapping, name: str, keys: tuple) -> dict:
@@ -182,7 +184,9 @@ def _plan(pcfg) -> _Plan:
                  regime=_merged(cfg, "regime"),
                  floors=dict(floors) if isinstance(floors, Mapping) else {},
                  limits=limits,
-                 min_samples=int(_merged_some(cfg, "volume_baseline", ("min_samples",))["min_samples"]))
+                 min_samples=int(_merged_some(cfg, "volume_baseline", ("min_samples",))["min_samples"]),
+                 leaders=dict(strategy.get("leaders") or {}),
+                 leader_weight=float(strategy["leader_weight"]))
 
 
 def _limit(plan: _Plan, kind: str) -> float:
@@ -314,6 +318,28 @@ def _volume_z(m5: list[Bar], baseline, now: float) -> float | None:
     if end != align(now, "5m"):
         return None
     return baseline.z(end, volume)
+
+
+def _leader(bars: BarStore, symbol: str, now: float, plan: _Plan) -> dict:
+    """What the coin `symbol` follows is doing: its own trend over the same weighted timeframes and its
+    move over the last 5 closed minutes in its ATR(15m). {} without a leader, or while the leader's bars
+    are missing, late or too short: a follower is then judged on its own trend alone."""
+    lead = plan.leaders.get(symbol)
+    if lead is None or lead == symbol:
+        return {}
+    try:
+        m1 = _closed_by(bars, lead, "1m", now, _SHOCK_BARS + 1)
+    except (KeyError, ValueError):
+        return {}                           # the leader is not one of this run's symbols
+    if len(m1) <= _SHOCK_BARS or now - (m1[-1].t + 60) > _limit(plan, "bar_1m") or _gap_stale(bars, lead, now):
+        return {}
+    trends = {tf: _shared_trend(bars, lead, tf, _closed_by(bars, lead, tf, now, plan.need[tf]), *plan.pairs[tf])
+              for tf, w in plan.weights.items() if _num(w) and w > 0}
+    bias, coverage = htf_bias(trends, plan.weights)
+    unit = _shared_atr(bars, lead, "15m", _closed_by(bars, lead, "15m", now, plan.need["15m"]))
+    if bias is None or coverage < 1.0 or not _num(unit) or unit <= 0:
+        return {}
+    return {"symbol": lead, "bias": bias, "push": (m1[-1].c - m1[0].c) / unit}
 
 
 def _gap_stale(bars: BarStore, symbol: str, now: float) -> bool:
@@ -729,6 +755,9 @@ def build_snapshot(symbol: str, now: float, bars: BarStore, pcfg: dict, baseline
     else:
         cascade = False                     # shock known false; liquidations quiet or unavailable
     bias, coverage = htf_bias(trends, plan.weights)
+    leader = _leader(bars, symbol, now, plan)
+    if leader and bias is not None:
+        bias = (1.0 - plan.leader_weight) * bias + plan.leader_weight * leader["bias"]
     return Snapshot(
         symbol=symbol, ts=now, price=_price(bars, symbol, now, m1), venue=bars.venue,
         trends=trends, atr=atrs,
@@ -741,6 +770,7 @@ def build_snapshot(symbol: str, now: float, bars: BarStore, pcfg: dict, baseline
         liq=liq_out, cascade=cascade,
         regime=_shared_regime(bars, symbol, tails["15m"], tails["1h"], plan.regime),
         bias=bias, coverage=coverage,
+        leader=leader,
         structure_15m=_shared_structure(bars, symbol, tails["15m"], *plan.pairs["15m"]),
         events=events_out, news=news_out, polymarket=polymarket_out,
         stale=_stale_list(names), readiness=_readiness(plan, tails, baseline, now))   # readiness(now=now)
@@ -775,7 +805,8 @@ def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None, *,
     """What the exit manager reads, from closed bars only (6.6): ATR(14) of 5m, 15m and 1h, the latest
     confirmed 15m swing (left = right = 2), the 1h trend direction, and the next event only from a real
     calendar. The caller computes it after the 1m bar is in the store, with the event state for
-    bar.t + 60, so live and backtest read the same bars. The 1h trend uses the settings' EMA pair
+    bar.t + 60, so live and backtest read the same bars. The trend is strategy.flip_tf's
+    (1h by default) and uses the settings' EMA pair
     (strategy.ema_fast / ema_slow, or a trend_ema pair for 1h), the same pair as the snapshot's 1h
     trend, so an exit never reads a different trend than the entry did; without pcfg, the defaults."""
     # each value below is the one of the store's newest bars (bars.closed(symbol, tf, n)), shared with
@@ -783,14 +814,16 @@ def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None, *,
     atrs = {tf: bars.series(symbol, tf).memo_last(("atr", _ATR_PERIOD), _ATR_BARS,
                                                   lambda w: atr(w, _ATR_PERIOD)) for tf in _EXIT_ATR_TFS}
     low, high = bars.series(symbol, "15m").memo_last(("swing", _SWING_SIDE, _SWING_BARS), _SWING_BARS, _swing_of)
-    fast, slow = _plan(PERPS_DEFAULTS if pcfg is None else pcfg).pairs["1h"]
+    cfg = PERPS_DEFAULTS if pcfg is None else pcfg
+    flip_tf = _merged_some(cfg if isinstance(cfg, Mapping) else {}, "strategy", ("flip_tf",))["flip_tf"]
+    fast, slow = _plan(cfg).pairs[flip_tf]
     if _plain_ints(fast, slow):
-        h1 = bars.series(symbol, "1h")
+        h1 = bars.series(symbol, flip_tf)
         direction, _, note = h1.memo_last(("trend", fast, slow), 5 * slow + 5,
-                                          lambda w: _trend_tuple(h1, w, "1h", fast, slow))
-        trend = TrendState("1h", direction, 0.0, note)      # only its direction and whether it is known
+                                          lambda w: _trend_tuple(h1, w, flip_tf, fast, slow))
+        trend = TrendState(flip_tf, direction, 0.0, note)      # only its direction and whether it is known
     else:
-        trend = trend_state(bars.closed(symbol, "1h", 5 * slow + 5), "1h", fast, slow)
+        trend = trend_state(bars.closed(symbol, flip_tf, 5 * slow + 5), flip_tf, fast, slow)
     minutes, kind = _event_fields(event)
     return ExitInputs(atr=atrs, swing_low_15m=low, swing_high_15m=high,
                       trend_1h=trend.direction if trend.known else None,

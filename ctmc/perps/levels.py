@@ -18,6 +18,7 @@ from ctmc.perps.models import SIDES, TF_SECONDS
 
 _KINDS = ("donchian", "prior_day_high", "prior_day_low", "asia_high", "asia_low", "pivot_1h", "pivot_4h",
           "prior_week_high", "prior_week_low", "week_open", "month_open", "swing_15m_low", "swing_15m_high",
+          "swing_5m_low", "swing_5m_high",
           "recent_high", "recent_low")
 # Equal prices are listed in the spec's kind order, except that the donchian comes after every named
 # level: signals takes the first level in order, and a breakout of a named level is the one it credits.

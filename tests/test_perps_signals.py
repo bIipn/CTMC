@@ -53,7 +53,7 @@ FAIL_CLOSED = {"blackout": True, "next_title": None, "next_ts": None, "minutes_t
                "source": "none"}
 UP = {tf: TrendState(tf, 1, 0.8) for tf in ("1w", "1d", "4h", "1h", "15m")}
 DOWN = {tf: TrendState(tf, -1, 0.8) for tf in ("1w", "1d", "4h", "1h", "15m")}
-DIGEST = {"bias", "coverage", "room_r", "ext_atr", "buy_ratio_15m", "cvd_slope_30m", "volume_z", "oi_change_1h",
+DIGEST = {"leader", "wick", "bias", "coverage", "room_r", "ext_atr", "buy_ratio_15m", "cvd_slope_30m", "volume_z", "oi_change_1h",
           "funding_8h", "regime", "spread_frac", "stop_pct", "level", "level_kind", "cascade", "news_count_1h",
           "news_sentiment_1h", "fed_cut_next", "fed_cut_d24h"}
 
@@ -1433,7 +1433,7 @@ def test_safety_blockers_come_first_in_the_spec_order_and_cannot_be_ignored():
 
 SPEC_SAFETY = ["price_unknown", "stale", "not_ready", "coverage", "room_unknown", "event", "cascade", "security",
                "no_stop"]
-SPEC_FILTER = ["bias", "structure", "daily", "regime", "extension", "chase", "funding"]
+SPEC_FILTER = ["bias", "leader", "structure", "daily", "regime", "extension", "chase", "funding"]
 
 
 def test_passes_variant_walks_every_blocker_in_the_spec_order():

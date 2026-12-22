@@ -298,7 +298,9 @@ class Book:
         post_h = _num(pcfg.get("post_exit_h", 4))
         self._post_exit_s = max(0.0, post_h) * 3600.0 if post_h is not None else 0.0
         self.broker: PerpsPaperBroker = PerpsPaperBroker(self.name, self._costs, self._risk["starting_equity"],
-                                                         self._mmr, store=store, clock=clock)
+                                                         self._mmr, store=store, clock=clock,
+                                                         refill_below=self._risk.get("refill_below_usd"),
+                                                         refill_usd=self._risk.get("refill_usd", 1000.0))
         self.gate: RiskGate = RiskGate(self._risk, self._tz)     # refuses an unknown time zone
         self._zone = ZoneInfo(self._tz)
         self.exits: ExitManager = ExitManager(self._exits_cfg, self._costs)

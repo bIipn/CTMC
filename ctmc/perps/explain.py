@@ -51,6 +51,7 @@ CODE_MEANINGS: dict[str, str] = {
     "security": "a hack, exploit or depeg headline was out for the coin",
     "no_stop": "no stop could be placed",
     "bias": "the trade went against the higher-timeframe trend",
+    "leader": "the coin this one follows was moving hard the other way",
     "structure": "the 15m structure did not agree with the side",
     "daily": "the daily trend pointed the other way",
     "regime": "the market regime does not suit this kind of setup",
@@ -91,7 +92,7 @@ EXIT_MEANINGS: dict[str, str] = {
     "take_profit": "the profit target filled in full",
     "partial": "part of the position was taken at the partial target",
     "time": "the time limit ran out",
-    "trend_flip": "the stop tightened after the 1h trend turned was hit",
+    "trend_flip": "the stop tightened after the trend turned was hit",
     "event": "it was flattened before a high-impact release",
     "liquidation": "the price reached the liquidation price",
     "manual": "it was closed by hand",
@@ -102,7 +103,8 @@ EXIT_MEANINGS: dict[str, str] = {
 _LEVEL_WORDS = {"prior_day_high": "yesterday's high", "prior_day_low": "yesterday's low",
                 "asia_high": "the Asia high", "asia_low": "the Asia low", "pivot_1h": "the 1h pivot",
                 "pivot_4h": "the 4h level", "swing_15m_low": "the 15m swing low",
-                "swing_15m_high": "the 15m swing high", "prior_week_high": "last week's high",
+                "swing_15m_high": "the 15m swing high", "swing_5m_low": "the 5m swing low",
+                "swing_5m_high": "the 5m swing high", "prior_week_high": "last week's high",
                 "prior_week_low": "last week's low", "week_open": "the week open", "month_open": "the month open",
                 "recent_high": "the recent high", "recent_low": "the recent low", "donchian": "the range edge",
                 "pullback": "the pullback extreme"}
@@ -389,7 +391,7 @@ def _trigger_sentence(kind: str, side: str, level, level_kind, tf: str, strat: M
                 f"with the pullback extreme at {_px(level)}.")
     if kind == "reclaim":
         return (f"The price swept {_side_word(side, 'below', 'above')} {_trigger_level(level_kind, side, strat)} at {_px(level)} "
-                f"and closed back {above} it, confirmed by taker flow or a liquidation spike: a reclaim {side}.")
+                f"and closed back {above} it, confirmed by taker flow, a liquidation spike or a rejection wick on volume: a reclaim {side}.")
     if kind == "donchian":
         return f"The {tf} bar closed {above} the edge of the recent range at {_px(level)}: a Donchian breakout {side}."
     return f"A {kind or 'setup'} {side} triggered."
@@ -716,7 +718,7 @@ def lessons(trade: ClosedTrade, pos: Position | None, info: EntryInfo | None, vc
         else:
             out.append(f"The stop held for {_dur(hold)} before the price came back to it.")
         if reason == "trend_flip":
-            out.append("The 1h trend turned against the position; the stop was tightened and then hit.")
+            out.append("The trend turned against the position; the stop was tightened and then hit.")
         if r is not None and r < -1.3:
             out.append(f"The price jumped through the stop: the fill came at {_r(r)} instead of about -1R. A stop "
                        f"caps the loss only when the price trades through it.")
@@ -789,7 +791,7 @@ def explain_exit(trade: ClosedTrade, pos: Position | None, vcfg: Mapping, pcfg: 
         if getattr(pos, "trail_active", False):
             flags.append("trail active")
         if getattr(pos, "flipped", False):
-            flags.append("1h trend flipped against it")
+            flags.append("trend flipped against it")
         if getattr(pos, "partial_done", False):
             flags.append("partial taken")
         if _num_map(getattr(pos, "meta", None)).get("event_protect"):
