@@ -233,7 +233,9 @@ missing, late or short is ignored. `reclaim_wick`: a bar that made the sweep's e
 of its range on 1.5x the mean volume of its 20 bars before, confirms a reclaim. `reclaim_swing_tf`: `5m` adds the
 latest confirmed 5m swing (level kinds `swing_5m_low`, `swing_5m_high`). `pullback_trend_tf`, `flip_tf` and
 `wick_tf` name the timeframe of the pullback's trend, of the exit's trend flip (still `ExitInputs.trend_1h`) and
-of the context wick. A `trend_weights` entry of 0 leaves that timeframe out. `risk.refill_below_usd` and
+of the context wick. A `trend_weights` entry of 0 leaves that timeframe
+out, of readiness too, so a coin too young for a 1w trend can trade. A rate-limited REST call at start is tried
+up to 6 times. `risk.refill_below_usd` and
 `refill_usd` add paper money after a close; the amount is worked out from the closed trades, is part of equity
 and free margin, and is never part of realized results.
 

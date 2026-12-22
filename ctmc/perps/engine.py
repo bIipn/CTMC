@@ -90,6 +90,7 @@ PARITY_MAX_BYTES = 64 * 1024      # data/perps-parity.json is read at most 64 kB
 VENUE_RETRY_S = 30.0              # no bar venue answered: ask again this often, beating meanwhile
 REPLAY_FETCH_TRIES = 3
 HELD_FETCH_TRIES = 6              # the replay of a symbol a book holds: a failure closes its positions risk_off
+RATE_FETCH_TRIES = 6             # a rate limit passes by itself: worth more tries than another failure
 RATE_WAIT_MIN_S = 5.0             # a rate-limited REST call is asked again after retry_after, at least this ...
 RATE_WAIT_MAX_S = 120.0           # ... and at most this
 TASK_RESTART_S = 30.0             # a hub, news or Polymarket task that ended is started again after this
@@ -427,13 +428,14 @@ class PerpsEngine:
         being asked again two seconds later, and a venue that refuses this region is not asked again."""
         if self.hub is None or end <= start:
             return None if self.hub is None else []
-        for attempt in range(tries):
+        for attempt in range(max(tries, RATE_FETCH_TRIES)):
             try:
                 return list(await self.hub.backfill(symbol, tf, start, end))
             except (asyncio.CancelledError, KeyboardInterrupt):
                 raise
             except Exception as exc:
-                last = attempt + 1 >= tries or isinstance(exc, Blocked) or self._stopping
+                most = max(tries, RATE_FETCH_TRIES) if isinstance(exc, RateLimited) else tries
+                last = attempt + 1 >= most or isinstance(exc, Blocked) or self._stopping
                 log.warning("perps: REST %s %s bars failed (%s: %s)%s", symbol, tf, type(exc).__name__,
                             str(exc)[:160], "" if last else "; trying again")
                 if last:

@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: perps-research
-  cancel-in-progress: false
+  cancel-in-progress: true      # a newer request replaces one still running
 
 jobs:
   live-smoke:
@@ -70,9 +70,13 @@ jobs:
       - name: Download public history (data.binance.vision, checksums verified)
         run: |
           mkdir -p out
-          python -m ctmc perps download --symbols "${{ steps.req.outputs.symbols }}" \
-            --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
-            --dest ~/ctmc-history 2>&1 | tee out/download.txt
+          set -o pipefail
+          for try in 1 2 3 4 5; do       # the free mirror answers 503 now and then; finished files are kept
+            python -m ctmc perps download --symbols "${{ steps.req.outputs.symbols }}" \
+              --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
+              --dest ~/ctmc-history 2>&1 | tee out/download.txt && break
+            sleep 30
+          done
       - name: Measure how the memes follow their leader coins
         if: matrix.name == 'backtest'
         continue-on-error: true
@@ -82,7 +86,7 @@ jobs:
           python -m ctmc perps --config ${{ matrix.config }} backtest --data ~/ctmc-history \
             --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
             --symbols "${{ steps.req.outputs.symbols }}" --out out/report --check \
-            > out/backtest.txt 2> out/backtest-stderr.txt; status=$?
+            > out/backtest.txt 2> out/backtest-stderr.txt && status=0 || status=$?
           cat out/backtest.txt; tail -n 60 out/backtest-stderr.txt
           exit $status
       - uses: actions/upload-artifact@v4

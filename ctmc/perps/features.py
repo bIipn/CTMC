@@ -640,6 +640,8 @@ def _readiness(plan: _Plan, tails: dict[str, list[Bar]], baseline, now: float | 
     # buy volume, and a quiet minute never fills one in, so requiring 60 known minutes kept the desk
     # from ever opening a paper trade.
     for tf in _TREND_READY:
+        if plan.weights.get(tf) == 0:
+            continue                         # left out of the trend: a young coin need not wait for its bars
         need, n = 5 * plan.pairs[tf][1] + 5, len(tails[tf])
         if n < need:
             out.append(f"{tf} trend {n}/{need} bars")

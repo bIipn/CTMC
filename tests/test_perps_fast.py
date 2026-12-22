@@ -165,6 +165,15 @@ def test_the_exit_trend_follows_flip_tf():
     assert exit_inputs(st, "SOL", pcfg=perps_section_config({"strategy": {"flip_tf": "15m"}})).trend_1h == -1
 
 
+def test_a_young_coin_does_not_wait_for_a_timeframe_that_has_no_weight():
+    st = F.full_store({"1d": 60})                     # about 8 weeks of history: no 1w trend yet
+    def ready(cfg):
+        return F.readiness(st, F.SYM, cfg, F.baseline_for(F.SEAM), now=float(F.SEAM))
+    assert any(x.startswith("1w trend") for x in ready(perps_section_config({})))
+    fast = perps_section_config({"strategy": {"trend_weights": {**FAST, "1w": 0, "1d": 0}}})
+    assert not any(x.startswith(("1w trend", "1d trend")) for x in ready(fast))
+
+
 # --- refills ------------------------------------------------------------------------------------------
 
 def test_paper_topups_refill_only_under_the_floor():
