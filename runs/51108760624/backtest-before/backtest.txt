@@ -1,0 +1,1 @@
+perps backtest: no 1m history for DOGE under /home/runner/ctmc-history: run `perps download` first

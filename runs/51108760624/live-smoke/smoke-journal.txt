@@ -1,0 +1,5 @@
+# Perps paper journal · 2026-12-22 (America/Los_Angeles)
+
+Paper only: nothing here is a real order. Newest at the bottom. Every entry says why it was taken and how it was sized, every exit why it closed and what it teaches, and skipped setups say why not. R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
+
+- 08:00 PST–09:00 PST · SKIPS this hour, all books: replayed 450 · base: replayed 30 · confirm: replayed 30 · conviction: replayed 30 · fixed10: replayed 30 · flat_events: replayed 30 · loose: replayed 30 · night: replayed 30 · no_be: replayed 30 · quick: replayed 30 · retest: replayed 30 · ride: replayed 30 · scale: replayed 30 · score70: replayed 30 · score80: replayed 30 · stop5m: replayed 30

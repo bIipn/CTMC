@@ -1,0 +1,24 @@
+2026-12-22 16:24:49,858 INFO ctmc.perps.cli: perps paper desk starting (data in /home/runner/work/_temp/perps-smoke, stopping after 10 min, alerts off)
+2026-12-22 16:24:49,942 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-22 16:25:21,319 WARNING ctmc.perps.engine: perps: REST TRUMP 1m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-22 16:25:26,325 WARNING ctmc.perps.engine: perps: REST TRUMP 1m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-22 16:25:51,629 WARNING ctmc.perps.engine: perps: REST TRUMP 1m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429))
+2026-12-22 16:25:51,629 WARNING ctmc.perps.engine: perps: BTC funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,629 WARNING ctmc.perps.engine: perps: no funding rate known for BTC; its downtime settlements are not paid
+2026-12-22 16:25:51,629 WARNING ctmc.perps.engine: perps: ETH funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,629 WARNING ctmc.perps.engine: perps: no funding rate known for ETH; its downtime settlements are not paid
+2026-12-22 16:25:51,629 WARNING ctmc.perps.engine: perps: SOL funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: no funding rate known for SOL; its downtime settlements are not paid
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: DOGE funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: no funding rate known for DOGE; its downtime settlements are not paid
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: kPEPE funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: no funding rate known for kPEPE; its downtime settlements are not paid
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: WIF funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: no funding rate known for WIF; its downtime settlements are not paid
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: FARTCOIN funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: no funding rate known for FARTCOIN; its downtime settlements are not paid
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: TRUMP funding history unavailable (_Paused); using the last known rate
+2026-12-22 16:25:51,630 WARNING ctmc.perps.engine: perps: no funding rate known for TRUMP; its downtime settlements are not paid
+2026-12-22 16:25:53,173 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-21)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0

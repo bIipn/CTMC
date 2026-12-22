@@ -1,0 +1,15 @@
+perps: no perps store at data/perps.sqlite yet: start the desk with `python -m ctmc perps run`
+
+Venue probe from this machine (public endpoints only; nothing but reads)
+  venue        check                  answers  detail
+  -----------  ---------------------  -------  ---------------------------------------------------------------------------------------------------------------
+  binance      REST                   NO       refused for this region (binance: blocked in this region (HTTP 451))
+  binance      stream (trades)        NO       refused for this region (binance: blocked in this region (HTTP 451))
+  hyperliquid  REST                   yes      answers (9 1m bars of BTC for the last 10 min)
+  hyperliquid  stream (trades)        yes      streams on api.hyperliquid.xyz:443 (first trade after 0.5 s)
+  bybit        stream (liquidations)  yes      handshake ok on stream.bybit.com:443; no liquidations message in 20 s (normal when nothing is being liquidated)
+  okx          stream (liquidations)  yes      streams on ws.okx.com:443 (first liquidation after 5.4 s)
+
+Bar venue from here: hyperliquid (the first of sources.bars that answers)
+Liquidation streams that connect: bybit, okx
+A blocked venue stays off for the whole run (no blocked_retry_hours since revision 2.5).

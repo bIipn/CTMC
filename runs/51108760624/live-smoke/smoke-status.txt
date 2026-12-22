@@ -1,0 +1,61 @@
+Perps paper desk · status · Tue Dec 22 08:34 PST (paper only)
+Store: /home/runner/work/_temp/perps-smoke/perps.sqlite
+Heartbeat: 0 s ago, fresh
+  version n/a · up 10 min · bar venue hyperliquid · paper True
+
+Books
+  book         equity     open  open risk  day net  trades  paused
+  -----------  ---------  ----  ---------  -------  ------  ------
+  base         $1,000.00  0     $0.00      +$0.00   0       -
+  loose        $1,000.00  0     $0.00      +$0.00   0       -
+  score70      $1,000.00  0     $0.00      +$0.00   0       -
+  score80      $1,000.00  0     $0.00      +$0.00   0       -
+  confirm      $1,000.00  0     $0.00      +$0.00   0       -
+  stop5m       $1,000.00  0     $0.00      +$0.00   0       -
+  retest       $1,000.00  0     $0.00      +$0.00   0       -
+  no_be        $1,000.00  0     $0.00      +$0.00   0       -
+  quick        $1,000.00  0     $0.00      +$0.00   0       -
+  ride         $1,000.00  0     $0.00      +$0.00   0       -
+  fixed10      $1,000.00  0     $0.00      +$0.00   0       -
+  conviction   $1,000.00  0     $0.00      +$0.00   0       -
+  scale        $1,000.00  0     $0.00      +$0.00   0       -
+  flat_events  $1,000.00  0     $0.00      +$0.00   0       -
+  night        $1,000.00  0     $0.00      +$0.00   0       -
+
+Market
+  BTC 45,511.00 · 1h -0.0% · 24h +0.7% · funding/8h +0.0039% · regime chop · ready
+  ETH 1,475.50 · 1h +0.0% · 24h -0.4% · funding/8h +0.0069% · regime chop · ready
+  SOL 57.55 · 1h +0.3% · 24h -0.3% · funding/8h +0.0032% · regime n/a · ready
+  DOGE 0.05 · 1h -0.0% · 24h -0.6% · funding/8h +0.0066% · regime n/a · ready
+  kPEPE 0.00 · 1h -0.2% · 24h +0.1% · funding/8h -0.0161% · regime n/a · ready
+  WIF 0.10 · 1h -0.4% · 24h -2.9% · funding/8h -0.0344% · regime trend · ready
+  FARTCOIN 0.06 · 1h -0.4% · 24h -4.0% · funding/8h -0.0053% · regime trend · waits for: 1w trend 104/105 bars
+  TRUMP 0.71 · 1h n/a · 24h n/a · funding/8h -0.1450% · regime n/a · waits for: 24h VWAP 24/1430 bars; 1w trend 100/105 bars; 1m ATR 24/141 bars
+
+Blocked for this run (a region refusal stays off until restart): {"binance": "blocked in this region (HTTP 451); skipped until restart"}
+
+Errors last hour 0 · loop lag 2 ms · decisions last hour 450 · CPU 0.8% · RSS 92 MB
+
+Feeds
+  source        kind          symbol    state  age    detail
+  ------------  ------------  --------  -----  -----  --------------------------------------------------------
+  binance       candles       -         FAIL   n/a    blocked in this region (HTTP 451); skipped until restart
+  hyperliquid   candles       -         ok     6 s    bar venue
+  hyperliquid   trades        BTC       ok     0 s    streaming
+  hyperliquid   trades        ETH       ok     1 s    streaming
+  hyperliquid   trades        SOL       ok     4 s    streaming
+  hyperliquid   trades        DOGE      ok     7 s    streaming
+  hyperliquid   trades        kPEPE     ok     0 s    streaming
+  hyperliquid   trades        WIF       ok     10 s   streaming
+  hyperliquid   trades        FARTCOIN  ok     12 s   streaming
+  hyperliquid   trades        TRUMP     ok     9 s    streaming
+  hyperliquid   ctx           -         ok     4 s    polling
+  hyperliquid   book          -         ok     2 s    polling
+  binance       liquidations  -         FAIL   n/a    blocked in this region (HTTP 451); skipped until restart
+  bybit         liquidations  -         ok     8 s    connected for 537 s
+  okx           liquidations  -         ok     6 s    connected for 537 s
+  forexfactory  calendar      -         ok     9 min  2 high-impact USD events
+  rss           headlines     -         ok     4 min  3 of 3 feeds ok
+  polymarket    polymarket    -         ok     4 min  10 markets kept (200 read)
+
+Starts recorded: 1 (last Tue Dec 22 08:24 PST)
