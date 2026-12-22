@@ -1,0 +1,6 @@
+# Perps paper journal · 2026-12-22 (America/Los_Angeles)
+
+Paper only: nothing here is a real order. Newest at the bottom. Every entry says why it was taken and how it was sized, every exit why it closed and what it teaches, and skipped setups say why not. R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
+
+- 08:46 PST · SKIP TRUMP short pullback score 28.0 · regime x14 [base, score70, score80, confirm and 10 more]: the market regime does not suit this kind of setup (choppy (ADX 23): pullbacks need a trend, a range or an unknown regime); funding x1 [loose]: funding was crowded on this side (funding crowded: -0.134%/8h)
+- 08:00 PST–09:00 PST · SKIPS this hour, all books: replayed 540, regime 14, funding 1 · base: replayed 36, regime 1 · confirm: replayed 36, regime 1 · conviction: replayed 36, regime 1 · fixed10: replayed 36, regime 1 · flat_events: replayed 36, regime 1 · loose: replayed 36, funding 1 · night: replayed 36, regime 1 · no_be: replayed 36, regime 1 · quick: replayed 36, regime 1 · retest: replayed 36, regime 1 · ride: replayed 36, regime 1 · scale: replayed 36, regime 1 · score70: replayed 36, regime 1 · score80: replayed 36, regime 1 · stop5m: replayed 36, regime 1
