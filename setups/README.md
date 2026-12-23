@@ -7,13 +7,12 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **03 · Room to run** | not deployed yet | see `config.yaml` | not started | not finished |
-| [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to next deploy | `7e66ba2` | not recorded yet | 1,714 trades · -0.21R each · **-$3,857** |
+| **03 · Room to run** | 2026-12-23 16:32 to now | `0a4b744` | running | not finished |
+| [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet | 1,714 trades · -0.21R each · **-$3,857** |
 | [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet | 279 trades · -0.20R each · **-$655** |
 
 Live and backtest results are never mixed. "Not recorded yet" means nobody has read the VM's own record into this
-page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
-deploy" becomes a time once the next setup is on the VM. Results are for the `base` book.
+page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. Results are for the `base` book.
 
 ## What each setup did
 
@@ -52,7 +51,7 @@ An old setup runs with its own settings on today's code, so small differences fr
 3. After the deploy, fill in the dates and read the old setup's live result on the VM:
 
        cd /opt/ctmc
-       docker compose exec perps python -m ctmc perps report --start 2026-12-22T16:48 --end 2026-12-23T18:00
+       docker compose exec perps python -m ctmc perps report --start 2026-12-22T16:48 --end 2026-12-23T16:32
 
    `--start` and `--end` are UTC times: when that setup went live and when it was replaced. The bot's paper
    history stays on the VM through every deploy.
