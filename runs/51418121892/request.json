@@ -1,0 +1,20 @@
+{
+  "note": "Editing this file on the branch starts .github/workflows/perps-research.yml (paper only, public data only).",
+  "jobs": [
+    "sweep"
+  ],
+  "symbols": "BTC,ETH,SOL,DOGE,kPEPE,WIF,FARTCOIN,TRUMP,HYPE,ZEC,XRP,NEAR,PUMP,ENA,ONDO,WLD",
+  "start": "2026-10-01",
+  "end": "2026-12-01",
+  "sweep_spans": [
+    "2026-06-01:2026-08-01",
+    "2026-08-01:2026-10-01",
+    "2026-10-01:2026-12-01"
+  ],
+  "smoke_minutes": 25,
+  "attempt": 10,
+  "setups": [
+    "config.yaml",
+    "setups/02-one-minute.yaml"
+  ]
+}
