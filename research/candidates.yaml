@@ -1,31 +1,11 @@
 # Settings tried against the shipped ones by research/perps_sweep.py: name -> what changes under `perps:`.
+# The ten versions behind setup 04 are in this file's history (commit 0a4b744).
 now: {}
-# Go back in after a stop-out while the trend still holds.
-reentry:
-  risk: {reentry_max: 2, reentry_window_min: 90}
-# The first stop further out (in 15m ATRs), same trail.
-stop2: {strategy: {stop_min_atr: 2.0}}
-stop3: {strategy: {stop_min_atr: 3.0}}
-# The trailing stop further back, and a slower "trend has turned" rule.
-trail5: {exits: {trail_after_r: 1.5, trail_atr_mult: 5.0, min_trail_r: 1.0, flip_tighten_atr: 2.5, max_hold_trailing_h: 48}}
-# Both, held longer.
-wide2: &wide2
-  risk: {leverage_ladder: [25, 20, 10, 5, 3]}
-  strategy: {stop_min_atr: 2.0, flip_tf: 1h}
-  exits: &loose {trail_after_r: 1.5, trail_atr_mult: 5.0, min_trail_r: 1.0, flip_tighten_atr: 2.5, breakeven_at_r: 2.0, max_hold_h: 8, max_hold_trailing_h: 48}
-wide3:
-  risk: {leverage_ladder: [25, 20, 10, 5, 3]}
-  strategy: {stop_min_atr: 3.0, flip_tf: 1h}
-  exits: {trail_after_r: 1.5, trail_atr_mult: 6.0, min_trail_r: 1.0, flip_tighten_atr: 3.0, breakeven_at_r: 2.0, max_hold_h: 12, max_hold_trailing_h: 72}
-wide2_re:
-  <<: *wide2
-  risk: {leverage_ladder: [25, 20, 10, 5, 3], reentry_max: 2, reentry_window_min: 90}
-# Wide, and pickier about what it enters: a stronger trend, a better score, no reclaims.
-wide2_picky:
-  strategy: {stop_min_atr: 2.0, flip_tf: 1h, min_score: 60, bias_min: 0.35, min_rr: 1.5}
-  exits: *loose
-  risk: {leverage_ladder: [25, 20, 10, 5, 3], reentry_max: 2, reentry_window_min: 90}
-wide3_picky:
-  strategy: {stop_min_atr: 3.0, flip_tf: 1h, min_score: 60, bias_min: 0.35, min_rr: 1.0}
-  exits: {trail_after_r: 1.5, trail_atr_mult: 6.0, min_trail_r: 1.0, flip_tighten_atr: 3.0, breakeven_at_r: 2.0, max_hold_h: 24, max_hold_trailing_h: 96}
-  risk: {reentry_max: 2, reentry_window_min: 120, leverage_ladder: [25, 20, 10, 5, 3]}
+# Setup 03, for comparison.
+setup03:
+  risk: {reentry_window_min: 90}
+  strategy: {stop_min_atr: 2.0, min_score: 45, bias_min: 0.15}
+  exits: {trail_atr_mult: 5.0, flip_tighten_atr: 2.5, max_hold_h: 8, max_hold_trailing_h: 48}
+# One step further in the direction that helped.
+stop4: {strategy: {stop_min_atr: 4.0}}
+trend50: {strategy: {bias_min: 0.5}}

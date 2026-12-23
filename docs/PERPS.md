@@ -250,9 +250,9 @@ was taken and why for every entry.
 
 ## Trading setups, now and before
 
-The setup trading now lives in `config.yaml`: first stops at least two 15m ATRs away, a trailing stop five ATRs
-behind the best price once a trade is up 1.5R, winners held up to 48 hours, and up to two re-entries in a row
-after a stop-out while the trend still holds. Every setup it replaced is in [`setups/`](../setups/README.md) with
+The setup trading now lives in `config.yaml`: first stops at least three 15m ATRs away, a trailing stop six ATRs
+behind the best price once a trade is up 1.5R, winners held up to four days, up to two re-entries in a row after a
+stop-out while the trend still holds, and only entries with a score of 60 and a clear trend. Every setup it replaced is in [`setups/`](../setups/README.md) with
 its settings, dates and results, and can be run again on GitHub.
 
 ## Reading the desk report and `perps status`

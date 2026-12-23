@@ -34,3 +34,5 @@ def test_the_shipped_setup_gives_trades_room_and_goes_back_in():
     assert p["risk"]["reentry_max"] == 2 and old["risk"]["reentry_max"] == 0
     holds = {b: variant_config(p, b)["exits"]["max_hold_trailing_h"] for b in ("quick", "base", "ride")}
     assert holds["quick"] < holds["base"] < holds["ride"]
+    base, loose = (variant_config(p, b)["strategy"] for b in ("base", "loose"))
+    assert loose["min_score"] < base["min_score"]
