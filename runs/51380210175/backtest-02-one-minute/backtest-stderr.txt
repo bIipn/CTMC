@@ -1,0 +1,2 @@
+2026-12-23 17:19:51,122 INFO matplotlib.font_manager: Failed to extract font properties from /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf: Non-scalable fonts are not supported
+2026-12-23 17:19:51,197 INFO matplotlib.font_manager: generated new fontManager
