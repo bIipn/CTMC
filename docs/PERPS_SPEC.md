@@ -239,6 +239,15 @@ up to 6 times. `risk.refill_below_usd` and
 `refill_usd` add paper money after a close; the amount is worked out from the closed trades, is part of equity
 and free margin, and is never part of realized results.
 
+**Revision 2.8** (December 2026) adds re-entry and eight coins. `risk.reentry_max` (0 = off) and
+`reentry_window_min`: when a book's last finished trade on a coin and side was a loss that ended at its stop, and
+the decision bar closes back past that trade's entry within the window, the book gets its own setup of kind
+`reentry` (`Strategy.reentry`, `Book.reentry`). It is scored, blocked and planned like any setup, so the trend must
+still agree; its stop sits 0.2 ATR(15m) behind the extreme since the stop-out, then the floor. It is exempt from the
+`kinds` list and from the cooldown, not from the losing-streak pause or any other limit. At most `reentry_max`
+re-entries run in a row. The state is read from the closed trades, so a restart changes nothing, and the shadow
+run does not follow re-entries. `SYMBOLS` gains HYPE, ZEC, XRP, NEAR, PUMP (PUMPFUNUSDT on Bybit), ENA, ONDO and WLD.
+
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
 feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are done and verified

@@ -1,13 +1,13 @@
 # Perps paper desk: operator guide
 
-The perps desk watches BTC, ETH, SOL, DOGE, kPEPE, WIF, FARTCOIN and TRUMP perpetual futures around the clock
-and trades them, long and short, **on paper only**. The shipped settings are set to collect trades:
+The perps desk watches 16 perpetual futures around the clock (BTC, ETH, SOL, DOGE, kPEPE, WIF, FARTCOIN, TRUMP,
+HYPE, ZEC, XRP, NEAR, PUMP, ENA, ONDO and WLD, chosen from Hyperliquid's busiest) and trades them, long and short, **on paper only**. The shipped settings are set to collect trades:
 
 - **1-minute decisions.** Every closed 1m candle is checked for a long or a short. The trend comes mostly from
   the 15m, 5m and 1m candles; 1h and 4h only zoom out (`strategy.trend_weights`).
 - **Wicks and volume.** A level that is swept and thrown back with a long wick on 1.5x normal volume is a trade
   by itself (`strategy.reclaim_wick`), and the latest 5m swing counts as such a level.
-- **Memes follow their coin.** WIF, FARTCOIN and TRUMP are read together with SOL, kPEPE with ETH and DOGE with
+- **Memes follow their coin.** WIF, FARTCOIN, TRUMP and PUMP are read together with SOL, kPEPE with ETH and DOGE with
   BTC (`strategy.leaders`): 40% of a meme's trend is its leader's trend, and a hard five-minute move in the
   leader blocks meme trades the other way.
 - **$100 a trade.** Every trade posts $100 of paper margin, with a planned loss of at most $15. A book that falls
@@ -18,7 +18,7 @@ and trades them, long and short, **on paper only**. The shipped settings are set
 These settings gather data; they have not shown a profit. Trading this often also pays far more in fees.
 
 The hourly Telegram message is the chart, then a short
-text: base equity, open positions, the last hour's closes, and one line per market. Several books trade the same signals in separate simulated accounts, each differing from
+text: base equity, open positions, the last hour's closes, and the hour's eight biggest movers. Several books trade the same signals in separate simulated accounts, each differing from
 `base` in one setting, so a difference in results has one cause. A shadow run follows every setup, taken or
 not, so each filter's value can be measured. A backtester replays history through the same code, and the
 hourly Telegram desk report (the `checkin` service) shows the results.
