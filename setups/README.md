@@ -7,7 +7,7 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **04 · Patient** | not deployed yet | see `config.yaml` | not started | 324 trades · -0.05R each · **-$172** (8 coins) |
+| **04 · Patient** | not deployed yet | see `config.yaml` | not started | 598 trades · -0.11R each · **-$805** (16 coins) |
 | [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
 | [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet | 1,714 trades · -0.21R each · **-$3,857** |
 | [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet | 279 trades · -0.20R each · **-$655** |
@@ -23,6 +23,7 @@ Setups 01 and 02 traded 8 coins.
 Stops at least 3 ATR away, a trailing stop 6 ATR behind the best price, winners held up to four days, and pickier
 entries (score 60, a clearer trend). Re-entry and the 16 coins stay. The `loose` book still takes lower-scored ones.
 - **Why:** the best of ten versions on August and September 2026, then checked on October and November.
+  [All ten versions](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51367420161)
 
 | Same 8 coins, after costs | Aug to Sep 2026 | Oct to Nov 2026 |
 |---|---|---|
@@ -30,8 +31,15 @@ entries (score 60, a clearer trend). Re-entry and the 16 coins stay. The `loose`
 | 03 · Room to run | 708 trades · -0.02R · **-$118** | 786 trades · -0.16R · **-$1,248** |
 | 02 · One-minute | 1,546 trades · -0.16R · **-$2,060** | 1,714 trades · -0.21R · **-$3,857** |
 
-- **Not proven:** it made money in the months it was picked on and lost a little in the months it was checked on. The
-  range of likely results includes zero in both. [All ten versions](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51367420161)
+| All 16 coins, after costs | Jun to Jul 2026 | Aug to Sep 2026 | Oct to Nov 2026 |
+|---|---|---|---|
+| 04 · Patient | 549 trades · -0.21R · **-$1,253** | 559 trades · -0.01R · **-$178** | 598 trades · -0.11R · **-$805** |
+| 03 · Room to run | 1,305 trades · -0.20R · **-$2,813** | 1,358 trades · -0.10R · **-$1,002** | 1,311 trades · -0.09R · **-$1,361** |
+
+- **Not profitable:** June and July played no part in choosing it, and it lost there, before costs too. It loses less
+  than setup 03 mainly because it trades less. [16-coin results](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51418121892)
+- **Lesson:** breakouts of the last hour's range are most of the trades and most of the loss. Stops and exits can't fix
+  a weak entry, so entries are next.
 
 ### 03 · Room to run
 Stops at least 2 ATR away (twice as far), a trailing stop that starts at 1.5R and stays 5 ATR behind the best price,

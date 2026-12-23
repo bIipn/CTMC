@@ -1,11 +1,11 @@
 # Settings tried against the shipped ones by research/perps_sweep.py: name -> what changes under `perps:`.
-# The ten versions behind setup 04 are in this file's history (commit 0a4b744).
-now: {}
-# Setup 03, for comparison.
-setup03:
-  risk: {reentry_window_min: 90}
-  strategy: {stop_min_atr: 2.0, min_score: 45, bias_min: 0.15}
-  exits: {trail_atr_mult: 5.0, flip_tighten_atr: 2.5, max_hold_h: 8, max_hold_trailing_h: 48}
-# One step further in the direction that helped.
+# Earlier lists are in this file's history (commits 0a4b744 and 28520c0).
+# Breakouts of the last hour's range were most of the trades and lost over all three periods tested so far,
+# while the other entries came out near zero. These ask whether breakouts are the problem. A stop 4 ATR away
+# lost least in every period, so all of them use it.
 stop4: {strategy: {stop_min_atr: 4.0}}
-trend50: {strategy: {bias_min: 0.5}}
+no_breakouts: {strategy: {stop_min_atr: 4.0, kinds: [pullback, reclaim, donchian]}}
+# The same without the higher score, to see enough trades.
+no_breakouts_45: {strategy: {stop_min_atr: 4.0, kinds: [pullback, reclaim, donchian], min_score: 45}}
+# Breakouts of a whole day's range instead of the last hour's.
+day_breakouts: {strategy: {stop_min_atr: 4.0, breakout_lookback_h: 24, base_max_atr: 10}}
