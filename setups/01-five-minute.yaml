@@ -1,4 +1,4 @@
-# Comparison only: the settings before the 1m/5m change of December 2026. The bot never reads this file.
+# ARCHIVED SETUP 01, five-minute decisions. The bot never reads this file; see setups/README.md.
 # ─────────────────────────────────────────────────────────────
 #  CTMC · Crypto Trade Meme Coins — configuration
 #  Event-driven: buys fire the moment a watched celebrity tweets a coin.
@@ -361,6 +361,7 @@ monitor:
 # desk moves to Hyperliquid at once (`python -m ctmc perps status --probe` shows what answers).
 # Secrets never go here: the Telegram settings come from ctmc.env / .env.
 perps:
+  symbols: [BTC, ETH, SOL, DOGE, kPEPE, WIF, FARTCOIN, TRUMP]   # the coins it traded; pinned for re-runs
   enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
   risk:
     # Paper leverage up to 25x where the venue allows it (BTC and ETH; SOL tops out at 20x on

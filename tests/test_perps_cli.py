@@ -325,6 +325,19 @@ def test_report_shows_each_book_in_r_and_how_the_losers_ended(cfg, tmp_path, cap
     assert _main(cfg, "report", "--days", "0", "--data-dir", str(tmp_path)) == 2
 
 
+def test_report_can_cover_exactly_one_setups_dates(cfg, tmp_path, capsys):
+    from datetime import datetime, timezone
+    _desk_store(tmp_path / "perps.sqlite")
+    utc = lambda ts: datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    where = ("--data-dir", str(tmp_path))
+    assert _main(cfg, "report", "--start", utc(NOW - 4500), "--end", utc(NOW - 3500), *where) == 0
+    out = capsys.readouterr().out
+    base = next(line for line in out.splitlines() if line.startswith("base "))
+    assert " 1 " in base and "1/0" in base and "the last" not in out.splitlines()[0]     # only p2 closed in between
+    assert _main(cfg, "report", "--end", utc(NOW), *where) == 2
+    assert _main(cfg, "report", "--start", utc(NOW), "--end", utc(NOW - 60), *where) == 2
+
+
 # --------------------------------------------------------------------------------------------- #
 # download with a fake HTTP layer
 

@@ -657,26 +657,34 @@ def probe_lines(rows: list[dict], pcfg: Mapping) -> list[str]:
 # --------------------------------------------------------------------------------------------- #
 # perps report
 
-def report_lines(store, pcfg: Mapping, now: float, days: float) -> list[str]:
+def report_lines(store, pcfg: Mapping, now: float, days: float, *, start: float | None = None,
+                 end: float | None = None) -> list[str]:
+    """Each book's results for the last `days` days, or for closes in [start, end) (one setup's live record)."""
     from ctmc.perps import stats
     from ctmc.perps.backtest import format_losers, losers_by_exit
     from ctmc.perps.config import variant_config
     tz_name = pcfg.get("timezone") or "UTC"
-    since = now - days * DAY
-    lines = [f"Perps paper desk · the last {days:g} days · paper only",
+    since = now - days * DAY if start is None else start
+    period = f"the last {days:g} days"
+    if start is not None:
+        zone = _zone(tz_name)
+        period = f"{_when(start, zone)} to {_when(end, zone) if end is not None else 'now'}"
+    lines = [f"Perps paper desk · {period} · paper only",
              "R per position after fees, slippage and funding comes first. A book is judged only with at least "
              "100 positions and 30 losses.", ""]
     trades: dict[str, list] = {}
     rows = []
     for name in pcfg["variants"]:
         try:
-            got = store.trades(variant=name, since=since)
+            got = store.trades(variant=name, since=since, until=end)
         except Exception:
             got = []
         trades[name] = got
         start = float(variant_config(dict(pcfg), name)["risk"]["starting_equity"])
         try:
             eq = store.equity_series(name, since)
+            if end is not None:
+                eq = [row for row in eq if row[0] < end]
         except Exception:
             eq = None
         s = stats.summarize(got, start, tz_name, eq or None)
@@ -698,7 +706,7 @@ def report_lines(store, pcfg: Mapping, now: float, days: float) -> list[str]:
         lines += ["", "Open now: " + ", ".join(f"{b} {n}" for b, n in sorted(held.items()))]
     try:
         skips = Counter(d.code for d in store.decisions(since=since, variant="base", limit=None)
-                        if d.action == "skip")
+                        if d.action == "skip" and (end is None or d.ts < end))
     except Exception:
         skips = Counter()
     if skips:
@@ -711,9 +719,15 @@ def report_lines(store, pcfg: Mapping, now: float, days: float) -> list[str]:
 def cmd_report(a, pcfg: dict) -> int:
     if not (math.isfinite(a.days) and a.days > 0):
         raise _Refused("--days must be a positive number")
+    if a.end and not a.start:
+        raise _Refused("--end needs --start")
+    start = parse_when(a.start, "--start") if a.start else None
+    end = parse_when(a.end, "--end") if a.end else None
+    if start is not None and end is not None and not end > start:
+        raise _Refused("--end must come after --start")
     store = _open_store(Path(a.data_dir))
     try:
-        for line in report_lines(store, pcfg, time.time(), a.days):
+        for line in report_lines(store, pcfg, time.time(), a.days, start=start, end=end):
             _out(line)
     finally:
         store.close()
@@ -1204,6 +1218,9 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("report", help="each book's results from the store")
     data_dir(rp)
     rp.add_argument("--days", type=float, default=30.0)
+    rp.add_argument("--start", help="only trades closed from this UTC time (YYYY-MM-DD or YYYY-MM-DDTHH:MM): one "
+                                    "setup's live record")
+    rp.add_argument("--end", help="... and before this one")
 
     d = sub.add_parser("download", help="Binance history for a backtest (data.binance.vision)")
     d.add_argument("--symbols", default="BTC,ETH,SOL")

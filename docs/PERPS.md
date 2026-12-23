@@ -39,7 +39,7 @@ picks the settings file; `--data-dir DIR` (default `data`) picks where the desk'
 |---|---|
 | `perps run [--minutes N] [--data-dir DIR] [--no-alerts]` | The 24/7 paper desk. One runner per data directory (`perps-runner.sqlite` lock). `--minutes` stops it after N minutes (a smoke run). Ctrl+C or SIGTERM stops it cleanly. |
 | `perps status [--probe] [--timeout S]` | Heartbeat, books, market, feeds, open positions, parity, from the store (read-only). `--probe` asks every configured venue once from this machine. |
-| `perps report [--days N]` | Each book's results over the last N days (default 30), R first, plus how the losers ended. |
+| `perps report [--days N] [--start T] [--end T]` | Each book's results over the last N days (default 30), R first, plus how the losers ended. `--start` and `--end` (UTC) give the live record of one setup. |
 | `perps download --symbols BTC,ETH,SOL --start D --end D --dest DIR [--warmup-days N]` | Binance USD-M history from data.binance.vision for a backtest, checksum-verified, resumable. |
 | `perps backtest --data DIR --start D --end D [--books a,b] [--symbols ...] [--out DIR] [--check] [--force]` | History through the live code; writes `summary.json`, `report.md`, `equity.png` and `journal.md` (every entry and exit explained); prints the losers-by-exit table. |
 | `perps parity [--days N]` | Replays what the desk stored over the last N days (default 7) and diffs the decisions; writes `data/perps-parity.json` for the desk report. |
@@ -242,11 +242,18 @@ and, 1h41m later, its exit:
 - R is the planned loss of the trade (fees and slippage included); -1R means the full planned loss.
 ```
 
-A note on 25x: the shipped config.yaml uses the ladder 25/20/10/5 on $100 of margin per trade with a $15
+A note on 25x: the shipped config.yaml uses the ladder 25/20/10/5/3 on $100 of margin per trade with a $15
 planned loss, so 25x ($2,500 notional) fits stops up to about 0.45% from the fill, 20x ($2,000) up to about
-0.6%, and 10x ($1,000) up to about 1.3% (SOL tops out at 20x on Hyperliquid, WIF and FARTCOIN at 5x). The planned loss stays
+0.6%, and 10x ($1,000) up to about 1.3%; wider stops take 5x or 3x (SOL tops out at 20x on Hyperliquid, WIF and FARTCOIN at 5x). The planned loss stays
 at the cap and the stop sits at most half way to liquidation. The journal's ladder line says which rung
 was taken and why for every entry.
+
+## Trading setups, now and before
+
+The setup trading now lives in `config.yaml`: first stops at least two 15m ATRs away, a trailing stop five ATRs
+behind the best price once a trade is up 1.5R, winners held up to 48 hours, and up to two re-entries in a row
+after a stop-out while the trend still holds. Every setup it replaced is in [`setups/`](../setups/README.md) with
+its settings, dates and results, and can be run again on GitHub.
 
 ## Reading the desk report and `perps status`
 

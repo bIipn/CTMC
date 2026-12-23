@@ -17,17 +17,20 @@ concurrency:
 
 jobs:
   plan:
-    # research/perps-request.json names the jobs to run: live-smoke, backtest, venues, sweep.
+    # research/perps-request.json names the jobs to run (live-smoke, backtest, venues, sweep) and, for
+    # backtest, the settings files to run side by side (setups).
     runs-on: ubuntu-latest
     outputs:
       jobs: ${{ steps.read.outputs.jobs }}
       spans: ${{ steps.read.outputs.spans }}
+      setups: ${{ steps.read.outputs.setups }}
     steps:
       - uses: actions/checkout@v4
       - id: read
         run: |
           echo "jobs=$(jq -c .jobs research/perps-request.json)" >> "$GITHUB_OUTPUT"
           echo "spans=$(jq -c .sweep_spans research/perps-request.json)" >> "$GITHUB_OUTPUT"
+          echo "setups=$(jq -c .setups research/perps-request.json)" >> "$GITHUB_OUTPUT"
 
   venues:
     needs: plan
@@ -106,7 +109,8 @@ jobs:
         with: {name: live-smoke, path: out/}
 
   backtest:
-    # The shipped settings, and beside them the settings from before the 1m/5m change, on the same days.
+    # Each settings file the request names (config.yaml, or an archived one from setups/), on the same days.
+    # A setup trades its own coins; the request's symbols only say which history to download.
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.jobs), 'backtest')
     runs-on: ubuntu-latest
@@ -114,9 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {name: backtest, config: config.yaml}
-          - {name: backtest-before, config: research/config-before-1m.yaml}
+        config: ${{ fromJSON(needs.plan.outputs.setups) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -143,20 +145,26 @@ jobs:
             sleep 30
           done
       - name: Measure how the memes follow their leader coins
-        if: matrix.name == 'backtest'
+        if: matrix.config == 'config.yaml'
         continue-on-error: true
         run: python research/meme_lead.py --data ~/ctmc-history --volumes 2>&1 | tee out/meme-lead.txt
       - name: Backtest every book with the no-look-ahead check
         run: |
           python -m ctmc perps --config ${{ matrix.config }} backtest --data ~/ctmc-history \
             --start "${{ steps.req.outputs.start }}" --end "${{ steps.req.outputs.end }}" \
-            --symbols "${{ steps.req.outputs.symbols }}" --out out/report --check \
+            --out out/report --check \
             > out/backtest.txt 2> out/backtest-stderr.txt && status=0 || status=$?
           cat out/backtest.txt; tail -n 60 out/backtest-stderr.txt
           exit $status
+      - name: Name the result after its settings file
+        id: label
+        if: always()
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: echo "name=backtest-$(basename "$CONFIG" .yaml)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "${{ matrix.name }}", path: out/}
+        with: {name: "${{ steps.label.outputs.name }}", path: out/}
 
   publish:
     # Saves both results on a separate branch so they can be read without the Actions UI.
