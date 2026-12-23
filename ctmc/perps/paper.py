@@ -593,6 +593,17 @@ class PerpsPaperBroker:
             return []
         return [copy.deepcopy(row) for row in self._finished[-k:]]
 
+    def recent_on(self, symbol: str, side: str, since: float) -> list[ClosedTrade]:
+        """The finished positions of one symbol and side closed at or after `since`, newest first. The
+        book's own rows, not copies (this is asked at every decision): read them, never change them."""
+        out = []
+        for row in reversed(self._finished):
+            if row.closed_at < since:
+                break
+            if row.symbol == symbol and row.side == side:
+                out.append(row)
+        return out
+
     # ----------------------------------------------------------------------------------- restart
 
     def restore(self) -> None:

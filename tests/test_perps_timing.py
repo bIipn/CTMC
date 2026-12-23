@@ -60,6 +60,9 @@ class SpyBook:
     def _d(self, symbol: str, now: float, code: str, reason: str = "") -> Decision:
         return Decision(ts=now, symbol=symbol, variant=self.name, action="skip", code=code, reason=reason)
 
+    def reentry(self, snap, now, build):
+        return []
+
     def expire_pending(self, now):
         self.log.append((self.name, "expire", now))
         return []

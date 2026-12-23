@@ -17,7 +17,71 @@ concurrency:
   cancel-in-progress: true      # a newer request replaces one still running
 
 jobs:
+  plan:
+    # research/perps-request.json names the jobs to run: live-smoke, backtest, venues, sweep.
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.read.outputs.jobs }}
+      spans: ${{ steps.read.outputs.spans }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          echo "jobs=$(jq -c .jobs research/perps-request.json)" >> "$GITHUB_OUTPUT"
+          echo "spans=$(jq -c .sweep_spans research/perps-request.json)" >> "$GITHUB_OUTPUT"
+
+  venues:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'venues')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: List the busiest perps and what the desk needs to know about each
+        run: |
+          mkdir -p out
+          python3 research/venues.py 2>&1 | tee out/venues.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: venues, path: out/}
+
+  sweep:
+    # Candidate settings (research/candidates.yaml) against the shipped ones, one job per span of days.
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'sweep')
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        span: ${{ fromJSON(needs.plan.outputs.spans) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: Download public history and run every candidate
+        env:
+          SPAN: ${{ matrix.span }}
+        run: |
+          set -o pipefail
+          mkdir -p out
+          symbols=$(jq -r .symbols research/perps-request.json)
+          for try in 1 2 3 4 5; do
+            python -m ctmc perps download --symbols "$symbols" --start "${SPAN%%:*}" --end "${SPAN##*:}" \
+              --dest ~/ctmc-history > out/download.txt 2>&1 && break
+            tail -n 3 out/download.txt; sleep 30
+          done
+          python research/perps_sweep.py --data ~/ctmc-history --spans "$SPAN" --symbols "$symbols" \
+            --candidates research/candidates.yaml --out out
+          echo "name=sweep-${SPAN%%:*}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ env.name || format('sweep-failed-{0}', strategy.job-index) }}", path: out/}
+
   live-smoke:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'live-smoke')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -44,6 +108,8 @@ jobs:
 
   backtest:
     # The shipped settings, and beside them the settings from before the 1m/5m change, on the same days.
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'backtest')
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -95,7 +161,7 @@ jobs:
 
   publish:
     # Saves both results on a separate branch so they can be read without the Actions UI.
-    needs: [live-smoke, backtest]
+    needs: [venues, sweep, live-smoke, backtest]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -120,7 +186,7 @@ jobs:
           mkdir -p "$dest"
           cp research/perps-request.json "$dest/request.json" 2>/dev/null || git show "${GITHUB_SHA}:research/perps-request.json" > "$dest/request.json"
           cp -r artifacts/* "$dest/" 2>/dev/null || true
-          printf '%s\n' "source commit: ${GITHUB_SHA}" "live-smoke: ${{ needs.live-smoke.result }}" "backtest: ${{ needs.backtest.result }}" > "$dest/STATUS.txt"
+          printf '%s\n' "source commit: ${GITHUB_SHA}" "live-smoke: ${{ needs.live-smoke.result }}" "backtest: ${{ needs.backtest.result }}" "sweep: ${{ needs.sweep.result }}" "venues: ${{ needs.venues.result }}" > "$dest/STATUS.txt"
           git add "$dest"
           git commit -qm "Perps research results for run ${GITHUB_RUN_ID} (${GITHUB_SHA::7})"
           git push origin results:claude/perps-research-results

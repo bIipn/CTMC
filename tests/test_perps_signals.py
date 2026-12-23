@@ -1340,7 +1340,7 @@ def test_output_order_is_long_before_short_then_the_kind_order():
     rc = setups[-1]
     assert (rc.level, rc.level_kind) == (100.75, "prior_day_high")
     assert {"bias", "structure"} <= set(rc.blockers)                   # blocked, still returned
-    assert list(SETUP_KINDS) == ["breakout", "pullback", "reclaim", "donchian"]
+    assert list(SETUP_KINDS) == ["breakout", "pullback", "reclaim", "donchian", "reentry"]
 
 
 def test_evaluate_is_deterministic():

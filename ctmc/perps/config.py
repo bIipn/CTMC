@@ -73,6 +73,9 @@ PERPS_DEFAULTS: dict = {
         "cluster_risk_usd": 30.0,               # same-direction open risk: two full-risk trades; a riding one frees its share
         "daily_loss_usd": 45.0,                 # realized loss plus open and pending risk per local day
         "cooldown_after_loss_min": 30,          # same symbol and side, after a loss of 0.25R or worse
+        "reentry_max": 0,                       # go back in after a stopped-out loss, at most this often in a row
+                                                # per symbol and side; 0 = off. No cooldown applies to it
+        "reentry_window_min": 60,               # ... while the price closes back past the stopped entry this soon
         "losing_streak_pause": [3, 120],        # after 3 losses in a row (scratches skipped), pause 120 minutes
     },
     "strategy": {
@@ -94,7 +97,8 @@ PERPS_DEFAULTS: dict = {
         "ema_fast": 20,
         "ema_slow": 50,
         "allowed_regimes": {"breakout": ["trend"], "pullback": ["trend"],
-                            "reclaim": ["trend", "range"], "donchian": ["trend", "range"]},
+                            "reclaim": ["trend", "range"], "donchian": ["trend", "range"],
+                            "reentry": ["trend", "range", "unknown"]},
         "breakout_lookback_h": 4,               # level breakouts: Donchian of the last 4 hours
         "base_max_atr": 2.5,                    # a Donchian level needs a base no wider than this x ATR(1h)
         "breakout_lookback": 12,                # donchian kind: decision bars (12 x 5m = the last hour)
@@ -440,6 +444,8 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     _num(risk["cluster_risk_usd"], f"{where}risk.cluster_risk_usd", 0, strict_lo=True)
     _num(risk["daily_loss_usd"], f"{where}risk.daily_loss_usd", 0, strict_lo=True)
     _int(risk["cooldown_after_loss_min"], f"{where}risk.cooldown_after_loss_min", 0)
+    _int(risk["reentry_max"], f"{where}risk.reentry_max", 0, 10)
+    _int(risk["reentry_window_min"], f"{where}risk.reentry_window_min", 1, 1440)
     streak = risk["losing_streak_pause"]
     if not (isinstance(streak, list) and len(streak) == 2):
         raise ValueError(f"perps setting {where}risk.losing_streak_pause must be [losses, minutes]")

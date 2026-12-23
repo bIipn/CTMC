@@ -463,8 +463,8 @@ class RiskGate:
                                         f"{_money(at_risk)} at risk, so a {_money(plan.planned_loss)} loss "
                                         f"could take the day past -{_short_money(self._daily)}")
         rows = self._recent(broker)
-        # 5. cooldown after a loss on this symbol and side
-        refused = self._cooldown(rows, symbol, side, now)
+        # 5. cooldown after a loss on this symbol and side (a re-entry has its own limits: Book.reentry)
+        refused = None if setup.kind == "reentry" else self._cooldown(rows, symbol, side, now)
         if refused is not None:
             return refused
         # 6. losing streak

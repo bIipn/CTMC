@@ -295,6 +295,8 @@ class Book:
         self._min_rr = float(self._strategy["min_rr"])
         self._ttl_s = float(self._strategy["trigger_ttl_h"]) * 3600.0
         self._retest_min = int(self._strategy.get("retest_minutes", 30))
+        self._reentry_max = int(self._risk.get("reentry_max", 0))
+        self._reentry_s = float(self._risk.get("reentry_window_min", 60)) * 60.0
         post_h = _num(pcfg.get("post_exit_h", 4))
         self._post_exit_s = max(0.0, post_h) * 3600.0 if post_h is not None else 0.0
         self.broker: PerpsPaperBroker = PerpsPaperBroker(self.name, self._costs, self._risk["starting_equity"],
@@ -343,6 +345,40 @@ class Book:
             setup=setup, plan=plan, limit=limit, venue=snap.venue if isinstance(snap.venue, str) else "")
         self._extreme.pop(setup.symbol, None)
         return None
+
+    def reentry(self, snap: Snapshot, now: float, build) -> list[Setup]:
+        """This book's own re-entry setups for the snapshot's coin (risk.reentry_max > 0): the last finished
+        trade on that side was a loss that ended at its stop within reentry_window_min, fewer than reentry_max
+        re-entries in a row led up to it, and `build` (Strategy.reentry) finds the price closing back past its
+        entry. Read from the closed trades alone, so a restart changes nothing."""
+        if self._reentry_max <= 0 or snap.symbol in self.broker.positions or snap.symbol in self.pending:
+            return []
+        when = _when(now)
+        out = []
+        for side in SIDES:
+            rows = self.broker.recent_on(snap.symbol, side, when - self._reentry_s)
+            if not rows:
+                continue
+            last = rows[0]
+            if last.closed_at > when or last.reason not in STOP_REASONS or last.outcome != "loss":
+                continue
+            if self._reentries(snap.symbol, side) >= self._reentry_max:
+                continue
+            setup = build(side, last.entry, last.exit, last.closed_at)
+            if setup is not None:
+                out.append(setup)
+        return out
+
+    def _reentries(self, symbol: str, side: str) -> int:
+        """How many of the newest finished trades of this coin and side, in a row, were re-entries."""
+        n = 0
+        for row in self.broker.recent_on(symbol, side, -math.inf):
+            if row.kind != "reentry":
+                break
+            n += 1
+            if n >= self._reentry_max:
+                break
+        return n
 
     def note_skip(self, symbol: str, now: float, code: str, reason: str,
                   setup: Setup | None = None) -> Decision:
@@ -846,10 +882,12 @@ class Book:
 
 
 def decide_all(books: Sequence[Book], setups: Sequence[Setup], snaps: Mapping[str, Snapshot],
-               now: float, symbols: Sequence[str]) -> list[Decision]:
+               now: float, symbols: Sequence[str], reenter=None) -> list[Decision]:
     """Every book considers the boundary's setups best first, so the best setups take the slots and the
     entries already queued count against the limits; the order never depends on which coin's data
-    arrived first. A setup without a snapshot is journaled `price_unknown` (its id stays unused)."""
+    arrived first. A setup without a snapshot is journaled `price_unknown` (its id stays unused).
+    `reenter(snap, side, level, stopped_px, stopped_at)` builds a book's own re-entry setups, which are
+    ranked with the shared ones; without it no book re-enters."""
     when = _when(now)
     index: dict[str, int] = {}
     for i, symbol in enumerate(symbols):
@@ -857,7 +895,11 @@ def decide_all(books: Sequence[Book], setups: Sequence[Setup], snaps: Mapping[st
     out: list[Decision] = []
     for book in books:
         basis = book._basis
-        for setup in sorted(setups, key=lambda st: _rank(st, basis, index)):
+        mine = list(setups)
+        if reenter is not None:
+            for snap in snaps.values():
+                mine += book.reentry(snap, when, lambda *a, _snap=snap: reenter(_snap, *a))
+        for setup in sorted(mine, key=lambda st: _rank(st, basis, index)):
             snap = snaps.get(setup.symbol) if isinstance(snaps, Mapping) else None
             if snap is None:
                 out.append(book.note_skip(setup.symbol, when, "price_unknown", _NO_SNAPSHOT, setup))

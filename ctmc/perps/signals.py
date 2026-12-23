@@ -33,7 +33,7 @@ _FILTER_ORDER = ("bias", "leader", "structure", "daily", "regime", "extension", 
 _COMPONENTS = ("trend", "setup", "flow", "participation", "positioning", "context")
 _STALE_WORDS = {"trades": "trades", "bar_1m": "1m bars", "gap": "a hole in the 1m bars",
                 "venue_switch": "the bar venue just switched"}
-_BREAKOUT_KINDS = ("breakout", "donchian")
+_BREAKOUT_KINDS = ("breakout", "donchian", "reentry")
 _VOLUME_KINDS = ("breakout", "donchian", "reclaim")
 _LEVEL_BONUS = frozenset({"prior_day_high", "prior_day_low", "pivot_1h"})
 _DEFAULT_KINDS = ("breakout", "pullback", "reclaim")
@@ -259,7 +259,7 @@ class _Trigger:
     kind: str
     level: float                    # Setup.level: the level broken or reclaimed, or the pullback low / high
     level_kind: str
-    sweep: float | None = None      # reclaim: the sweep's extreme
+    sweep: float | None = None      # reclaim: the sweep's extreme; reentry: the shakeout's
     cvd: bool | None = None         # reclaim: CVD divergence (None = taker flow unknown)
     spike: bool | None = None       # reclaim: liquidation spike (None = no liquidation feed)
     spike_mult: float | None = None
@@ -543,6 +543,26 @@ class Strategy:
                 out.extend(self._setup(c, side, trig, targets) for trig in fired)
         return out
 
+    def reentry(self, snap: Snapshot, bars: BarStore, side: str, level: float, stopped_px: float,
+                stopped_at: float) -> Setup | None:
+        """The setup for going back into a trade that was stopped out: the last decision bar closed back past
+        `level` (the stopped trade's entry) after the stop, from a close on the other side of it. Scored and
+        blocked like any setup (the trend must still agree); its stop goes behind the shakeout's extreme."""
+        now = _num(getattr(snap, "ts", None))
+        level, stopped_px, stopped_at = _pos(level), _pos(stopped_px), _num(stopped_at)
+        if now is None or level is None or stopped_px is None or stopped_at is None:
+            return None
+        c = _Ctx(self, snap, bars, align(now, self.decision_tf))
+        if c.b is None or c.p is None or c.ts <= stopped_at:
+            return None
+        s = sign(side)
+        if not (s * (level - c.p.c) >= 0 and s * (c.b.c - level) > 0):
+            return None
+        since = [b for t, b in c.dmap.items() if t + self.step > stopped_at]
+        sweep = min([stopped_px, *(b.l for b in since)]) if side == "long" else max([stopped_px, *(b.h for b in since)])
+        targets = target_levels(bars, c.symbol, c.ts_setup, side, decision_tf=self.decision_tf)
+        return self._setup(c, side, _Trigger("reentry", level, "stopped_entry", sweep=sweep), targets)
+
     # --- triggers -----------------------------------------------------------------------------------
 
     def _breakout(self, c: _Ctx, side: str) -> _Trigger | None:
@@ -693,7 +713,7 @@ class Strategy:
         if atr is None:
             why = "not enough history yet"
         else:
-            if trig.kind in _BREAKOUT_KINDS:
+            if trig.kind != "reentry" and trig.kind in _BREAKOUT_KINDS:
                 candidates = [trig.level - s * 0.5 * atr]
                 swing = c.swing(side, c.ts)
                 if swing is not None and s * (entry - swing) > 0:
@@ -725,7 +745,7 @@ class Strategy:
         atr = c.atrD
         if atr is None:
             return None
-        if trig.kind == "reclaim":
+        if trig.kind in ("reclaim", "reentry"):
             base = trig.sweep - s * 0.2 * atr
         else:
             n, mult = (4, 0.25) if trig.kind == "pullback" else (3, 0.2)
@@ -786,7 +806,8 @@ class Strategy:
                  "asia_high": "the Asia high", "asia_low": "the Asia low",
                  "pivot_1h": f"the 1h pivot {'high' if high else 'low'}",
                  "swing_15m_low": "the 15m swing low", "swing_15m_high": "the 15m swing high",
-                 "swing_5m_low": "the 5m swing low", "swing_5m_high": "the 5m swing high"}
+                 "swing_5m_low": "the 5m swing low", "swing_5m_high": "the 5m swing high",
+                 "stopped_entry": "the entry that was stopped out"}
         if kind == "donchian":
             hours = _num(_map(self.strategy_cfg).get("breakout_lookback_h"))
             return f"the {hours:g}h {'high' if high else 'low'}" if hours else "the Donchian level"
@@ -1101,7 +1122,7 @@ class Strategy:
 
     def _regime_sentence(self, c: _Ctx, kind: str, allowed: list) -> str:
         plural = {"breakout": "breakouts", "pullback": "pullbacks", "reclaim": "reclaims",
-                  "donchian": "Donchian breakouts"}.get(kind, f"{kind} setups")
+                  "donchian": "Donchian breakouts", "reentry": "re-entries"}.get(kind, f"{kind} setups")
         names = [{"trend": "a trend", "range": "a range", "chop": "chop",
                   "unknown": "an unknown regime"}.get(r, str(r)) for r in allowed]
         head = self._regime_words(c, c.snap.regime)
@@ -1159,7 +1180,7 @@ def passes_variant(setup: Setup, snap: Snapshot, strategy_cfg: dict, tz: str) ->
         if code in blockers and code not in ignore:
             return Reject(code, str(blockers[code]))
 
-    if setup.kind not in _items(strategy_cfg.get("kinds", list(_DEFAULT_KINDS))):
+    if setup.kind != "reentry" and setup.kind not in _items(strategy_cfg.get("kinds", list(_DEFAULT_KINDS))):
         return Reject("kind", f"{setup.kind} setups are not traded by this book")
 
     basis = strategy_cfg.get("stop_basis", "15m")

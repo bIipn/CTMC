@@ -109,7 +109,8 @@ _LEVEL_WORDS = {"prior_day_high": "yesterday's high", "prior_day_low": "yesterda
                 "recent_high": "the recent high", "recent_low": "the recent low", "donchian": "the range edge",
                 "pullback": "the pullback extreme"}
 _COMPONENTS = ("trend", "setup", "flow", "participation", "positioning", "context")
-_KIND_WORDS = {"breakout": "breakout", "pullback": "pullback", "reclaim": "reclaim", "donchian": "Donchian breakout"}
+_KIND_WORDS = {"breakout": "breakout", "pullback": "pullback", "reclaim": "reclaim", "donchian": "Donchian breakout",
+               "reentry": "re-entry"}
 _REGIME_WORDS = {"trend": "trending", "range": "ranging", "chop": "choppy", "unknown": "of unknown regime"}
 
 
@@ -358,14 +359,16 @@ def _stop_rule(kind: str, side: str, basis: str) -> str:
         rules = {"breakout": f"0.2 ATR {below} the {extreme} of the last 3 decision bars",
                  "donchian": f"0.2 ATR {below} the {extreme} of the last 3 decision bars",
                  "pullback": f"0.25 ATR {below} the {extreme} of the last 4 decision bars",
-                 "reclaim": f"0.2 ATR {below} the sweep's extreme"}
+                 "reclaim": f"0.2 ATR {below} the sweep's extreme",
+                 "reentry": f"0.2 ATR {below} the {extreme} since the stop-out"}
     else:
         rules = {"breakout": f"the tighter of half an ATR(15m) {below} the broken level and just {below} the "
                              f"latest 15m swing {low}",
                  "donchian": f"the tighter of half an ATR(15m) {below} the broken edge and just {below} the "
                              f"latest 15m swing {low}",
                  "pullback": f"a quarter ATR(15m) {below} the pullback {low}",
-                 "reclaim": f"0.2 ATR(15m) {below} the sweep's extreme"}
+                 "reclaim": f"0.2 ATR(15m) {below} the sweep's extreme",
+                 "reentry": f"0.2 ATR(15m) {below} the {extreme} since the stop-out"}
     return rules.get(kind, "where the setup's idea is proven wrong")
 
 
@@ -394,6 +397,9 @@ def _trigger_sentence(kind: str, side: str, level, level_kind, tf: str, strat: M
                 f"and closed back {above} it, confirmed by taker flow, a liquidation spike or a rejection wick on volume: a reclaim {side}.")
     if kind == "donchian":
         return f"The {tf} bar closed {above} the edge of the recent range at {_px(level)}: a Donchian breakout {side}."
+    if kind == "reentry":
+        return (f"The last {side} was stopped out, and the {tf} bar closed back {above} its entry at {_px(level)} "
+                f"with the trend still on its side: a re-entry {side}.")
     return f"A {kind or 'setup'} {side} triggered."
 
 

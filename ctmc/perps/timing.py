@@ -660,7 +660,8 @@ class Sequencer:
             inputs[symbol] = kw
             setups.extend(self.strategy.evaluate(snaps[symbol], self.bars))
             self._decided.add(symbol)
-        decisions = decide_all(self.books, setups, snaps, now, self.symbols)
+        decisions = decide_all(self.books, setups, snaps, now, self.symbols,
+                               reenter=lambda snap, *a: self.strategy.reentry(snap, self.bars, *a))
         for d in decisions:
             self._emit(rep, (d.variant, d.symbol, "decision", d))
         if self.shadow is not None:

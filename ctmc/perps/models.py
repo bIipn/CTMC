@@ -62,7 +62,7 @@ TF_SECONDS: dict[str, int] = {"1m": 60, "5m": 300, "10m": 600, "15m": 900, "30m"
 
 INSUFFICIENT = "insufficient history"   # TrendState.note when there were too few bars
 
-SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian")   # also the tiebreak order
+SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "reentry")   # also the tiebreak order
 STOP_BASES: tuple[str, ...] = ("15m", "5m")
 REGIMES: tuple[str, ...] = ("trend", "range", "chop", "unknown")
 ENTRY_MODES: tuple[str, ...] = ("market", "retest")
