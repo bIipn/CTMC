@@ -99,7 +99,16 @@ _ASSETS = (("BTC", _words(r"btc", r"bitcoins?")),
            ("kPEPE", _words(r"pepe")),
            ("WIF", _words(r"wif", r"dogwifhat")),
            ("FARTCOIN", _words(r"fartcoin")),
-           ("TRUMP", _words(r"trump")))
+           ("TRUMP", _words(r"trump")),
+           # "hype", "near" and "pump" are everyday words in headlines, so those coins need their full names
+           ("HYPE", _words(r"hyperliquid")),
+           ("ZEC", _words(r"zec", r"zcash")),
+           ("XRP", _words(r"xrp", r"ripple")),
+           ("NEAR", _words(r"near protocol")),
+           ("PUMP", _words(r"pump\.fun", r"pumpfun")),
+           ("ENA", _words(r"ethena")),
+           ("ONDO", _words(r"ondo")),
+           ("WLD", _words(r"worldcoin")))
 
 _CATEGORY_WORDS = {
     "regulation": _words(r"sec", r"cftc", r"regulat\w*", r"sues?", r"sued", r"suing", r"lawsuits?", r"courts?",

@@ -13,8 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: perps-research
-  cancel-in-progress: true      # a newer request replaces one still running
+  group: perps-research-${{ github.sha }}     # a newer request runs beside one still going
 
 jobs:
   plan:

@@ -20,25 +20,32 @@ SIDES: tuple[str, ...] = ("long", "short")
 # Canonical names match Hyperliquid, the bar venue when Binance refuses the region.
 # kPEPE is Hyperliquid's 1000-PEPE contract. Thin or freshly listed memes stay off this list:
 # the paper desk needs a venue ceiling, a liquidation feed and enough history to seed the trends.
-SYMBOLS: tuple[str, ...] = ("BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF", "FARTCOIN", "TRUMP")
+SYMBOLS: tuple[str, ...] = ("BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF", "FARTCOIN", "TRUMP",
+                            "HYPE", "ZEC", "XRP", "NEAR", "PUMP", "ENA", "ONDO", "WLD")
 MAJORS: tuple[str, ...] = ("BTC", "ETH", "SOL")
 
 # Venue spellings. A missing key means that venue does not list the contract.
 BINANCE_SYMBOL: dict[str, str] = {
     "BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT", "DOGE": "DOGEUSDT",
     "kPEPE": "1000PEPEUSDT", "WIF": "WIFUSDT", "FARTCOIN": "FARTCOINUSDT", "TRUMP": "TRUMPUSDT",
+    "HYPE": "HYPEUSDT", "ZEC": "ZECUSDT", "XRP": "XRPUSDT", "NEAR": "NEARUSDT", "PUMP": "PUMPUSDT",
+    "ENA": "ENAUSDT", "ONDO": "ONDOUSDT", "WLD": "WLDUSDT",
 }
-BYBIT_SYMBOL: dict[str, str] = dict(BINANCE_SYMBOL)
+BYBIT_SYMBOL: dict[str, str] = {**BINANCE_SYMBOL, "PUMP": "PUMPFUNUSDT"}
 OKX_SYMBOL: dict[str, str] = {
     "BTC": "BTC-USDT-SWAP", "ETH": "ETH-USDT-SWAP", "SOL": "SOL-USDT-SWAP", "DOGE": "DOGE-USDT-SWAP",
     "kPEPE": "PEPE-USDT-SWAP", "WIF": "WIF-USDT-SWAP", "FARTCOIN": "FARTCOIN-USDT-SWAP",
-    "TRUMP": "TRUMP-USDT-SWAP",
+    "TRUMP": "TRUMP-USDT-SWAP", "HYPE": "HYPE-USDT-SWAP", "ZEC": "ZEC-USDT-SWAP", "XRP": "XRP-USDT-SWAP",
+    "NEAR": "NEAR-USDT-SWAP", "PUMP": "PUMP-USDT-SWAP", "ENA": "ENA-USDT-SWAP", "ONDO": "ONDO-USDT-SWAP",
+    "WLD": "WLD-USDT-SWAP",
 }
 # Coins of the canonical unit per OKX contract. Checked against OKX ctVal in December 2026:
-# DOGE 1000, PEPE 10_000_000 PEPE (= 10_000 kPEPE), WIF 1, FARTCOIN 1, TRUMP 0.1.
+# DOGE 1000, PEPE 10_000_000 PEPE (= 10_000 kPEPE), WIF 1, FARTCOIN 1, TRUMP 0.1,
+# HYPE 0.1, ZEC 0.01, XRP 100, NEAR 10, PUMP 1000, ENA 10, ONDO 10, WLD 1 (research/venues.py).
 OKX_CONTRACT: dict[str, str] = {
     "BTC": "0.01", "ETH": "0.1", "SOL": "1", "DOGE": "1000",
     "kPEPE": "10000", "WIF": "1", "FARTCOIN": "1", "TRUMP": "0.1",
+    "HYPE": "0.1", "ZEC": "0.01", "XRP": "100", "NEAR": "10", "PUMP": "1000", "ENA": "10", "ONDO": "10", "WLD": "1",
 }
 
 

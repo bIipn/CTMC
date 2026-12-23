@@ -992,7 +992,7 @@ def test_malformed_funding_rows_are_dropped_and_counted():
 
 def test_funding_history_input_checks():
     with pytest.raises(ValueError):
-        call(Rest(), lambda s: s.funding_history("XRP", DAY0, NOW))
+        call(Rest(), lambda s: s.funding_history("LTC", DAY0, NOW))
     with pytest.raises(ValueError):
         call(Rest(), lambda s: s.funding_history("BTC", math.nan, NOW))
     rest = Rest({"/fapi/v1/fundingRate": []})

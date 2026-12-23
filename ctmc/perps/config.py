@@ -42,9 +42,11 @@ PERPS_DEFAULTS: dict = {
     "stale_after_s": {"trades": 30, "ctx": 60, "book": 45, "bar_1m": 150,
                       "calendar": 86400, "headlines": 1800, "polymarket": 900},
     # Hyperliquid ceilings, checked December 2026. Maintenance margin is half the initial margin at that ceiling.
-    "max_leverage": {"BTC": 40, "ETH": 25, "SOL": 20, "DOGE": 10, "kPEPE": 10, "WIF": 5, "FARTCOIN": 5, "TRUMP": 10},
+    "max_leverage": {"BTC": 40, "ETH": 25, "SOL": 20, "DOGE": 10, "kPEPE": 10, "WIF": 5, "FARTCOIN": 5, "TRUMP": 10,
+                     "HYPE": 10, "ZEC": 10, "XRP": 20, "NEAR": 10, "PUMP": 10, "ENA": 10, "ONDO": 10, "WLD": 10},
     "maintenance_margin": {"BTC": 0.0125, "ETH": 0.02, "SOL": 0.025, "DOGE": 0.05, "kPEPE": 0.05,
-                           "WIF": 0.10, "FARTCOIN": 0.10, "TRUMP": 0.05},
+                           "WIF": 0.10, "FARTCOIN": 0.10, "TRUMP": 0.05, "HYPE": 0.05, "ZEC": 0.05, "XRP": 0.025,
+                           "NEAR": 0.05, "PUMP": 0.05, "ENA": 0.05, "ONDO": 0.05, "WLD": 0.05},
     "costs": {
         "taker_fee": 0.0005,                    # conservative: Binance taker; Hyperliquid base is 0.00045
         "maker_fee": 0.0002,
@@ -113,9 +115,12 @@ PERPS_DEFAULTS: dict = {
         "funding_crowded_8h": 0.0005,           # 0.05% per 8h against the trade counts as crowded
         "liq_climax_floor_usd": {"BTC": 1_000_000.0, "ETH": 500_000.0, "SOL": 250_000.0,
                                  "DOGE": 100_000.0, "kPEPE": 50_000.0, "WIF": 25_000.0,
-                                 "FARTCOIN": 25_000.0, "TRUMP": 50_000.0},   # 5-min totals
+                                 "FARTCOIN": 25_000.0, "TRUMP": 50_000.0, "HYPE": 100_000.0,
+                                 "ZEC": 100_000.0, "XRP": 100_000.0, "NEAR": 50_000.0, "PUMP": 25_000.0,
+                                 "ENA": 50_000.0, "ONDO": 25_000.0, "WLD": 25_000.0},   # 5-min totals
         "tick": {"BTC": 1.0, "ETH": 0.1, "SOL": 0.01, "DOGE": 0.00001, "kPEPE": 0.000001,
-                 "WIF": 0.0001, "FARTCOIN": 0.00001, "TRUMP": 0.0001},   # level rounding for trigger ids
+                 "WIF": 0.0001, "FARTCOIN": 0.00001, "TRUMP": 0.0001, "HYPE": 0.01, "ZEC": 0.1, "XRP": 0.0001,
+                 "NEAR": 0.001, "PUMP": 0.000001, "ENA": 0.00001, "ONDO": 0.00001, "WLD": 0.0001},   # level rounding for trigger ids
         "hours_pt": None,                       # [start, end) local hours, None = around the clock
         "ignore_blockers": [],                  # filter blocker codes this book ignores
         "entry_mode": "market",                 # market | retest (breakouts wait for a retest of the level)

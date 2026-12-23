@@ -27,7 +27,8 @@ MMR = PCFG["maintenance_margin"]
 MAXLEV = PCFG["max_leverage"]
 TZ = PCFG["timezone"]
 PRICES = {"BTC": 98_450.0, "ETH": 3_412.5, "SOL": 187.25, "DOGE": 0.15, "kPEPE": 0.012,
-          "WIF": 1.80, "FARTCOIN": 0.90, "TRUMP": 8.50}
+          "WIF": 1.80, "FARTCOIN": 0.90, "TRUMP": 8.50, "HYPE": 65.6, "ZEC": 690.0, "XRP": 0.756,
+          "NEAR": 2.12, "PUMP": 0.00255, "ENA": 0.12, "ONDO": 0.155, "WLD": 0.245}
 ZERO_COSTS = dict(COSTS, taker_fee=0.0, maker_fee=0.0, entry_slippage_bps=0.0, stop_slippage_bps=0.0)
 
 

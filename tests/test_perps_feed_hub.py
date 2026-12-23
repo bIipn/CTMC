@@ -28,7 +28,8 @@ from ctmc.perps.config import perps_section_config
 from ctmc.perps.feeds import hub as hubmod
 from ctmc.perps.feeds.base import MAX_DETAIL, Blocked, FeedError, RateLimited
 from ctmc.perps.feeds.hub import FeedHub, FeedSink
-from ctmc.perps.models import TF_SECONDS, Bar, BookSnapshot, FeedStatus, Liquidation, MarketCtx, Trade
+from ctmc.perps.models import (SYMBOLS, TF_SECONDS, Bar, BookSnapshot, FeedStatus, Liquidation, MarketCtx,
+                               Trade)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -1952,7 +1953,7 @@ def test_a_clean_cancel_stops_every_task_and_delivers_nothing_after():
 
 def test_run_accepts_none_a_bare_symbol_and_ignores_unknown_symbols():
     async def main():
-        for given, expected in ((None, ("BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF", "FARTCOIN", "TRUMP")),
+        for given, expected in ((None, SYMBOLS),
                                 ("BTC", ("BTC",)),
                                 (["XYZ", "BTC", "BTC", 7, "SOL"], ("BTC", "SOL"))):
             vt = VirtualTime()

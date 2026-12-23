@@ -116,7 +116,8 @@ def test_an_invalid_config_is_refused_with_the_setting_name(tmp_path, capsys):
 def test_the_shipped_config_validates_and_keeps_the_desk_paper_and_on():
     pcfg = cli.load_pcfg(REPO / "config.yaml")
     assert pcfg["enabled"] is True and pcfg["symbols"] == ["BTC", "ETH", "SOL", "DOGE", "kPEPE", "WIF",
-                                                            "FARTCOIN", "TRUMP"]
+                                                            "FARTCOIN", "TRUMP", "HYPE", "ZEC", "XRP", "NEAR",
+                                                            "PUMP", "ENA", "ONDO", "WLD"]
     assert "liquidations" not in pcfg["stale_after_s"] and "blocked_retry_hours" not in pcfg
     assert pcfg["sources"]["bars"][-1] == "hyperliquid"          # the venue a US region can reach
     text = (REPO / "config.yaml").read_text()

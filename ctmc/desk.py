@@ -45,6 +45,7 @@ from ctmc.perps.store import PerpsStore
 log = logging.getLogger(__name__)
 
 PART_LIMIT = 4000                # Telegram's message limit is 4096; the spec keeps every part at 4000
+SHORT_MARKET_MAX = 8            # coins the hourly message lists
 CAPTION_LIMIT = 1000             # Telegram's photo caption limit is 1024
 PRE_WIDTH = 32                   # a phone never wraps a 32-column monospace table
 _PACK_LIMIT = 3900               # parts are packed a little short so deliver can add the chart note
@@ -538,7 +539,7 @@ def _summary(ctx: SimpleNamespace, book: str) -> dict:
 def _symbols(ctx: SimpleNamespace) -> list[str]:
     symbols = (ctx.pcfg or {}).get("symbols")
     if isinstance(symbols, (list, tuple)) and symbols:
-        return [str(s) for s in symbols if isinstance(s, str)][:12]
+        return [str(s) for s in symbols if isinstance(s, str)][:24]
     return list(SYMBOLS)
 
 
@@ -791,7 +792,13 @@ def _short_market(ctx: SimpleNamespace) -> str:
     if _market(ctx) is None:
         return "<b>Market</b> · no snapshot yet"
     lines = ["<b>Market</b>"]
-    for sym in _symbols(ctx):
+    symbols = _symbols(ctx)
+    if len(symbols) > SHORT_MARKET_MAX:              # a phone screen: the hour's biggest movers, in the usual order
+        moved = {sym: abs(_num(_market_row(ctx, sym).get("chg_1h")) or 0.0) for sym in symbols}
+        top = set(sorted(symbols, key=lambda sym: -moved[sym])[:SHORT_MARKET_MAX])
+        lines = [f"<b>Market</b> · the hour's {SHORT_MARKET_MAX} biggest movers of {len(symbols)}"]
+        symbols = [sym for sym in symbols if sym in top]
+    for sym in symbols:
         row = _market_row(ctx, sym)
         px = _positive(row.get("price"))
         regime = _ascii(row.get("regime"), 8) or "n/a"

@@ -76,7 +76,8 @@ _TOKEN_IN_URL = re.compile(r"(api\.telegram\.org/(?:file/)?bot)[^/\s\"']+")
 
 _UNKNOWN_PAIR = {"price": None, "h1": None, "h24": None, "liquidity_usd": None, "url": None}
 _PERPS_DP = {"BTC": 0, "ETH": 2, "SOL": 2, "DOGE": 5, "kPEPE": 6,
-             "WIF": 5, "FARTCOIN": 5, "TRUMP": 4}             # the desk's price decimals
+             "WIF": 5, "FARTCOIN": 5, "TRUMP": 4, "HYPE": 3, "ZEC": 2, "XRP": 4,
+             "NEAR": 4, "PUMP": 6, "ENA": 5, "ONDO": 5, "WLD": 5}             # the desk's price decimals
 
 UP, DOWN = "\U0001F680", "\U0001F53B"                          # rocket, red down triangle
 LONG_ICON, SHORT_ICON, NEUTRAL = "\U0001F7E2", "\U0001F534", "\u26AA"

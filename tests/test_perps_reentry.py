@@ -133,3 +133,29 @@ def test_no_re_entry_on_a_bar_that_closed_before_the_stop():
 
 def test_a_trend_that_turned_blocks_the_re_entry():
     assert "bias" in back_over(bias=-0.5)[0].blockers
+
+
+# --- the coin list ----------------------------------------------------------------------------------------
+
+def test_every_coin_has_everything_the_desk_needs():
+    from ctmc.alerts import _PERPS_DP
+    from ctmc.perps.charts import DECIMALS
+    from ctmc.perps.models import BINANCE_SYMBOL, BYBIT_SYMBOL, OKX_CONTRACT, OKX_SYMBOL, SYMBOLS
+    p = perps_section_config({})
+    for table in (BINANCE_SYMBOL, BYBIT_SYMBOL, OKX_SYMBOL, OKX_CONTRACT, DECIMALS, _PERPS_DP, p["max_leverage"],
+                  p["maintenance_margin"], p["strategy"]["tick"], p["strategy"]["liq_climax_floor_usd"]):
+        assert set(table) == set(SYMBOLS)
+    for sym in SYMBOLS:                              # half the initial margin at the venue's ceiling
+        assert p["maintenance_margin"][sym] == pytest.approx(0.5 / p["max_leverage"][sym])
+
+
+def test_the_hourly_message_lists_the_biggest_movers_only(monkeypatch):
+    from types import SimpleNamespace
+
+    from ctmc import desk
+    coins = [f"C{i}" for i in range(12)]
+    rows = {sym: {"price": 1.0, "chg_1h": i / 1000, "regime": "trend"} for i, sym in enumerate(coins)}
+    monkeypatch.setattr(desk, "_market", lambda ctx: rows)
+    monkeypatch.setattr(desk, "_market_row", lambda ctx, sym: rows[sym])
+    lines = desk._short_market(SimpleNamespace(pcfg={"symbols": coins})).split("\n")
+    assert [x.split()[0] for x in lines[1:]] == coins[-8:]

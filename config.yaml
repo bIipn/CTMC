@@ -351,7 +351,7 @@ monitor:
   price_refresh_seconds: 2     # Jupiter price feed (free key = 60 calls/min: keep >= 2s)
   equity_snapshot_seconds: 60
 
-# ── Perps paper desk (BTC, ETH, SOL longs and shorts; paper only) ─────────
+# ── Perps paper desk (16 coins, longs and shorts; paper only) ─────────
 # Every default lives in ctmc/perps/config.py; anything set here is laid over it, and an unknown
 # name is refused (the desk will not start), so check spelling against that file.
 # Operator guide: docs/PERPS.md. Design and rules: docs/PERPS_SPEC.md.
@@ -397,7 +397,7 @@ perps:
     trigger_ttl_h: 1           # the same level can be traded again after an hour
     # Memes follow their chain's coin, late and often harder: its trend is part of theirs, and a hard
     # five-minute move in it blocks trades the other way.
-    leaders: {DOGE: BTC, kPEPE: ETH, WIF: SOL, FARTCOIN: SOL, TRUMP: SOL}
+    leaders: {DOGE: BTC, kPEPE: ETH, WIF: SOL, FARTCOIN: SOL, TRUMP: SOL, PUMP: SOL}
     leader_weight: 0.4
     leader_push_atr: 0.5
     ignore_blockers: [daily]   # do not wait for the daily trend
@@ -425,4 +425,4 @@ perps:
     max_per_hour: 30           # room for every trade ping now that there are more trades
     explain: false             # the journal keeps the why; Telegram gets the one-line trade ping
     perps_h1_pct: 3            # BTC, ETH or SOL
-    meme_perp_h1_pct: 8        # DOGE, kPEPE, WIF, FARTCOIN, TRUMP
+    meme_perp_h1_pct: 8        # every other perp
