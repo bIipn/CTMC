@@ -383,6 +383,7 @@ def status_lines(store, pcfg: Mapping, now: float) -> list[str]:
                                                                       "day net", "trades", "paused"]))]
         market = h.get("market") or {}
         if isinstance(market, dict) and market:
+            from ctmc.perps.charts import price_label
             lines += ["", "Market"]
             for sym, m in market.items():
                 if not isinstance(m, dict):
@@ -390,7 +391,7 @@ def status_lines(store, pcfg: Mapping, now: float) -> list[str]:
                 ready = m.get("readiness")
                 waits = ("ready" if ready == [] else "waits for: " + "; ".join(_clean(x, 32) for x in ready[:4])
                          if isinstance(ready, list) else "readiness n/a")
-                lines.append(f"  {_clean(sym, 8)} {_num(m.get('price'), ',.2f')} · 1h {_pct(m.get('chg_1h'))} · "
+                lines.append(f"  {_clean(sym, 8)} {price_label(sym, m.get('price'))} · 1h {_pct(m.get('chg_1h'))} · "
                              f"24h {_pct(m.get('chg_24h'))} · funding/8h {_pct(m.get('funding_8h'), 4)} · "
                              f"regime {_clean(m.get('regime') or 'n/a', 12)} · {waits}")
         blocked = h.get("blocked")
