@@ -1,0 +1,9 @@
+2026-12-23 15:27:27,475 INFO ctmc.perps.cli: perps paper desk starting (data in /home/runner/work/_temp/perps-smoke, stopping after 25 min, alerts off)
+2026-12-23 15:27:27,565 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-23 15:27:59,595 WARNING ctmc.perps.engine: perps: REST ZEC 5m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-23 15:28:04,601 WARNING ctmc.perps.engine: perps: REST ZEC 5m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-23 15:28:57,398 WARNING ctmc.perps.engine: perps: REST WIF 1m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-23 15:29:02,403 WARNING ctmc.perps.engine: perps: REST WIF 1m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-23 15:29:45,305 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-22)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0

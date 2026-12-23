@@ -1,0 +1,81 @@
+Perps paper desk · status · Wed Dec 23 07:52 PST (paper only)
+Store: /home/runner/work/_temp/perps-smoke/perps.sqlite
+Heartbeat: 0 s ago, fresh
+  version n/a · up 25 min · bar venue hyperliquid · paper True
+
+Books
+  book         equity     open  open risk  day net  trades  paused
+  -----------  ---------  ----  ---------  -------  ------  ------
+  base         $1,000.00  0     $0.00      +$0.00   0       -
+  loose        $1,008.91  1     $12.17     +$0.00   0       -
+  score70      $1,000.00  0     $0.00      +$0.00   0       -
+  score80      $1,000.00  0     $0.00      +$0.00   0       -
+  confirm      $1,000.00  0     $0.00      +$0.00   0       -
+  stop5m       $1,000.00  0     $0.00      +$0.00   0       -
+  retest       $1,000.00  0     $0.00      +$0.00   0       -
+  no_be        $1,000.00  0     $0.00      +$0.00   0       -
+  quick        $1,000.00  0     $0.00      +$0.00   0       -
+  ride         $1,000.00  0     $0.00      +$0.00   0       -
+  fixed10      $1,000.00  0     $0.00      +$0.00   0       -
+  conviction   $1,000.00  0     $0.00      +$0.00   0       -
+  scale        $1,000.00  0     $0.00      +$0.00   0       -
+  flat_events  $1,000.00  0     $0.00      +$0.00   0       -
+  night        $1,000.00  0     $0.00      +$0.00   0       -
+
+Market
+  BTC 46,641.00 · 1h +0.1% · 24h +2.1% · funding/8h +0.0100% · regime trend · ready
+  ETH 1,499.20 · 1h +0.2% · 24h +1.4% · funding/8h -0.0044% · regime n/a · ready
+  SOL 58.47 · 1h +0.1% · 24h +1.2% · funding/8h +0.0035% · regime range · ready
+  DOGE 0.05 · 1h +0.2% · 24h +2.0% · funding/8h +0.0084% · regime trend · ready
+  kPEPE 0.00 · 1h +0.8% · 24h -0.9% · funding/8h -0.0313% · regime range · ready
+  WIF 0.11 · 1h +0.9% · 24h +3.9% · funding/8h +0.0022% · regime chop · ready
+  FARTCOIN 0.06 · 1h -0.1% · 24h +3.5% · funding/8h +0.0100% · regime trend · ready
+  TRUMP 0.75 · 1h -0.2% · 24h +5.4% · funding/8h -0.0402% · regime n/a · ready
+  HYPE 66.24 · 1h +0.9% · 24h +1.6% · funding/8h -0.0037% · regime range · ready
+  ZEC 692.49 · 1h +0.0% · 24h +13.5% · funding/8h +0.0100% · regime n/a · ready
+  XRP 0.76 · 1h +0.5% · 24h +2.1% · funding/8h +0.0026% · regime trend · ready
+  NEAR 2.15 · 1h +0.4% · 24h +1.8% · funding/8h +0.0065% · regime range · ready
+  PUMP 0.00 · 1h +0.7% · 24h +1.8% · funding/8h +0.0100% · regime n/a · ready
+  ENA 0.12 · 1h +1.6% · 24h +4.3% · funding/8h +0.0100% · regime chop · ready
+  ONDO 0.16 · 1h +0.4% · 24h +2.0% · funding/8h +0.0073% · regime n/a · ready
+  WLD 0.25 · 1h +2.4% · 24h +4.2% · funding/8h -0.0566% · regime chop · ready
+
+Blocked for this run (a region refusal stays off until restart): {"binance": "blocked in this region (HTTP 451); skipped until restart"}
+
+Errors last hour 0 · loop lag 2 ms · decisions last hour 960 · CPU 1.4% · RSS 131 MB
+
+Feeds
+  source        kind          symbol    state  age     detail
+  ------------  ------------  --------  -----  ------  --------------------------------------------------------
+  binance       candles       -         FAIL   n/a     blocked in this region (HTTP 451); skipped until restart
+  hyperliquid   candles       -         ok     3 min   bar venue
+  hyperliquid   trades        BTC       ok     1 s     streaming
+  hyperliquid   trades        ETH       ok     0 s     streaming
+  hyperliquid   trades        SOL       ok     2 s     streaming
+  hyperliquid   trades        DOGE      ok     9 s     streaming
+  hyperliquid   trades        kPEPE     ok     0 s     streaming
+  hyperliquid   trades        WIF       ok     1 s     streaming
+  hyperliquid   trades        FARTCOIN  ok     14 s    streaming
+  hyperliquid   trades        TRUMP     ok     7 s     streaming
+  hyperliquid   trades        HYPE      ok     2 s     streaming
+  hyperliquid   trades        ZEC       ok     1 s     streaming
+  hyperliquid   trades        XRP       ok     1 s     streaming
+  hyperliquid   trades        NEAR      ok     2 s     streaming
+  hyperliquid   trades        PUMP      ok     12 s    streaming
+  hyperliquid   trades        ENA       ok     1 s     streaming
+  hyperliquid   trades        ONDO      ok     6 s     streaming
+  hyperliquid   trades        WLD       ok     4 s     streaming
+  hyperliquid   ctx           -         ok     3 s     polling
+  hyperliquid   book          -         ok     4 s     polling
+  hyperliquid   funding       -         ok     23 min  polling
+  binance       liquidations  -         FAIL   n/a     blocked in this region (HTTP 451); skipped until restart
+  bybit         liquidations  -         ok     11 s    connected for 1362 s
+  okx           liquidations  -         ok     4 s     connected for 1362 s
+  forexfactory  calendar      -         ok     23 min  2 high-impact USD events
+  rss           headlines     -         ok     3 min   3 of 3 feeds ok
+  polymarket    polymarket    -         ok     3 min   16 markets kept (200 read)
+
+Starts recorded: 1 (last Wed Dec 23 07:27 PST)
+
+Open positions
+  loose WLD long entry 0.2482 stop 0.2456 (stop_initial) · 10x · opened Wed Dec 23 07:45 PST
