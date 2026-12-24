@@ -7,7 +7,7 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **06 · Two speeds** | not deployed yet | see `config.yaml` | not started | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
+| **06 · Two speeds** | not deployed yet | `6737811` | not started | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
 | [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
@@ -90,6 +90,8 @@ started with no open trades on the same day, the only fair comparison.
   entries fall on the last candle of the test.
 - **These two months were a small loss for the 1-hour book** on these six coins and a gain for the 4-hour book.
   Two months of one book on six coins say nothing either way.
+- **Checking every 15 minutes is enough.** These backtests look for an entry every 15 minutes to save time; the VM
+  looks every minute. Run every minute, the 4-hour book made the same 13 trades and the same +$435.
 
 ### 05 · Long hold
 The intraday book is setup 04's, unchanged. New beside it is the `swing` book: built to hold a trade for days to
@@ -162,6 +164,19 @@ entries (score 60, a clearer trend). Re-entry and the 16 coins stay. The `loose`
   than setup 03 mainly because it trades less. [16-coin results](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51418121892)
 - **Lesson:** breakouts of the last hour's range are most of the trades and most of the loss. Stops and exits can't fix
   a weak entry, so entries are next.
+- **Entries, tested next:** four versions of this setup, each with stops at least 4 ATR away.
+
+| All 16 coins, after costs | Apr to May 2026 | Jun to Jul 2026 | Aug to Sep 2026 | Oct to Nov 2026 |
+|---|---|---|---|---|
+| With the 4 ATR stop only | 429 trades · -0.19R · **-$878** | 375 trades · -0.13R · **-$547** | 383 trades · +0.05R · **+$182** | 440 trades · -0.06R · **-$296** |
+| No breakout entries | 321 trades · -0.20R · **-$638** | 272 trades · -0.13R · **-$390** | 294 trades · +0.07R · **+$207** | 369 trades · -0.08R · **-$354** |
+| No breakout entries, score 45 | 366 trades · -0.22R · **-$802** | 326 trades · -0.12R · **-$448** | 341 trades · +0.01R · **-$39** | 416 trades · -0.09R · **-$466** |
+| Breakouts of the day's range | 413 trades · -0.19R · **-$849** | 374 trades · -0.15R · **-$670** | 379 trades · +0.04R · **+$139** | not finished: the run hit its time limit |
+
+- **None is profitable.** Every version lost in three of the four periods, before costs too. Without the breakout
+  entries the bot loses about the same on each trade and only trades less, so breakouts were not the problem: in
+  eight months of tests these intraday entries showed no edge. Nothing here was shipped.
+  [Results](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51453365555)
 
 ### 03 · Room to run
 Stops at least 2 ATR away (twice as far), a trailing stop that starts at 1.5R and stays 5 ATR behind the best price,
