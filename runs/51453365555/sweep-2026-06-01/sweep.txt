@@ -1,0 +1,8 @@
+
+## 2026-06-01 to 2026-08-01
+
+settings               trades   win%  R/trade        95% range    net $  before costs  cost R  avg win  avg loss  hold h  max dd
+stop4                     375  39.4%   -0.125   -0.30 to +0.05     -547          -343   0.080    +12.0     -10.2    14.3     611
+no_breakouts              272  38.8%   -0.127   -0.31 to +0.07     -390          -238   0.080    +12.9     -10.5    14.1     443
+no_breakouts_45           326  39.6%   -0.121   -0.29 to +0.07     -448          -269   0.079    +12.6     -10.6    14.3     581
+day_breakouts             374  38.6%   -0.149   -0.31 to +0.02     -670          -463   0.081    +11.7     -10.3    14.3     672
