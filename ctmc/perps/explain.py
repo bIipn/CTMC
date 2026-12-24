@@ -107,10 +107,11 @@ _LEVEL_WORDS = {"prior_day_high": "yesterday's high", "prior_day_low": "yesterda
                 "swing_5m_high": "the 5m swing high", "prior_week_high": "last week's high",
                 "prior_week_low": "last week's low", "week_open": "the week open", "month_open": "the month open",
                 "recent_high": "the recent high", "recent_low": "the recent low", "donchian": "the range edge",
-                "pullback": "the pullback extreme"}
+                "donchian_4h": "the 4h range edge", "pullback": "the pullback extreme"}
 _COMPONENTS = ("trend", "setup", "flow", "participation", "positioning", "context")
 _KIND_WORDS = {"breakout": "breakout", "pullback": "pullback", "reclaim": "reclaim", "donchian": "Donchian breakout",
-               "reentry": "re-entry"}
+               "reentry": "re-entry", "swing": "4h breakout"}
+_SHORT_RUNGS = 3          # the short text lists every leverage rung up to this many
 _REGIME_WORDS = {"trend": "trending", "range": "ranging", "chop": "choppy", "unknown": "of unknown regime"}
 
 
@@ -351,10 +352,14 @@ def _way(buffer: float) -> str:
 # --------------------------------------------------------------------------------------------- #
 # entries
 
-def _stop_rule(kind: str, side: str, basis: str) -> str:
+def _stop_rule(kind: str, side: str, basis: str, strat: Mapping | None = None) -> str:
     below = _side_word(side, "below", "above")
     low = _side_word(side, "low", "high")
     extreme = _side_word(side, "lowest low", "highest high")
+    if basis == "4h":                     # the swing kind's stop, the only one on this basis
+        mult = _f((strat or {}).get("swing_stop_atr"))
+        return f"{mult:g} ATR(4h) {below} the price at the decision" if mult else \
+            f"a multiple of ATR(4h) {below} the price at the decision"
     if basis == "5m":
         rules = {"breakout": f"0.2 ATR {below} the {extreme} of the last 3 decision bars",
                  "donchian": f"0.2 ATR {below} the {extreme} of the last 3 decision bars",
@@ -379,6 +384,10 @@ def _trigger_level(level_kind, side: str, strat: Mapping) -> str:
         return f"the {hours:g}h {_side_word(side, 'high', 'low')}" if hours else "the range edge"
     if level_kind == "pivot_1h":
         return f"the 1h pivot {_side_word(side, 'high', 'low')}"
+    if level_kind == "donchian_4h":
+        bars = _f(strat.get("swing_lookback"))
+        return (f"the {_side_word(side, 'highest high', 'lowest low')} of the "
+                f"{format(bars, 'g') + ' ' if bars else ''}four-hour bars before it")
     return _level_name(level_kind)
 
 
@@ -400,6 +409,9 @@ def _trigger_sentence(kind: str, side: str, level, level_kind, tf: str, strat: M
     if kind == "reentry":
         return (f"The last {side} was stopped out, and the {tf} bar closed back {above} its entry at {_px(level)} "
                 f"with the trend still on its side: a re-entry {side}.")
+    if kind == "swing":
+        return (f"The 4h bar closed {above} {_trigger_level('donchian_4h', side, strat)} at {_px(level)}: "
+                f"a 4h breakout {side}.")
     return f"A {kind or 'setup'} {side} triggered."
 
 
@@ -497,24 +509,35 @@ def explain_entry(decision: Decision, pos: Position, vcfg: Mapping, pcfg: Mappin
     bias_min = _f(strat.get("bias_min"))
     if bias is not None and side in ("long", "short"):
         with_trend = sign(side) * bias >= (bias_min or 0.0)
-        need = ("" if bias_min is None else
-                f"; a long needs {bias_min:+.2f} or more" if side == "long" else f"; a short needs {-bias_min:+.2f} or less")
-        chain.append(f"The higher timeframes lean {'up' if bias > 0 else 'down' if bias < 0 else 'nowhere'} "
-                     f"(bias {bias:+.2f}{need}), so the {side} {'goes with' if with_trend else 'goes against'} the "
-                     f"trend.")
+        lean = f"The higher timeframes lean {'up' if bias > 0 else 'down' if bias < 0 else 'nowhere'}"
+        if "bias" in ignore:              # a book that waives the bias warning has no such requirement
+            chain.append(f"{lean} (bias {bias:+.2f}; this book trades with or against them).")
+        else:
+            need = ("" if bias_min is None else
+                    f"; a long needs {bias_min:+.2f} or more" if side == "long" else f"; a short needs {-bias_min:+.2f} or less")
+            chain.append(f"{lean} (bias {bias:+.2f}{need}), so the {side} {'goes with' if with_trend else 'goes against'} "
+                         f"the trend.")
     regime = feat.get("regime") if isinstance(feat.get("regime"), str) else None
     if regime == "unknown":
         chain.append("The market regime was unclear at the decision.")
     elif regime:
         chain.append(f"The market read as {_REGIME_WORDS.get(regime, regime)} at the decision.")
     sc, mins = _f(getattr(decision, "score", None)), _f(strat.get("min_score"))
-    if sc is not None and mins is not None:
+    if mins is not None and mins <= 0:
+        chain.append(f"This book takes every {_KIND_WORDS.get(kind, kind)}: the score only ranks the coins that "
+                     f"signal together.")
+    elif sc is not None and mins is not None:
         chain.append(f"The score {sc:.1f} cleared this book's minimum of {mins:g}.")
     min_rr = _f(strat.get("min_rr"))
+    no_room_rule = min_rr is not None and min_rr <= 0
     if target is not None:
+        need = ("." if min_rr is None else " (this book has no room rule)." if no_room_rule
+                else f" (this book needs {min_rr:g}R).")
         chain.append(f"Room to {_level_name(target_kind) if target_kind else 'the next level'} at {_px(target)}: "
-                     f"{room:.1f}R" + (f" (this book needs {min_rr:g}R)." if min_rr is not None else ".")
+                     f"{room:.1f}R" + need
                      if room is not None else f"The next level ahead is {_px(target)}.")
+    elif no_room_rule:
+        chain.append("No level stands ahead within the history checked (open sky).")
     else:
         chain.append("No level stands ahead within the history checked (open sky), so the room check passed.")
     for code in ignored:
@@ -542,8 +565,8 @@ def explain_entry(decision: Decision, pos: Position, vcfg: Mapping, pcfg: Mappin
                           f"of the loss)")
     except (KeyError, TypeError, ValueError):
         pass
-    stop_txt = (f"Stop {_px(stop)}, {_pct(stop_dist)} from the fill: {_stop_rule(kind, side, basis)} ({basis} "
-                f"basis)")
+    stop_txt = (f"Stop {_px(stop)}, {_pct(stop_dist)} from the fill: {_stop_rule(kind, side, basis, strat)} "
+                f"({basis} basis)")
     floor_txt = "never closer than " + ", ".join(floor_bits) if floor_bits else "its floor"
     if found is not None and stop_dist is not None:
         if stop_dist > found * 1.1:
@@ -564,7 +587,10 @@ def explain_entry(decision: Decision, pos: Position, vcfg: Mapping, pcfg: Mappin
     rows, _ok = (_ladder(plan, side, sym, risk, costs, mmr, maxl) if plan is not None
                  else ([(f"{_x(lev)}: the plan's leverage", f"{_x(lev)}")], False))
     steps = [long for long, _ in rows]
-    compact = ", ".join(short for _, short in rows)
+    shorts = [short for _, short in rows]
+    if len(shorts) > _SHORT_RUNGS:        # a long ladder: how many rungs were passed over, the last one and the choice
+        shorts = [f"{len(shorts) - 2} higher rungs skipped"] + shorts[-2:]
+    compact = ", ".join(shorts)
     size.append(f"Leverage {_x(lev)}. " + "; ".join(steps) + ".")
     margin = _f(getattr(pos, "margin", None))
     notional = _f(meta.get("notional"))
@@ -576,17 +602,30 @@ def explain_entry(decision: Decision, pos: Position, vcfg: Mapping, pcfg: Mappin
     fees_est = _f(getattr(plan, "fees_est", None)) if plan is not None else None
     size.append(f"Planned loss {_usd(r_usd)} if the stop fills = 1R here, fees ({_usd(fees_est)}) and stop slippage "
                 f"included; modelled costs {_usd(cost_usd)} ({_pct(cost_r, 0)} of R).")
-    if target is not None:
+    be, trail_r = exits_cfg.get("breakeven_at_r"), _f(exits_cfg.get("trail_after_r"))
+    hold, hold_proven = exits_cfg.get("max_hold_h"), exits_cfg.get("max_hold_trailing_h")
+    rides = _f(be) is None and hold is None and hold_proven is None      # only the stop ends the trade
+    if target is not None and rides:
+        size.append(f"Next level {_px(target)} ({_level_name(target_kind) if target_kind else 'the next level'}): "
+                    f"this book takes no profit there, only the trailing stop ends the trade.")
+    elif target is not None:
         reward = abs(target - entry) * qty if entry and qty else None
         size.append(f"Target {_px(target)} ({_level_name(target_kind) if target_kind else 'the next level'}): about "
                     f"{_usd(reward)} before costs if reached; exits follow the book's breakeven and trail rules.")
     partial_px = _f(getattr(pos, "partial_px", None))
     if partial_px is not None:
         size.append(f"Partial: {_f(getattr(pos, 'partial_pct', 0.0)) * 100:.0f}% comes off at {_px(partial_px)}.")
-    be, trail_r = exits_cfg.get("breakeven_at_r"), _f(exits_cfg.get("trail_after_r"))
-    size.append(f"Management: breakeven {'at ' + format(be, 'g') + 'R' if _f(be) is not None else 'off'}, trail from "
-                f"{trail_r:g}R, max hold {exits_cfg.get('max_hold_h')} h (or {exits_cfg.get('max_hold_trailing_h')} h "
-                f"once proven)." if trail_r is not None else "Management: the book's exit rules.")
+    trail_mult, trail_tf = _f(exits_cfg.get("trail_atr_mult")), exits_cfg.get("trail_tf")
+    limit = ("no time limit" if hold is None and hold_proven is None
+             else f"max hold {hold} h (or {hold_proven} h once proven)")
+    if trail_r is None:
+        size.append("Management: the book's exit rules.")
+    elif rides and trail_mult is not None and exits_cfg.get("trail_mode") == "chandelier":
+        size.append(f"Management: no breakeven, the stop trails {trail_mult:g} ATR({trail_tf}) behind the best price "
+                    f"from {trail_r:g}R, {limit}.")
+    else:
+        size.append(f"Management: breakeven {'at ' + format(be, 'g') + 'R' if _f(be) is not None else 'off'}, trail "
+                    f"from {trail_r:g}R, {limit}.")
 
     head = (f"{side.upper() if isinstance(side, str) else 'n/a'} {sym} {_KIND_WORDS.get(kind, kind)} · {book} · "
             f"{_x(lev)}")

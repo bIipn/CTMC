@@ -56,7 +56,7 @@ _LIQ_WINDOWS = ((300, "5m"), (900, "15m"), (3600, "1h"), (21600, "6h"))
 _SHOCK_MULT, _SHOCK_BARS = 2.0, 5        # regime.price_shock: a 2 x ATR(15m) move over 5 closed 1m bars
 _SWING_SIDE = 2                          # swings: left = right = 2
 _SWING_BARS = 192                        # 15m bars searched for the latest swing: the last two days
-_EXIT_ATR_TFS = ("5m", "15m", "1h")
+_EXIT_ATR_TFS = ("5m", "15m", "1h", "4h")    # every timeframe an exits.trail_tf may name
 _TREND_READY = ("5m", "15m", "1h", "4h", "1d", "1w")   # the trend rows of the readiness table
 _LIQ_TOTALS = ("long_usd_5m", "short_usd_5m", "long_usd_15m", "short_usd_15m", "long_usd_1h",
                "short_usd_1h", "avg_15m_6h_long", "avg_15m_6h_short")
@@ -804,7 +804,7 @@ def htf_bias(trends: dict[str, TrendState], weights: dict[str, float]) -> tuple[
 
 def exit_inputs(bars: BarStore, symbol: str, event: dict | None = None, *,
                 pcfg: dict | None = None) -> ExitInputs:
-    """What the exit manager reads, from closed bars only (6.6): ATR(14) of 5m, 15m and 1h, the latest
+    """What the exit manager reads, from closed bars only (6.6): ATR(14) of 5m, 15m, 1h and 4h, the latest
     confirmed 15m swing (left = right = 2), the 1h trend direction, and the next event only from a real
     calendar. The caller computes it after the 1m bar is in the store, with the event state for
     bar.t + 60, so live and backtest read the same bars. The trend is strategy.flip_tf's

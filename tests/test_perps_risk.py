@@ -314,6 +314,35 @@ def test_stop_floor_counts_a_known_spread_and_ignores_a_bad_one():
         assert risk.stop_floor(entry, atr, "15m", BASE["strategy"], BASE["risk"], COSTS, spread_frac=bad) == plain
 
 
+def test_stop_floor_4h_needs_no_15m_atr_and_covers_the_costs():
+    """The swing basis: its stop is a multiple of ATR(4h), so only the noise and cost floors apply."""
+    entry = PRICES["ETH"]
+    want = max(BASE["risk"]["min_stop_pct"], config.cost_floor(COSTS, BASE["risk"]["max_cost_share"])) * entry
+    assert risk.stop_floor(entry, None, "4h", BASE["strategy"], BASE["risk"], COSTS) == pytest.approx(want, rel=1e-12)
+    assert risk.stop_floor(entry, 50.0, "4h", BASE["strategy"], BASE["risk"], COSTS) == pytest.approx(want, rel=1e-12)
+    wide = risk.stop_floor(entry, None, "4h", BASE["strategy"], BASE["risk"], COSTS, spread_frac=0.0004)
+    assert wide == pytest.approx(config.cost_floor(COSTS, BASE["risk"]["max_cost_share"], 0.0004) * entry, rel=1e-12)
+    assert risk.stop_floor(None, None, "4h", BASE["strategy"], BASE["risk"], COSTS) is None
+
+
+def test_widen_stop_leaves_a_wide_4h_stop_alone_and_floors_a_tight_one():
+    assert widen("long", 100.0, 92.5, None, basis="4h") == 92.5            # 3 x ATR(4h) away: far past the floor
+    assert widen("short", 100.0, 107.5, None, basis="4h") == 107.5
+    floor = risk.stop_floor(100.0, None, "4h", BASE["strategy"], BASE["risk"], COSTS)
+    assert widen("long", 100.0, 99.9, None, basis="4h") == pytest.approx(100.0 - floor)
+
+
+def test_plan_trade_takes_the_4h_stop_of_a_swing_setup():
+    price = PRICES["ETH"]
+    setup = Setup(symbol="ETH", side="long", ts=T0, kind="swing", trigger_id="ETH:long:swing:1", score=40.0,
+                  entry=price, stop=price * 0.92, stops={"4h": price * 0.92})
+    rcfg = dict(BASE["risk"], leverage_ladder=[10, 5, 3, 2, 1], max_loss_usd=20.0, min_notional_usd=100.0)
+    p = risk.plan_trade(setup, rcfg, COSTS, MMR["ETH"], MAXLEV["ETH"], basis="4h")
+    assert isinstance(p, Plan) and (p.basis, p.stop) == ("4h", price * 0.92)
+    assert p.leverage == 2 and p.planned_loss <= 20.0                     # $200 x 8.1% = $16.2; 3x would lose $24
+    assert plan(setup).code == "stop"                                     # a swing setup has no 15m stop
+
+
 @pytest.mark.parametrize("basis", ["1h", "", None, "15M", "5"])
 def test_stop_floor_unknown_basis_raises(basis):
     with pytest.raises(ValueError):

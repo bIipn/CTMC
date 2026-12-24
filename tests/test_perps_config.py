@@ -22,7 +22,7 @@ ROOT = Path(__file__).parents[1]
 COSTS = PERPS_DEFAULTS["costs"]
 # The registered books in order (spec section 4 table); section 7 fixes the list in advance.
 BOOKS = ("base", "loose", "score70", "score80", "confirm", "stop5m", "retest", "no_be", "quick", "ride",
-         "fixed10", "conviction", "scale", "flat_events", "night")
+         "fixed10", "conviction", "scale", "flat_events", "night", "swing")
 SECTIONS = ("risk", "strategy", "exits")
 
 
@@ -316,7 +316,7 @@ def test_every_configured_symbol_needs_a_positive_tick_and_liquidation_floor(pat
 
 def test_registered_books_match_the_spec_table():
     assert tuple(PERPS_DEFAULTS["variants"]) == BOOKS
-    assert len(BOOKS) == 15                         # a typo cannot add a sixteenth book
+    assert len(BOOKS) == 16                         # a typo cannot add a seventeenth book
     assert PERPS_DEFAULTS["variants"]["base"] == {}
 
 
@@ -326,7 +326,25 @@ def changes(pcfg: dict, name: str) -> dict:
     return {(s, k): book[s][k] for s in SECTIONS for k in book[s] if book[s][k] != base[s][k]}
 
 
-# Spec section 4: each book differs from base in exactly one way.
+# The long-hold book (spec section 4): its own slow strategy, not a variant of base. Every setting its rules
+# rest on is pinned, so retuning base never changes it. The rules come from research/long_hold.py.
+SWING = {
+    "strategy": {"kinds": ["swing"], "stop_basis": "4h", "min_score": 0, "min_rr": 0,
+                 "ignore_blockers": ["bias", "leader", "structure", "daily", "regime", "extension", "chase",
+                                     "funding"],
+                 "require_confirm": False, "min_volume_z": None, "hours_pt": None, "entry_mode": "market"},
+    "risk": {"size_mode": "fit_leverage", "margin_usd": 100.0,
+             "leverage_ladder": [10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.2, 1], "max_loss_usd": 20.0, "risk_by_score": [],
+             "min_notional_usd": 100.0, "liq_buffer": 2.0, "max_open_positions": 8, "max_same_direction": 8,
+             "cluster_risk_usd": 200.0, "daily_loss_usd": 400.0, "cooldown_after_loss_min": 0, "reentry_max": 0,
+             "losing_streak_pause": [3, 0]},
+    "exits": {"breakeven_at_r": None, "trail_mode": "chandelier", "trail_after_r": 0.1, "trail_atr_mult": 10.0,
+              "trail_tf": "4h", "min_trail_atr": 0.0, "min_trail_r": 1.0, "flip_tighten_atr": None,
+              "partial_at": None, "max_hold_h": None, "max_hold_trailing_h": None, "time_stop_h": None,
+              "event_policy": "hold"},
+}
+
+# Spec section 4: each book differs from base in exactly one way (swing: in every way listed above).
 DIFFERS = {
     "base": {},
     "loose": {("strategy", "ignore_blockers"): ["regime", "structure", "daily"], ("strategy", "min_score"): 55,
@@ -344,6 +362,8 @@ DIFFERS = {
     "scale": {("exits", "partial_at"): "level", ("exits", "be_after_partial"): True},
     "flat_events": {("exits", "event_policy"): "flatten"},
     "night": {("strategy", "hours_pt"): [0, 4]},
+    "swing": {(section, key): value for section, keys in SWING.items() for key, value in keys.items()
+              if PERPS_DEFAULTS[section][key] != value},
 }
 
 
@@ -370,9 +390,73 @@ def test_base_is_the_owners_method():
     assert strategy["breakout_lookback"] * TF_SECONDS[pcfg["decision_tf"]] == 3600
 
 
-def test_portfolio_limits_are_the_same_in_every_book():
+def test_portfolio_limits_are_the_same_in_every_book_but_swing():
     for book in variants(perps_section_config(None)):
-        assert (book["risk"]["cluster_risk_usd"], book["risk"]["daily_loss_usd"]) == (30.0, 45.0), book["name"]
+        want = (200.0, 400.0) if book["name"] == "swing" else (30.0, 45.0)
+        assert (book["risk"]["cluster_risk_usd"], book["risk"]["daily_loss_usd"]) == want, book["name"]
+
+
+# --- the long-hold book -----------------------------------------------------------------------------
+
+def test_the_swing_book_changes_base_in_the_ways_its_rules_need():
+    # the pinned values that happen to equal a default are not differences; all of these are
+    assert set(DIFFERS["swing"]) == {
+        ("strategy", "kinds"), ("strategy", "stop_basis"), ("strategy", "min_score"), ("strategy", "min_rr"),
+        ("strategy", "ignore_blockers"), ("risk", "leverage_ladder"), ("risk", "max_loss_usd"),
+        ("risk", "min_notional_usd"), ("risk", "max_open_positions"), ("risk", "max_same_direction"),
+        ("risk", "cluster_risk_usd"), ("risk", "daily_loss_usd"), ("risk", "cooldown_after_loss_min"),
+        ("risk", "losing_streak_pause"), ("exits", "breakeven_at_r"), ("exits", "trail_after_r"),
+        ("exits", "trail_atr_mult"), ("exits", "trail_tf"), ("exits", "min_trail_atr"), ("exits", "min_trail_r"),
+        ("exits", "flip_tighten_atr"), ("exits", "max_hold_h"), ("exits", "max_hold_trailing_h"),
+        ("exits", "event_policy")}
+
+
+RETUNED = {      # a base turned every way the swing book must not follow
+    "risk": {"size_mode": "fit_margin", "margin_usd": 250.0, "leverage_ladder": [25, 20, 10, 5, 3],
+             "max_loss_usd": 15.0, "risk_by_score": [[60, 10.0], [80, 15.0]], "min_notional_usd": 300.0,
+             "liq_buffer": 3.0, "max_open_positions": 2, "max_same_direction": 1, "cluster_risk_usd": 120.0,
+             "daily_loss_usd": 300.0, "cooldown_after_loss_min": 5, "reentry_max": 2,
+             "losing_streak_pause": [8, 15]},
+    "strategy": {"kinds": ["breakout", "pullback", "reclaim", "donchian"], "min_score": 70, "min_rr": 1.0,
+                 "ignore_blockers": ["daily"], "require_confirm": True, "min_volume_z": 0.5, "hours_pt": [6, 14],
+                 "entry_mode": "retest"},
+    "exits": {"breakeven_at_r": 2.0, "trail_mode": "swing", "trail_after_r": 1.5, "trail_atr_mult": 6.0,
+              "trail_tf": "1h", "min_trail_atr": 2.0, "min_trail_r": 0.5, "flip_tighten_atr": 3.0,
+              "partial_at": 2.0, "max_hold_h": 24, "max_hold_trailing_h": 96, "time_stop_h": 6,
+              "event_policy": "flatten"},
+}
+
+
+@pytest.mark.parametrize("section", [None, RETUNED], ids=["defaults", "retuned base"])
+def test_the_swing_book_keeps_its_own_rules_whatever_base_is_set_to(section):
+    pcfg = perps_section_config(section)
+    book = variant_config(pcfg, "swing")
+    for name, want in SWING.items():
+        assert {key: book[name][key] for key in want} == want, name
+    if section:                                     # the retuned base really differs in every pinned setting
+        base = variant_config(pcfg, "base")
+        assert not [(name, key) for name, want in SWING.items() for key in want if base[name][key] == want[key]]
+
+
+def test_config_yaml_may_still_retune_the_swing_book():
+    pcfg = perps_section_config({"variants": {"swing": {"exits": {"trail_atr_mult": 12.0}}}})
+    exits = variant_config(pcfg, "swing")["exits"]
+    assert (exits["trail_atr_mult"], exits["trail_tf"], exits["max_hold_h"]) == (12.0, "4h", None)
+
+
+def test_the_swing_kind_and_the_4h_stop_only_go_together():
+    # a swing setup carries the 4h stop and no other, and no other kind carries one: a book set to one
+    # without the other would refuse every setup it was meant to trade
+    rejected({"strategy": {"kinds": ["breakout", "swing"]}},
+             "perps setting strategy.kinds lists swing, whose only stop is the 4h one: set strategy.stop_basis to 4h")
+    rejected({"strategy": {"stop_basis": "4h"}},
+             "perps setting strategy.stop_basis 4h is the swing kind's stop: strategy.kinds must be [swing]")
+    rejected({"variants": {"swing": {"strategy": {"kinds": ["swing", "breakout"]}}}},
+             "perps setting variants.swing.strategy.stop_basis 4h is the swing kind's stop")
+    rejected({"variants": {"swing": {"strategy": {"stop_basis": "15m"}}}},
+             "perps setting variants.swing.strategy.kinds lists swing")
+    rejected({"variants": {"loose": {"strategy": {"kinds": ["breakout", "swing"]}}}},
+             "perps setting variants.loose.strategy.kinds lists swing")
 
 
 def test_variant_config_shape_and_independence():
@@ -401,7 +485,7 @@ def test_removing_an_unregistered_book_is_rejected_too():
 
 def test_pass_keys_are_the_spec_list():
     assert PASS_KEYS == frozenset({"min_score", "kinds", "require_confirm", "min_volume_z", "hours_pt",
-                                   "ignore_blockers", "entry_mode", "retest_minutes", "stop_basis"})
+                                   "ignore_blockers", "entry_mode", "retest_minutes", "stop_basis", "min_rr"})
 
 
 PASS_OVERRIDES = {
@@ -414,6 +498,7 @@ PASS_OVERRIDES = {
     "entry_mode": ({"strategy": {"entry_mode": "retest"}}, "retest"),
     "retest_minutes": ({"strategy": {"retest_minutes": 45}}, 45),
     "stop_basis": ({"strategy": {"stop_basis": "5m"}, "risk": {"max_cost_share": 0.45}}, "5m"),
+    "min_rr": ({"strategy": {"min_rr": 0}}, 0),     # the room a book asks for is its own filter
 }
 
 
@@ -431,7 +516,8 @@ def test_a_book_may_change_a_pass_level_strategy_key(key):
 
 @pytest.mark.parametrize("key, value", [
     ("bias_min", 0.5), ("trend_weights", {"1h": 4}), ("ema_fast", 10), ("chase_atr", 1.0),
-    ("weights", {"trend": 30}), ("min_rr", 3.0), ("stop_min_atr", 0.5), ("news_guard", "enforce"),
+    ("weights", {"trend": 30}), ("stop_min_atr", 0.5), ("news_guard", "enforce"),
+    ("swing_lookback", 20), ("swing_stop_atr", 2.0),     # every book reads the same 4h breakout and stop
     ("min_scor", 75),                               # a typo inside a book is refused as well
 ])
 def test_a_book_that_changes_the_shared_signal_is_rejected(key, value):
@@ -488,6 +574,41 @@ def test_book_overrides_are_validated_like_the_base(section, words):
     rejected(section, words)
 
 
+# --- long-hold exits --------------------------------------------------------------------------------
+
+def test_exits_take_a_4h_trail_and_a_switched_off_flip_rule():
+    exits = perps_section_config({"exits": {"trail_tf": "4h", "flip_tighten_atr": None}})["exits"]
+    assert (exits["trail_tf"], exits["flip_tighten_atr"]) == ("4h", None)
+    rejected({"exits": {"trail_tf": "1d"}}, "perps setting exits.trail_tf must be one of")
+    rejected({"exits": {"flip_tighten_atr": 0}}, "perps setting exits.flip_tighten_atr must be > 0")
+    rejected({"exits": {"trail_atr_mult": None}}, "perps setting exits.trail_atr_mult must be a finite number")
+
+
+# --- the 4h breakout (swing) ------------------------------------------------------------------------
+
+def test_swing_signal_defaults():
+    strategy = perps_section_config(None)["strategy"]
+    assert (strategy["swing_lookback"], strategy["swing_stop_atr"]) == (30, 3.0)
+    assert strategy["allowed_regimes"]["swing"] == ["trend", "range", "chop", "unknown"]
+    assert "swing" not in strategy["kinds"]                    # only a book that asks for it trades it
+
+
+@pytest.mark.parametrize("section, words", [
+    ({"strategy": {"swing_lookback": 1}}, "perps setting strategy.swing_lookback must be >= 2"),
+    ({"strategy": {"swing_lookback": 251}}, "perps setting strategy.swing_lookback must be <= 250"),
+    ({"strategy": {"swing_stop_atr": 0}}, "perps setting strategy.swing_stop_atr must be > 0"),
+    ({"strategy": {"swing_stop_atr": None}}, "perps setting strategy.swing_stop_atr must be a finite number"),
+    ({"strategy": {"swing_stop_atr": "3"}}, "perps setting strategy.swing_stop_atr must be a finite number"),
+], ids=["lookback", "lookback-long", "stop-zero", "stop-null", "stop-text"])
+def test_bad_swing_signal_settings_are_rejected(section, words):
+    rejected(section, words)
+
+
+def test_swing_stop_takes_any_positive_multiple():
+    for good in (0.5, 2, 4.5):
+        assert perps_section_config({"strategy": {"swing_stop_atr": good}})["strategy"]["swing_stop_atr"] == good
+
+
 # --- whole numbers ----------------------------------------------------------------------------------
 
 # Counts and minutes (spec section 4), each with a valid whole number other than its default.
@@ -497,6 +618,7 @@ WHOLE_NUMBERS = [
     (("risk", "cooldown_after_loss_min"), 45),
     (("strategy", "retest_minutes"), 20),
     (("strategy", "breakout_lookback"), 6),
+    (("strategy", "swing_lookback"), 20),
     (("strategy", "ema_fast"), 12),                 # EMA periods count bars
     (("strategy", "ema_slow"), 40),
     (("exits", "event_exit_min"), 10),

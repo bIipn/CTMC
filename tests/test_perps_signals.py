@@ -580,6 +580,131 @@ def test_donchian_with_a_hole_in_its_window_does_not_fire_and_no_bar_is_invented
     assert brk is not None and brk.level_kind == "asia_high"
 
 
+# --- swing: the 4h bar closes beyond the extreme of the 30 4h bars before it ------------------------------
+
+H4 = 4 * 3600
+LAST_4H = TS - H4                        # open of the 4h bar that closed at TS
+
+
+def swing_long(w: World | None = None, close: float = 100.5) -> World:
+    """The 4h bar that closed at TS ends above the high (100.25) of the 30 4h bars before it."""
+    w = w or World()
+    w.put("4h", LAST_4H, o=100.0, h=max(100.75, close), l=99.875, c=close)
+    return w
+
+
+def swing_short(w: World | None = None, close: float = 99.25) -> World:
+    """The 4h bar that closed at TS ends below the low (99.5) of the 30 4h bars before it."""
+    w = w or World()
+    w.put("4h", LAST_4H, o=100.0, h=100.125, l=99.0, c=close)
+    return w
+
+
+def test_swing_long_fires_when_the_4h_bar_closes_above_the_30_bar_high():
+    s = one(run(swing_long(), snap(price=100.5)), "long", "swing")
+    assert s is not None and s.ts == TS
+    assert (s.level, s.level_kind, s.trigger_id) == (100.25, "donchian_4h", "SOL:long:swing:100.25")
+
+
+def test_swing_long_close_on_the_high_does_not_fire():
+    assert run(swing_long(close=100.25), snap(price=100.25)) == []
+
+
+def test_swing_short_fires_below_the_30_bar_low():
+    s = one(run(swing_short(), snap_short(price=99.25)), "short", "swing")
+    assert s is not None and (s.level, s.level_kind, s.trigger_id) == (99.5, "donchian_4h", "SOL:short:swing:99.5")
+    assert run(swing_short(close=99.5), snap_short(price=99.5)) == []
+
+
+def test_swing_reads_exactly_the_bars_of_its_lookback():
+    older = swing_long().put("4h", LAST_4H - 31 * H4, h=101.0)        # one bar too old to count
+    assert one(run(older, snap(price=100.5)), "long", "swing").level == 100.25
+    oldest = swing_long().put("4h", LAST_4H - 30 * H4, h=101.0)       # the oldest bar of the 30
+    assert run(oldest, snap(price=100.5)) == []
+    newest = swing_long().put("4h", LAST_4H - H4, h=101.0)            # the bar right before the trigger bar
+    assert run(newest, snap(price=100.5)) == []
+    assert one(run(oldest, snap(price=100.5), cfg(swing_lookback=29)), "long", "swing").level == 100.25
+
+
+def test_swing_with_a_hole_in_its_4h_window_does_not_fire_and_no_bar_is_invented():
+    assert run(swing_long().drop("4h", LAST_4H - 7 * H4), snap(price=100.5)) == []
+    short = swing_long()
+    for t in sorted(short.rows["4h"])[:-30]:                           # the trigger bar and only 29 before it
+        short.drop("4h", t)
+    assert run(short, snap(price=100.5)) == []
+
+
+def test_swing_needs_the_4h_bar_that_just_closed():
+    w = swing_long().drop("4h", LAST_4H)                               # not closed yet: its last minute is missing
+    w.put("4h", LAST_4H - H4, o=100.0, h=100.75, l=99.875, c=100.5)    # the bar before it did break out
+    assert run(w, snap(price=100.5)) == []
+
+
+@pytest.mark.parametrize("late, fires", [(0, True), (300, True), (600, False), (3600, False)])
+def test_swing_fires_on_the_decision_bars_of_the_five_minutes_after_the_4h_close(late, fires):
+    # one late or missing minute must not lose a signal that comes once in four hours; the trigger id is
+    # the same on every one of these bars, so a book still acts on it once
+    w = swing_long(World(ts=TS + late))
+    s = one(run(w, snap(ts=float(TS + late), price=100.5)), "long", "swing")
+    assert (s is not None) == fires
+    if fires:
+        assert s.trigger_id == "SOL:long:swing:100.25" and s.ts == TS + late
+
+
+def test_swing_stop_is_three_4h_atrs_from_the_price_on_its_own_basis():
+    s = one(run(swing_long(), snap(price=100.5)), "long", "swing")
+    assert s.stops == {"4h": 93.0} and s.stop == 93.0                  # 100.5 - 3 x ATR(4h) 2.5
+    assert s.features["stop_pct"] == {"4h": 7.5 / 100.5}
+    assert s.atr == 0.625                                              # Setup.atr stays ATR(15m)
+    short = one(run(swing_short(), snap_short(price=99.25)), "short", "swing")
+    assert short.stops == {"4h": 106.75} and short.stop == 106.75
+    wide = one(run(swing_long(), snap(price=100.5), cfg(swing_stop_atr=4.0)), "long", "swing")
+    assert wide.stops == {"4h": 90.5}
+
+
+def test_swing_without_the_4h_atr_has_no_stop():
+    s = one(run(swing_long(), snap(price=100.5, atr=atr_without("4h"))), "long", "swing")
+    assert s.stops == {"4h": None} and s.stop is None and s.room_r == {"4h": None}
+    assert s.blockers["no_stop"] == "not enough history yet"
+    assert s.features["stop_pct"] == {"4h": None}
+
+
+def test_swing_room_is_measured_from_its_own_stop():
+    s = one(run(swing_long(), snap(price=100.5)), "long", "swing")
+    assert s.target == 102.5 and s.room_r == {"4h": 2.0 / 7.5}
+    assert s.reasons[7] == "0.2R of room to 102.50"
+
+
+def test_swing_reasons_name_the_4h_breakout():
+    s = one(run(swing_long(), snap(price=100.5)), "long", "swing")
+    assert s.reasons[1] == "4h closed above the 30-bar high 100.25"
+    assert s.reasons[2] == "Buyers took 58% of taker volume over 15m, CVD agrees"
+    assert s.components["setup"] == 0.4 and len(s.reasons) == 8
+    short = one(run(swing_short(), snap_short(price=99.25)), "short", "swing")
+    assert short.reasons[1] == "4h closed below the 30-bar low 99.50"
+
+
+def test_swing_is_allowed_in_every_regime_and_is_never_a_chase():
+    for regime in ("trend", "range", "chop", "unknown"):
+        s = one(run(swing_long(close=101.5), snap(price=101.5, regime=regime)), "long", "swing")
+        assert "regime" not in s.blockers and "chase" not in s.blockers      # 2 ATR(15m) past the level
+
+
+def test_the_other_kinds_keep_their_two_bases_next_to_a_swing():
+    setups = run(swing_long(breakout_long()))
+    kinds = [x.kind for x in setups]
+    assert kinds[0] == "breakout" and kinds[-1] == "swing" and kinds.count("swing") == 1
+    for x in setups:
+        bases = {"4h"} if x.kind == "swing" else {"15m", "5m"}
+        assert set(x.stops) == set(x.room_r) == set(x.features["stop_pct"]) == bases
+
+
+def test_strategy_refuses_a_swing_lookback_that_is_not_a_whole_number_of_bars():
+    for bad in (0, -3, 2.5, True, "30", None):
+        with pytest.raises(ValueError, match="swing_lookback"):
+            Strategy(cfg(swing_lookback=bad), RCFG, COSTS)
+
+
 # --- bars, gaps and history ---------------------------------------------------------------------------
 
 def test_no_trigger_bar_or_previous_bar_means_no_setup():
@@ -1340,7 +1465,7 @@ def test_output_order_is_long_before_short_then_the_kind_order():
     rc = setups[-1]
     assert (rc.level, rc.level_kind) == (100.75, "prior_day_high")
     assert {"bias", "structure"} <= set(rc.blockers)                   # blocked, still returned
-    assert list(SETUP_KINDS) == ["breakout", "pullback", "reclaim", "donchian", "reentry"]
+    assert list(SETUP_KINDS) == ["breakout", "pullback", "reclaim", "donchian", "reentry", "swing"]
 
 
 def test_evaluate_is_deterministic():
@@ -1422,6 +1547,36 @@ BASE = book("base")
 
 def test_a_clean_setup_passes():
     assert passes_variant(mk(), snap(), BASE, TZ) is None
+
+
+def mk_swing(**kw) -> Setup:
+    """A 4h breakout as Strategy._swing builds it: the 4h stop only, a low score, little room."""
+    base = dict(kind="swing", trigger_id="SOL:long:swing:100.25", score=22.0, entry=100.5, stop=93.0,
+                stops={"4h": 93.0}, room_r={"4h": 0.27}, level=100.25, level_kind="donchian_4h")
+    base.update(kw)
+    return mk(**base)
+
+
+def test_the_swing_book_takes_every_4h_breakout_and_nothing_else():
+    swing = book("swing")
+    assert passes_variant(mk_swing(), snap(), swing, TZ) is None              # score 22 and 0.27R of room: taken
+    filters = {code: f"sentence for {code}" for code in FILTER_BLOCKERS}
+    assert passes_variant(mk_swing(blockers=filters), snap(), swing, TZ) is None      # the study had no filter
+    assert passes_variant(mk_swing(room_r={"4h": math.inf}, target=None), snap(), swing, TZ) is None
+    assert passes_variant(mk(), snap(), swing, TZ) == Reject("kind", "breakout setups are not traded by this book")
+    assert passes_variant(mk(kind="reentry"), snap(), swing, TZ) == Reject("stop", "no stop for this basis")
+
+
+def test_no_book_lets_the_swing_book_skip_a_safety_blocker():
+    for code in SAFETY_BLOCKERS:
+        got = passes_variant(mk_swing(blockers={code: f"sentence for {code}"}), snap(), book("swing"), TZ)
+        assert got == Reject(code, f"sentence for {code}")
+
+
+@pytest.mark.parametrize("name", [n for n in PCFG["variants"] if n != "swing"])
+def test_every_other_book_leaves_a_4h_breakout_alone(name):
+    got = passes_variant(mk_swing(score=99.0, room_r={"4h": math.inf}, target=None), snap(), book(name), TZ)
+    assert got == Reject("kind", "swing setups are not traded by this book")
 
 
 def test_safety_blockers_come_first_in_the_spec_order_and_cannot_be_ignored():

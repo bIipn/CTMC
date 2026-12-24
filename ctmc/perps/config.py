@@ -21,7 +21,7 @@ LIQ_VENUES: tuple[str, ...] = ("binance", "bybit", "okx")
 # only change how it filters and enters, never how setups are found or scored.
 PASS_KEYS: frozenset[str] = frozenset({
     "min_score", "kinds", "require_confirm", "min_volume_z", "hours_pt", "ignore_blockers",
-    "entry_mode", "retest_minutes", "stop_basis"})
+    "entry_mode", "retest_minutes", "stop_basis", "min_rr"})
 
 PERPS_DEFAULTS: dict = {
     "enabled": True,
@@ -100,13 +100,17 @@ PERPS_DEFAULTS: dict = {
         "ema_slow": 50,
         "allowed_regimes": {"breakout": ["trend"], "pullback": ["trend"],
                             "reclaim": ["trend", "range"], "donchian": ["trend", "range"],
-                            "reentry": ["trend", "range", "unknown"]},
+                            "reentry": ["trend", "range", "unknown"],
+                            "swing": ["trend", "range", "chop", "unknown"]},
         "breakout_lookback_h": 4,               # level breakouts: Donchian of the last 4 hours
         "base_max_atr": 2.5,                    # a Donchian level needs a base no wider than this x ATR(1h)
         "breakout_lookback": 12,                # donchian kind: decision bars (12 x 5m = the last hour)
+        "swing_lookback": 30,                   # swing kind: a 4h bar closes beyond the extreme of this many 4h
+                                                # bars before it (30 x 4h = five days)
+        "swing_stop_atr": 3.0,                  # ... and its stop sits this many ATR(4h) from the price
         "chase_atr": 0.75,                      # a breakout entry further than this x ATR(15m) past the level is a chase
         "trigger_ttl_h": 4,                     # a used trigger id re-arms after this long
-        "stop_basis": "15m",                    # 15m | 5m
+        "stop_basis": "15m",                    # 15m | 5m | 4h (4h: the swing kind's stop, the only kind with one)
         "stop_min_atr": 1.0,                    # noise floor for 15m stops, in ATR(15m)
         "max_extension_atr": 2.5,               # blocked when stretched this far past the 24h VWAP in the trade's direction, in ATR(1h)
         "min_rr": 2.0,                          # room to the next level, in multiples of the stop distance
@@ -138,10 +142,11 @@ PERPS_DEFAULTS: dict = {
         "trail_mode": "chandelier",             # chandelier | swing
         "trail_after_r": 1.0,
         "trail_atr_mult": 3.0,                  # chandelier distance in ATR(trail_tf)
-        "trail_tf": "15m",
+        "trail_tf": "15m",                      # 5m | 15m | 1h | 4h
         "min_trail_atr": 1.5,                   # chandelier floor in ATR(15m)
         "min_trail_r": 0.75,                    # chandelier floor in R
-        "flip_tighten_atr": 1.0,                # distance after the 1h trend turns against the position
+        "flip_tighten_atr": 1.0,                # distance after the 1h trend turns against the position;
+                                                # None = a trend turn changes nothing
         "partial_at": None,                     # None | "level" (the setup's target) | a number of R
         "partial_pct": 0.5,
         "partial_fallback_r": 2.0,              # partial_at "level" with no target (open sky): take it at this many R
@@ -181,6 +186,30 @@ PERPS_DEFAULTS: dict = {
         "scale": {"exits": {"partial_at": "level", "partial_pct": 0.5, "be_after_partial": True}},
         "flat_events": {"exits": {"event_policy": "flatten"}},
         "night": {"strategy": {"hours_pt": [0, 4]}},
+        # The long-hold book: its own slow strategy, not a variant of base. It buys a 4h close above the
+        # highest high of the 30 4h bars before it (and sells the mirror), puts the stop 3 ATR(4h) away and
+        # then only trails it 10 ATR(4h) behind the best price: no breakeven, no time limit, no exit on a
+        # trend turn or an event, so a trade lasts days to months. The size is $100 of margin at the highest
+        # rung whose loss at the stop fits $20, up to 8 trades at once. Every setting these rules rest on is
+        # pinned here, so retuning base never changes this book. Where the rules come from, and what they
+        # did over six years of history: research/long_hold.py and setups/README.md.
+        "swing": {
+            "strategy": {"kinds": ["swing"], "stop_basis": "4h", "min_score": 0, "min_rr": 0,
+                         "ignore_blockers": ["bias", "leader", "structure", "daily", "regime", "extension",
+                                             "chase", "funding"],
+                         "require_confirm": False, "min_volume_z": None, "hours_pt": None,
+                         "entry_mode": "market"},
+            "risk": {"size_mode": "fit_leverage", "margin_usd": 100.0,
+                     "leverage_ladder": [10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.2, 1], "max_loss_usd": 20.0,
+                     "risk_by_score": [], "min_notional_usd": 100.0, "liq_buffer": 2.0,
+                     "max_open_positions": 8, "max_same_direction": 8,
+                     "cluster_risk_usd": 200.0, "daily_loss_usd": 400.0,      # above 8 x $20: the 8 slots are the limit
+                     "cooldown_after_loss_min": 0, "reentry_max": 0, "losing_streak_pause": [3, 0]},
+            "exits": {"breakeven_at_r": None, "trail_mode": "chandelier", "trail_after_r": 0.1,
+                      "trail_atr_mult": 10.0, "trail_tf": "4h", "min_trail_atr": 0.0, "min_trail_r": 1.0,
+                      "flip_tighten_atr": None, "partial_at": None, "max_hold_h": None,
+                      "max_hold_trailing_h": None, "time_stop_h": None, "event_policy": "hold"},
+        },
     },
     "report": {
         "chart": True,
@@ -510,9 +539,20 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     _num(strategy["breakout_lookback_h"], f"{where}strategy.breakout_lookback_h", 0, 24, strict_lo=True)
     _num(strategy["base_max_atr"], f"{where}strategy.base_max_atr", 0, strict_lo=True)
     _int(strategy["breakout_lookback"], f"{where}strategy.breakout_lookback", 2)
+    # At most 250: a start seeds 300 closed 4h bars, and a longer window could not fire until more had closed.
+    _int(strategy["swing_lookback"], f"{where}strategy.swing_lookback", 2, 250)
+    _num(strategy["swing_stop_atr"], f"{where}strategy.swing_stop_atr", 0, strict_lo=True)
     _num(strategy["chase_atr"], f"{where}strategy.chase_atr", 0, strict_lo=True)
     _num(strategy["trigger_ttl_h"], f"{where}strategy.trigger_ttl_h", 0, strict_lo=True)
     _choice(strategy["stop_basis"], f"{where}strategy.stop_basis", STOP_BASES)
+    # A swing setup carries the 4h stop and no other, and no other kind carries one: a book set to one
+    # without the other would refuse every setup it was meant to trade ("no stop for this basis").
+    if strategy["stop_basis"] == "4h" and strategy["kinds"] != ["swing"]:
+        raise ValueError(f"perps setting {where}strategy.stop_basis 4h is the swing kind's stop: "
+                         f"{where}strategy.kinds must be [swing]")
+    if strategy["stop_basis"] != "4h" and "swing" in strategy["kinds"]:
+        raise ValueError(f"perps setting {where}strategy.kinds lists swing, whose only stop is the 4h one: "
+                         f"set {where}strategy.stop_basis to 4h")
     _num(strategy["stop_min_atr"], f"{where}strategy.stop_min_atr", 0)
     _num(strategy["max_extension_atr"], f"{where}strategy.max_extension_atr", 0, strict_lo=True)
     _num(strategy["min_rr"], f"{where}strategy.min_rr", 0)
@@ -544,10 +584,11 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
         if not isinstance(exits[key], bool):
             raise ValueError(f"perps setting {where}exits.{key} must be true or false")
     _choice(exits["trail_mode"], f"{where}exits.trail_mode", ("chandelier", "swing"))
-    for key in ("trail_after_r", "trail_atr_mult", "min_trail_r", "flip_tighten_atr"):
+    for key in ("trail_after_r", "trail_atr_mult", "min_trail_r"):
         _num(exits[key], f"{where}exits.{key}", 0, strict_lo=True)
+    _num(exits["flip_tighten_atr"], f"{where}exits.flip_tighten_atr", 0, allow_none=True, strict_lo=True)
     _num(exits["min_trail_atr"], f"{where}exits.min_trail_atr", 0)
-    _choice(exits["trail_tf"], f"{where}exits.trail_tf", ("5m", "15m", "1h"))
+    _choice(exits["trail_tf"], f"{where}exits.trail_tf", ("5m", "15m", "1h", "4h"))
     partial_at = exits["partial_at"]
     if partial_at not in (None, "level"):
         _num(partial_at, f"{where}exits.partial_at", 0, strict_lo=True)

@@ -14,11 +14,13 @@ HYPE, ZEC, XRP, NEAR, PUMP, ENA, ONDO and WLD, chosen from Hyperliquid's busiest
   under $850 gets another $1,000 of paper money (`risk.refill_below_usd`). The report lists refills separately
   and never counts them as profit.
 - **Easy entry.** Score 45, 1.0R of room, breakouts allowed in a range, and unknown taker flow does not block.
+- **A long-hold book beside it.** The `swing` book trades 4-hour breakouts and holds them for days to months
+  behind a far trailing stop, in its own $1,000 paper account ([The long-hold book](#the-long-hold-book)).
 
 These settings gather data; they have not shown a profit. Trading this often also pays far more in fees.
 
 The hourly Telegram message is the chart, then a short
-text: base equity, open positions, the last hour's closes, and the hour's eight biggest movers. Several books trade the same signals in separate simulated accounts, each differing from
+text: base equity, open positions, the last hour's closes, the long-hold book's open trades, and the hour's eight biggest movers. Several books trade the same signals in separate simulated accounts, each differing from
 `base` in one setting, so a difference in results has one cause. A shadow run follows every setup, taken or
 not, so each filter's value can be measured. A backtester replays history through the same code, and the
 hourly Telegram desk report (the `checkin` service) shows the results.
@@ -186,7 +188,7 @@ why a waiting order never filled. Nothing here is a real order.
   (`--days 3` for more, `--book loose` for one book); on the VM, `docker compose exec perps python -m ctmc
   perps journal`. Files older than 90 days are deleted once a day, and a day file stops taking skip lines
   at 16 MB, so the volume cannot fill the disk.
-- **Telegram**: each open and close of a book in `alerts.trade_books` (base) is one line. The plain-English
+- **Telegram**: each open and close of a book in `alerts.trade_books` (base and swing) is one line. The plain-English
   why stays in the journal. `perps.alerts.explain: true` puts the short explanation back under the ping.
 - **Backtests**: `journal.md` in the report folder holds the same explanations for every book of the run,
   plus an hourly roll-up of the skips and the run's skip totals by code.
@@ -254,6 +256,43 @@ The setup trading now lives in `config.yaml`: first stops at least three 15m ATR
 behind the best price once a trade is up 1.5R, winners held up to four days, up to two re-entries in a row after a
 stop-out while the trend still holds, and only entries with a score of 60 and a clear trend. Every setup it replaced is in [`setups/`](../setups/README.md) with
 its settings, dates and results, and can be run again on GitHub.
+
+## The long-hold book
+
+The `swing` book is built to hold a trade for days to months. It has its own $1,000 of paper money and its own
+rules, pinned in `ctmc/perps/config.py`, so retuning the intraday books in `config.yaml` never changes it
+(`variants: {swing: {...}}` there still can).
+
+| | |
+|---|---|
+| Entry | A 4-hour candle closes above the highest high of the 30 candles before it (long), or below their lowest low (short). Every such breakout is taken, with or against the bigger trend. |
+| Stop | Three 4h ATRs from the price: about 8% away on a typical trade. |
+| Size | $100 of margin at the highest of 10x, 8x, 6x, 5x, 4x, 3x, 2.5x, 2x, 1.5x, 1.2x and 1x that keeps the planned loss within $20. A far stop means low leverage: 2x is typical. |
+| Exit | Only the trailing stop, ten 4h ATRs behind the best price. No profit target, no move to breakeven, no time limit, no exit before news or on a trend flip. |
+| Limits | 8 trades at once, one per coin. No cooldown, no re-entry and no losing-streak pause: the next 4-hour breakout is the way back in. |
+
+What still stops an entry: a stale or incomplete feed, a coin without enough history, the pause around scheduled
+US releases, a liquidation cascade, a stop too wide even for 1x (about 20% away), a trade already open on that
+coin, and a full book. A signal refused for the feed, the history, the release pause or a cascade is tried again
+every minute for five minutes after the 4-hour close; one refused for another reason is dropped.
+
+In Telegram its trades read like the others, with the book named and long holds in days:
+
+```text
+🟢 LONG SOL 2x · swing · entry 150.03 · stop 137.59 (-$16.86) · liq 76.94
+✅ CLOSED SOL long · swing · +$52.27 (+3.1R) · trailing stop · held 12d 4h
+```
+
+and the hourly text has its own block:
+
+```text
+Long holds · equity $1,068.13 · 2 open · closed so far +$12.40
+🟢 SOL long 2x · +$52.08 · open 5d 3h · stop 171.20
+🔴 ETH short 1.5x · +$3.65 · open 9h10m · stop 3,941.00
+```
+
+Expect about a dozen trades a month, most of them small losses, and the profit from a few long runs. The study
+behind the rules, with its numbers and its limits, is in [`setups/README.md`](../setups/README.md).
 
 ## Reading the desk report and `perps status`
 

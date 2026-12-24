@@ -21,8 +21,8 @@ from ctmc.perps.bars import BarSeries, BarStore, align, tf_end
 from ctmc.perps.indicators import adx, buy_ratio, cvd_divergence, ema_last, swing_points, wick_profile
 from ctmc.perps.levels import (Level, breakout_levels, prior_day, round_tick, shared_asia_range,
                                target_levels)
-from ctmc.perps.models import (FILTER_BLOCKERS, SAFETY_BLOCKERS, SETUP_KINDS, SIDES, STOP_BASES, TF_SECONDS,
-                               Reject, Setup, Snapshot, TrendState, sign)
+from ctmc.perps.models import (FILTER_BLOCKERS, SAFETY_BLOCKERS, SETUP_KINDS, SIDES, TF_SECONDS, Reject, Setup,
+                               Snapshot, TrendState, sign)
 from ctmc.perps.regime import recent_failed_breakout
 from ctmc.perps.risk import stop_floor
 
@@ -34,11 +34,15 @@ _COMPONENTS = ("trend", "setup", "flow", "participation", "positioning", "contex
 _STALE_WORDS = {"trades": "trades", "bar_1m": "1m bars", "gap": "a hole in the 1m bars",
                 "venue_switch": "the bar venue just switched"}
 _BREAKOUT_KINDS = ("breakout", "donchian", "reentry")
+_FLOW_KINDS = _BREAKOUT_KINDS + ("swing",)       # kinds whose flow is the 15m taker ratio and the CVD slope
 _VOLUME_KINDS = ("breakout", "donchian", "reclaim")
 _LEVEL_BONUS = frozenset({"prior_day_high", "prior_day_low", "pivot_1h"})
 _DEFAULT_KINDS = ("breakout", "pullback", "reclaim")
 _DEFAULT_ALLOWED = {"breakout": ["trend"], "pullback": ["trend"], "reclaim": ["trend", "range"],
                     "donchian": ["trend", "range"]}
+_BASES = ("15m", "5m")          # the stop bases of every kind but swing, the default first
+_H4 = "4h"                      # the swing kind's bars, and its one stop basis
+_H4_GRACE_S = 300               # a swing trigger is read on the decision bars this long after its 4h close
 _ROOM_UNKNOWN = "room unknown: not enough history for the levels ahead"
 _EVENT_UNKNOWN = "event calendar unknown: no new entries until it is known"
 _EVENT_TAIL = "no new entries around high-impact releases"
@@ -242,6 +246,18 @@ def _floored(s: int, entry: float, stop: float, floor: float) -> float:
     return out
 
 
+def _bases(kind: str) -> tuple[str, ...]:
+    """The stop bases a setup of this kind carries, the default first."""
+    return (_H4,) if kind == "swing" else _BASES
+
+
+def _whole_bars(scfg, key: str, default: int) -> int:
+    value = _map(scfg).get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"strategy.{key} must be a whole number of bars >= 1, got {value!r}")
+    return value
+
+
 def _lookback_bars(scfg, step: int) -> int:
     """strategy.breakout_lookback_h as whole decision bars, counted as levels.breakout_levels counts them,
     so the base is judged on exactly the bars that made the Donchian level."""
@@ -293,6 +309,7 @@ class _Ctx:
         atr = _map(snap.atr)
         self.atr15 = _pos(atr.get("15m"))
         self.atr1h = _pos(atr.get("1h"))
+        self.atr4h = _pos(atr.get(_H4))
         self.atrD = _pos(atr.get(self.D))
         self.price = _pos(snap.price)
         self.vwap = _pos(snap.vwap_24h)
@@ -328,6 +345,24 @@ class _Ctx:
         them is missing (a hole is never bridged)."""
         rows = [self.dmap.get(end - i * self.step) for i in range(n - 1, -1, -1)]
         return None if n < 1 or any(b is None for b in rows) else rows
+
+    def h4_window(self) -> list | None:
+        """The 4h bar that closed at the last 4h boundary and the swing_lookback bars before it, oldest
+        first. None when that boundary is more than the grace behind the decision, when the bar has not
+        closed, or when any bar of the window is missing (a hole is never bridged)."""
+        def make():
+            end = align(self.ts, _H4)
+            if self.ts - end > _H4_GRACE_S:
+                return None
+            n, step = self.strat.swing_lookback + 1, TF_SECONDS[_H4]
+            rows = self.bars.closed(self.symbol, _H4, n, until=end)
+            if len(rows) != n:
+                return None
+            for i, b in enumerate(rows):
+                if _bar_time(b) != end - (n - i) * step or not _bar_ok(b):
+                    return None
+            return rows
+        return self._cached("h4_window", make)
 
     @property
     def m15(self) -> list:
@@ -513,10 +548,8 @@ class Strategy:
         self.costs = costs
         self.decision_tf = decision_tf
         self.step = TF_SECONDS[decision_tf]
-        lookback = _map(strategy_cfg).get("breakout_lookback", 12)
-        if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback < 1:
-            raise ValueError(f"strategy.breakout_lookback must be a whole number of bars >= 1, got {lookback!r}")
-        self.lookback = lookback
+        self.lookback = _whole_bars(strategy_cfg, "breakout_lookback", 12)
+        self.swing_lookback = _whole_bars(strategy_cfg, "swing_lookback", 30)
         self.pullback_tf = _map(strategy_cfg).get("pullback_trend_tf", "1h")
         self.wick_tf = _map(strategy_cfg).get("wick_tf", "15m")
         self.reclaim_wick = _num(_map(strategy_cfg).get("reclaim_wick"))
@@ -537,7 +570,7 @@ class Strategy:
         out: list[Setup] = []
         for side in SIDES:
             fired = [t for t in (self._breakout(c, side), self._pullback(c, side), self._reclaim(c, side),
-                                 self._donchian(c, side)) if t is not None]
+                                 self._donchian(c, side), self._swing(c, side)) if t is not None]
             if fired:
                 targets = target_levels(bars, c.symbol, c.ts_setup, side, decision_tf=self.decision_tf)
                 out.extend(self._setup(c, side, trig, targets) for trig in fired)
@@ -655,6 +688,20 @@ class Strategy:
             return None
         return _Trigger("donchian", edge, "donchian")
 
+    def _swing(self, c: _Ctx, side: str) -> _Trigger | None:
+        """The 4h bar that just closed ended beyond the extreme of the swing_lookback 4h bars before it
+        (all present): the entry of the long-hold book. It is read on every decision bar of the five
+        minutes after that close, so one late or missing minute does not lose a signal that comes once in
+        four hours; the trigger id is the same on each of them, so a book still acts on it once."""
+        win = c.h4_window()
+        if win is None:
+            return None
+        s, last = sign(side), win[-1]
+        edge = max(x.h for x in win[:-1]) if side == "long" else min(x.l for x in win[:-1])
+        if not s * (last.c - edge) > 0:
+            return None
+        return _Trigger("swing", edge, "donchian_4h")
+
     # --- one setup ----------------------------------------------------------------------------------
 
     def _setup(self, c: _Ctx, side: str, trig: _Trigger, targets: list[Level] | None) -> Setup:
@@ -680,9 +727,8 @@ class Strategy:
             "funding_8h": _num(c.snap.funding_8h),
             "regime": c.snap.regime if isinstance(c.snap.regime, str) else None,
             "spread_frac": _num(c.snap.spread_frac),
-            "stop_pct": {basis: (abs(entry - stops[basis]) / entry
-                                 if entry is not None and stops[basis] is not None else None)
-                         for basis in STOP_BASES},
+            "stop_pct": {basis: (abs(entry - stop) / entry if entry is not None and stop is not None else None)
+                         for basis, stop in stops.items()},
             "level": trig.level, "level_kind": trig.level_kind,
             "leader": dict(c.snap.leader) if _map(c.snap.leader) else None, "wick": trig.wick or None,
             "cascade": c.snap.cascade if isinstance(c.snap.cascade, bool) else None,
@@ -693,7 +739,7 @@ class Strategy:
         return Setup(
             symbol=c.symbol, side=side, ts=float(c.ts_setup), kind=trig.kind,
             trigger_id=f"{c.symbol}:{side}:{trig.kind}:{round_tick(trig.level, c.symbol, scfg)}",
-            score=score, entry=entry, stop=stops["15m"], stops=stops,
+            score=score, entry=entry, stop=stops[_bases(trig.kind)[0]], stops=stops,
             target=target.px if target is not None else None, room_r=room, level=trig.level,
             level_kind=trig.level_kind, atr=c.atr15, coverage=_num(c.snap.coverage), components=components,
             reasons=reasons, blockers=self._blockers(c, side, trig, targets, why_no_stop, ext),
@@ -702,12 +748,15 @@ class Strategy:
     # --- stops and room -----------------------------------------------------------------------------
 
     def _stops(self, c: _Ctx, side: str, trig: _Trigger) -> tuple[dict[str, float | None], str | None]:
-        """Both bases, and why the default (15m) basis has no stop, when it has none."""
+        """A stop for each basis the kind has, and why its default basis has no stop, when it has none."""
         s = sign(side)
-        stops: dict[str, float | None] = {basis: None for basis in STOP_BASES}
+        stops: dict[str, float | None] = {basis: None for basis in _bases(trig.kind)}
         entry = c.price
         if entry is None:
             return stops, "no stop: price unknown"
+        if trig.kind == "swing":
+            stops[_H4], why = self._stop_4h(c, s, entry)
+            return stops, why
         why = None
         atr = c.atr15
         if atr is None:
@@ -738,6 +787,20 @@ class Strategy:
         stops["5m"] = self._stop_5m(c, side, trig, entry)
         return stops, why
 
+    def _stop_4h(self, c: _Ctx, s: int, entry: float) -> tuple[float | None, str | None]:
+        """The swing stop: swing_stop_atr x ATR(4h) from the price, never closer than the 4h floor (the
+        noise and cost floors). With the stop, or why there is none."""
+        if c.atr4h is None:
+            return None, "not enough history yet"
+        floor = stop_floor(entry, None, _H4, self.strategy_cfg, self.risk_cfg, self.costs, c.snap.spread_frac)
+        if floor is None:
+            return None, "not enough history yet"
+        away = _cfg_num(self.strategy_cfg, "swing_stop_atr", 3.0) * c.atr4h
+        stop = _floored(s, entry, entry - s * away, floor)
+        if not stop > 0:
+            return None, "no stop: the stop would sit at or below zero"
+        return stop, None
+
     def _stop_5m(self, c: _Ctx, side: str, trig: _Trigger, entry: float) -> float | None:
         """The stop5m basis: decision-bar extremes and ATR(D), floored at min_stop_pct x entry only
         (settings validation keeps min_stop_pct at or above every 5m-basis book's cost floor)."""
@@ -765,14 +828,13 @@ class Strategy:
         None without enough history, without a price or for a basis without a stop."""
         s = sign(side)
         entry = c.price
-        room: dict[str, float | None] = {basis: None for basis in STOP_BASES}
+        room: dict[str, float | None] = {basis: None for basis in stops}
         if targets is None or entry is None:
             return None, room
         # Without ATR(1h) there is no buffer: a level next to entry then caps the room (never widens it).
         edge = entry + s * 0.1 * c.atr1h if c.atr1h is not None else entry
         target = next((lv for lv in targets if s * (lv.px - edge) > 0), None)
-        for basis in STOP_BASES:
-            stop = stops.get(basis)
+        for basis, stop in stops.items():
             if stop is not None:
                 room[basis] = math.inf if target is None else abs(target.px - entry) / abs(entry - stop)
         return target, room
@@ -834,6 +896,9 @@ class Strategy:
             text = f"{D} closed {'above' if long else 'below'} {name} {_fmt_px(trig.level, sym, self.strategy_cfg)}"
             if mean is not None:
                 text += f" on {b.v / mean:.1f}x volume"
+        elif trig.kind == "swing":
+            text = (f"{_H4} closed {'above' if long else 'below'} the {self.swing_lookback}-bar "
+                    f"{'high' if long else 'low'} {_fmt_px(trig.level, sym, self.strategy_cfg)}")
         elif trig.kind == "pullback":
             if wick_profile(b)["lower" if long else "upper"] >= 0.4:
                 tenths += 2                         # a rejection wick on b
@@ -876,7 +941,7 @@ class Strategy:
         def seen(ratio: float) -> float:            # the buy ratio seen from the trade's side
             return ratio if long else 1.0 - ratio
 
-        if trig.kind in _BREAKOUT_KINDS:
+        if trig.kind in _FLOW_KINDS:
             br = _ratio(c.flow.get("buy_ratio_15m"))
             if br is None:                          # unknown taker flow scores 0; a CVD slope alone earns nothing
                 return 0.0, "taker flow unavailable"
@@ -1040,7 +1105,7 @@ class Strategy:
 
     def _room_reason(self, c: _Ctx, target: Level | None, room: dict, targets) -> str:
         basis = self.strategy_cfg.get("stop_basis", "15m")
-        basis = basis if basis in STOP_BASES else "15m"
+        basis = basis if basis in room else next(iter(room), "15m")       # a swing setup has the 4h basis only
         r = room.get(basis)
         if targets is None:
             return "Room unknown: not enough history for the levels ahead"
@@ -1122,7 +1187,8 @@ class Strategy:
 
     def _regime_sentence(self, c: _Ctx, kind: str, allowed: list) -> str:
         plural = {"breakout": "breakouts", "pullback": "pullbacks", "reclaim": "reclaims",
-                  "donchian": "Donchian breakouts", "reentry": "re-entries"}.get(kind, f"{kind} setups")
+                  "donchian": "Donchian breakouts", "reentry": "re-entries",
+                  "swing": "4h breakouts"}.get(kind, f"{kind} setups")
         names = [{"trend": "a trend", "range": "a range", "chop": "chop",
                   "unknown": "an unknown regime"}.get(r, str(r)) for r in allowed]
         head = self._regime_words(c, c.snap.regime)

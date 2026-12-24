@@ -54,7 +54,10 @@ except ImportError:                     # a Python built without lzma: zipfile t
 
 log = logging.getLogger(__name__)
 
-BASE = "https://data.binance.vision/data/futures/um"
+# CTMC_HISTORY_BASE names another address that serves the same files, for a network that blocks the site
+# itself. The site's own storage address is one:
+#   https://s3-ap-northeast-1.amazonaws.com/data.binance.vision/data/futures/um
+BASE = (os.environ.get("CTMC_HISTORY_BASE") or "https://data.binance.vision/data/futures/um").rstrip("/")
 MAX_CONCURRENT = 4                    # requests in flight at once: the site is a free public mirror
 MAX_FILE_BYTES = 256 * 1024 * 1024    # no published zip comes near this; a bigger answer is refused
 MAX_CHECKSUM_BYTES = 4096             # a .CHECKSUM is one short line

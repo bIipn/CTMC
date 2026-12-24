@@ -597,6 +597,46 @@ def test_a_flip_waits_for_an_unknown_atr(side):
     assert run(em_for(), make_pos(side), at(side, 1.0), make_xin(side, trend=-sign(side), atr15=None)) == []
 
 
+# --- long holds: a 4h trail, no flip rule, no time limit ----------------------------------------------
+
+LONG_HOLD = dict(trail_tf="4h", trail_atr_mult=10, trail_after_r=0.1, min_trail_atr=0, breakeven_at_r=None,
+                 flip_tighten_atr=None, max_hold_h=None, max_hold_trailing_h=None, time_stop_h=None,
+                 event_policy="hold")
+ATR_4H = {"15m": 1.0, "4h": 0.5}          # 10 x ATR(4h) = 5 behind the best price
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_the_4h_trail_sits_ten_4h_atrs_behind_the_best_price(side):
+    em = em_with(trail_tf="4h", trail_atr_mult=10, trail_after_r=0.1, min_trail_atr=0, breakeven_at_r=None)
+    xin = make_xin(side, atr=ATR_4H)
+    same(run(em, make_pos(side, hw=at(side, 9.0)), at(side, 8.0), xin), [mv(at(side, 4.0), "stop_trail")])
+    # best price 2 away: 5 behind it is looser than the stop the trade opened with, so nothing moves
+    assert run(em, make_pos(side, hw=at(side, 2.0)), at(side, 1.0), xin) == []
+    assert run(em, make_pos(side, hw=at(side, 9.0)), at(side, 8.0), make_xin(side, atr={"15m": 1.0})) == []
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_flip_tighten_atr_null_switches_the_trend_flip_rule_off(side):
+    em = em_with(flip_tighten_atr=None)
+    against = make_xin(side, trend=-sign(side))
+    assert run(em, make_pos(side), at(side, 1.0), against) == []                    # no tightening, no flag
+    # a position flagged while the rule was still on trails at the normal distance again
+    flagged = make_pos(side, hw=at(side, 6.0), breakeven_done=True, flipped=True)
+    same(run(em, flagged, at(side, 5.0), against), [mv(at(side, 3.0), "stop_trail")])
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_long_hold_exits_keep_a_trade_for_months_through_events_and_trend_turns(side):
+    em = em_with(**LONG_HOLD)
+    xin = make_xin(side, atr=ATR_4H, trend=-sign(side), minutes=0, swing=at(side, 1.0))
+    pos = make_pos(side, hw=at(side, 2.0))
+    assert run(em, pos, at(side, 1.0), xin, held=90 * 24 * H) == []                 # 90 days in: still open
+    assert run(em, pos, at(side, -1.5), xin, held=90 * 24 * H) == []                # losing, slow: no laggard exit
+    # only the trail moves the stop, and only up
+    same(run(em, make_pos(side, hw=at(side, 30.0)), at(side, 28.0), xin, held=90 * 24 * H),
+         [mv(at(side, 25.0), "stop_trail")])
+
+
 # --- output rules ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("side", SIDES)
@@ -744,9 +784,10 @@ def test_books_without_exit_overrides_manage_exactly_like_base(name):
         assert run(em_for(name), pos, price, xin, held) == run(em_for(), pos, price, xin, held)
 
 
-@pytest.mark.parametrize("key, value", [("event_policy", "panic"), ("trail_mode", "parabolic"), ("trail_tf", "4h"),
+@pytest.mark.parametrize("key, value", [("event_policy", "panic"), ("trail_mode", "parabolic"), ("trail_tf", "1d"),
                                         ("max_hold_h", "4"), ("breakeven_at_r", math.nan),
-                                        ("trail_atr_mult", 0.0), ("breakeven_needs_swing", "yes")])
+                                        ("trail_atr_mult", 0.0), ("breakeven_needs_swing", "yes"),
+                                        ("flip_tighten_atr", 0.0), ("flip_tighten_atr", "off")])
 def test_the_constructor_rejects_bad_exit_settings(key, value):
     exits = dict(variant_config(PCFG, "base")["exits"], **{key: value})
     with pytest.raises(ValueError, match=key):

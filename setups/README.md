@@ -7,17 +7,69 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **04 · Patient** | not deployed yet | see `config.yaml` | not started | 598 trades · -0.11R each · **-$805** (16 coins) |
+| **05 · Long hold** | not deployed yet | see `config.yaml` | not started | intraday book: same as 04 · long-hold book: [not run yet](#05--long-hold) |
+| [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
 | [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
 | [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet | 1,714 trades · -0.21R each · **-$3,857** |
 | [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet | 279 trades · -0.20R each · **-$655** |
 
 Live and backtest results are never mixed. "Not recorded yet" means nobody has read the VM's own record into this
 page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
-deploy" becomes a time once the next setup is on the VM. Results are for the `base` book.
-Setups 01 and 02 traded 8 coins.
+deploy" becomes a time once the next setup is on the VM. Results are for the `base` book; the long-hold book
+(`swing`, from setup 05 on) has its own money and its own result, kept apart.
+Setups 01 and 02 traded 8 coins. Setup 04 was replaced by 05 before it reached the VM.
 
 ## What each setup did
+
+### 05 · Long hold
+The intraday book is setup 04's, unchanged. New beside it is the `swing` book: built to hold a trade for days to
+months, with its own $1,000 of paper money. Its trades go to Telegram too.
+
+| Long-hold book | Rule |
+|---|---|
+| Entry | A 4-hour candle closes beyond the high or the low of the 30 candles before it. Long or short, no other filter. |
+| Stop | 3 ATR of the 4-hour chart away from the price: about 8% on a typical trade. |
+| Size | $100 margin. Leverage is the highest of 1x to 10x that keeps the planned loss within $20: usually 2x. |
+| Exit | A trailing stop 10 ATR behind the best price, and nothing else. No target, no breakeven, no time limit. |
+| Limits | 8 trades at once, one per coin. |
+
+- **Why:** setups 02 to 04 lost before costs, so the intraday entries were the problem, and the ask was for trades
+  that can be held for days to months.
+- **How it was picked:** [`research/long_hold.py`](../research/long_hold.py) tried 144 versions of the idea (4-hour
+  and daily candles; different lookbacks, stops, trails and trend filters) on each coin's hourly history since
+  2019, after fees, slippage and funding. All 144 made money both before 2024 and from 2024 on. vectorbt ran them,
+  and a second, plain simulator had to reproduce its trades one for one (4,006 of 4,006).
+- **Not a tuned pick:** in one account with the book's limits, the settings next to this one all made money as well
+  (+$8,215 to +$23,429), and the order in which coins that signal together are taken moved the result only between
+  +$11,692 and +$14,602. A closer stop did better on paper; this one keeps the far stop.
+
+**Study of the bot's exact rule**: one $1,000 account, all 16 coins, January 2020 to December 2026, after costs.
+
+| | |
+|---|---|
+| Trades | 1,119, about 13 a month |
+| Result | **+$13,811** · +0.68R a trade |
+| Winners | 29% of trades · average winner +4.6R (+$82) · average loser -0.9R (-$16) |
+| Longs and shorts | longs +$13,308 · shorts +$502 |
+| Hold | median 8 days · winners 30 days · losers 5 days · longest 136 days |
+| By the year a trade closed | 2020 +$639 · 2021 +$3,277 · 2022 +$129 · 2023 +$285 · 2024 +$5,099 · 2025 +$2,930 · 2026 +$1,300 · still open at the end +$152 |
+| Losing months | 38 of 83 · worst -$318 · best +$3,349 |
+| Longest wait for a new high | 324 days |
+| Longest run of losses | 29 trades |
+| Largest drawdown | $2,155 |
+| June to November 2026 | 82 trades · +$943 (the months the intraday setups were tested on) |
+
+Read it with care:
+- **It is a study of the rules, not a backtest of the bot and not a live result.** It reads Binance hourly candles.
+  The bot trades Hyperliquid prices, checks the stop every minute, and takes no entry around scheduled US
+  releases. A backtest of this book inside the bot is not done yet.
+- **The profit is a few huge runs.** The ten best trades made 77% of it and one trade (ZEC, autumn 2025) made 24%.
+  Without the best thirty, the other 1,089 lose $1,149. Trades that ended within a week lost $8,421 together;
+  trades held a month or longer made $21,760.
+- **The coin list was chosen in 2026.** A coin is on it because it did well or drew attention, and that flatters
+  any test on its past. Half of the coins are young: seven have prices back to 2020, seven only from 2024 or later.
+- **What to expect on the VM:** about three trades a week, seven of ten closed at a small loss, nearly half of the
+  months down, and sometimes most of a year without a new high. A few weeks of results say nothing either way.
 
 ### 04 · Patient
 Stops at least 3 ATR away, a trailing stop 6 ATR behind the best price, winners held up to four days, and pickier
@@ -71,6 +123,14 @@ An old setup runs with its own settings on today's code, so small differences fr
 
     "jobs": ["backtest"], "setups": ["config.yaml", "setups/02-one-minute.yaml"]
 
+## Run the long-hold study again
+
+The study needs vectorbt, which the bot does not use, and about 50 MB of public Binance history (downloaded on
+the first run). `--book` gives the table above; without it, the script runs the 144 versions.
+
+    pip install -r requirements.txt -r research/requirements-research.txt
+    python research/long_hold.py --data ~/ctmc-history --cache ~/ctmc-history/hourly.npz --out out/long_hold --book
+
 ## When a new setup replaces this one
 
 1. Copy `config.yaml` to `setups/NN-name.yaml`, with the archive line at the top and its `symbols` written out.
@@ -81,4 +141,5 @@ An old setup runs with its own settings on today's code, so small differences fr
        docker compose exec perps python -m ctmc perps report --start 2026-12-22T16:48 --end 2026-12-23T16:32
 
    `--start` and `--end` are UTC times: when that setup went live and when it was replaced. The bot's paper
-   history stays on the VM through every deploy.
+   history stays on the VM through every deploy. The report lists every book, so the long-hold book's live
+   result is read from the same output, on its own line.

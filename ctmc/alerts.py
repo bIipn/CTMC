@@ -67,6 +67,7 @@ MONEY_MAX = 1e12
 R_MAX = 1e6
 LEVERAGE_MAX = 1000.0
 HOLD_MAX_S = 1e9
+HOLD_DAYS_FROM_S = 3 * 86400         # a hold this long reads in days and hours
 
 _MINT = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")             # a Solana address in base58
 _DEX_PAGE = re.compile(r"https://dexscreener\.com/[A-Za-z0-9/_.\-]{1,150}")
@@ -186,7 +187,8 @@ def _r(value: float | None) -> str:
 
 
 def _hold(seconds: float | None) -> str:
-    """2h10m, 35m, 45s. Seconds under a minute keep "<1m" (a bare "<" breaks Telegram HTML) out of it."""
+    """2h10m, 35m, 45s, and from three days on 45d 7h (the long-hold book's trades). Seconds under a minute
+    keep "<1m" (a bare "<" breaks Telegram HTML) out of it."""
     if seconds is None or seconds < 0 or seconds > HOLD_MAX_S:
         return "n/a"
     s = int(seconds)
@@ -194,7 +196,9 @@ def _hold(seconds: float | None) -> str:
         return f"{s}s"
     if s < 3600:
         return f"{s // 60}m"
-    return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    if s < HOLD_DAYS_FROM_S:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 86400}d {s % 86400 // 3600}h"
 
 
 def _leverage(value: float | None) -> str:

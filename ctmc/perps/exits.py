@@ -29,7 +29,8 @@ When a flag goes out (the broker turns each into position state):
     would count as proven (the long hold) while it is still fully at risk.
   * trend_flip: on the flip itself, also when its stop is not tighter than the current one (the
     current stop already protects at least as much). The flip waits while ATR(trail_tf) is unknown,
-    so the flag never goes out without its tightening.
+    so the flag never goes out without its tightening. With flip_tighten_atr unset the rule is off:
+    no flag, no tightening, and the trail keeps its own distance (a book that holds through pullbacks).
 
 Unknown is never zero: an ATR, swing, trend or event value that is missing, not a number, not finite,
 too large for a float (or not positive, for prices and ATRs; a trend other than -1, 0, +1) is unknown.
@@ -49,7 +50,7 @@ from ctmc.perps.models import Action, Bar, ExitInputs, Position, sign
 
 _EVENT_POLICIES = ("protect", "flatten", "hold")
 _TRAIL_MODES = ("chandelier", "swing")
-_TRAIL_TFS = ("5m", "15m", "1h")
+_TRAIL_TFS = ("5m", "15m", "1h", "4h")
 _PROTECT_MIN_R = 0.5      # the event protect needs this much best excursion, in R
 _BE_SWING_ATR = 0.1       # the breakeven stop may sit this far under the 15m swing low, in ATR(15m)
 _TRAIL_SWING_ATR = 0.25   # the swing trail sits this far under the 15m swing low, in ATR(15m)
@@ -134,7 +135,7 @@ class ExitManager:
         self._trail_tf = _choice(cfg, "trail_tf", _TRAIL_TFS)
         self._min_trail_atr = _setting(cfg, "min_trail_atr")
         self._min_trail_r = _setting(cfg, "min_trail_r", positive=True)
-        self._flip_tighten_atr = _setting(cfg, "flip_tighten_atr", positive=True)
+        self._flip_tighten_atr = _setting(cfg, "flip_tighten_atr", positive=True, allow_none=True)
         self._max_hold_h = _setting(cfg, "max_hold_h", positive=True, allow_none=True)
         self._max_hold_trailing_h = _setting(cfg, "max_hold_trailing_h", positive=True, allow_none=True)
         self._time_stop_h = _setting(cfg, "time_stop_h", positive=True, allow_none=True)
@@ -195,6 +196,7 @@ class ExitManager:
         swing = _num(xin.swing_low_15m if s > 0 else xin.swing_high_15m, positive=True)
         meta = pos.meta if isinstance(pos.meta, dict) else {}
         be = self.breakeven_stop(pos)
+        flipped = bool(pos.flipped) and self._flip_tighten_atr is not None      # the flip rule may be off
         candidates: list[tuple[float, str]] = []    # (stop price, reason), in rule order
         protect = earned = flip = False
 
@@ -231,15 +233,16 @@ class ExitManager:
                 else:
                     floor_atr = None if atr_15m is None else self._min_trail_atr * atr_15m
                 if floor_atr is not None:
-                    mult = self._flip_tighten_atr if pos.flipped else self._trail_atr_mult
+                    mult = self._flip_tighten_atr if flipped else self._trail_atr_mult
                     cand = best_px - s * max(mult * atr_trail, floor_atr, self._min_trail_r * r_dist)
             elif swing is not None and atr_15m is not None:
                 cand = swing - s * _TRAIL_SWING_ATR * atr_15m
             if valid(cand):
-                candidates.append((cand, "trend_flip" if pos.flipped else "stop_trail"))
+                candidates.append((cand, "trend_flip" if flipped else "stop_trail"))
 
         # 6. trend flip: the 1h trend turned against the position (unknown or flat is not a flip)
-        if _direction(xin.trend_1h) == -s and not pos.flipped and atr_trail is not None:
+        if (self._flip_tighten_atr is not None and _direction(xin.trend_1h) == -s and not pos.flipped
+                and atr_trail is not None):
             flip = True
             cand = price - s * max(self._flip_tighten_atr * atr_trail, self._min_trail_r * r_dist)
             if valid(cand):

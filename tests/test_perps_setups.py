@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ctmc.perps.config import perps_config, variant_config
+from ctmc.perps.config import PERPS_DEFAULTS, perps_config, variant_config
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = sorted((ROOT / "setups").glob("*.yaml"))
@@ -36,3 +36,13 @@ def test_the_shipped_setup_gives_trades_room_and_goes_back_in():
     assert holds["quick"] < holds["base"] < holds["ride"]
     base, loose = (variant_config(p, b)["strategy"] for b in ("base", "loose"))
     assert loose["min_score"] < base["min_score"]
+
+
+def test_the_shipped_setup_runs_the_long_hold_book_as_registered_and_sends_its_trades():
+    p = perps_config(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
+    assert p["alerts"]["trade_books"] == ["base", "swing"]            # Telegram gets both books' trades
+    swing = variant_config(p, "swing")
+    for section, pinned in PERPS_DEFAULTS["variants"]["swing"].items():      # nothing base sets reaches it
+        assert {key: swing[section][key] for key in pinned} == pinned, section
+    assert swing["risk"]["refill_below_usd"] == 850.0                  # the paper refill is the one shared rule
+    assert variant_config(p, "base")["exits"]["max_hold_trailing_h"] == 96   # the intraday book is setup 04's

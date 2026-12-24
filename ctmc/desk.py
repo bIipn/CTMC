@@ -67,6 +67,7 @@ _API = "https://api.telegram.org/bot{token}/{method}"
 _TOKEN_SHAPE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 _PARTS = (("📈 Perps", "Perps", "_perps_part"), ("🌐 Market", "Market", "_market_part"),
           ("🐸 Memes", "Memes", "_memes_part"), ("🩺 Health", "Health", "_health_part"))
+_BOOK_TITLES = {"swing": "Long holds"}            # what a book is called in the hourly text; others by name
 _STOP_KIND = {"stop_initial": "initial", "stop_breakeven": "breakeven", "stop_trail": "trailing",
               "trend_flip": "trend flip"}
 _EXIT_LONG = {"stop_initial": "initial stop", "stop_breakeven": "breakeven stop", "stop_trail": "trailing stop",
@@ -307,8 +308,8 @@ def _age(seconds: Any) -> str:
 
 
 def _hold(seconds: Any) -> str:
-    """2h10m, 35m, 45s: how long a position is or was open, in the trade alerts' own style, so the desk
-    and the close alert of the same position say the same thing."""
+    """2h10m, 35m, 45s, and 45d 7h from three days on: how long a position is or was open, in the trade
+    alerts' own style, so the desk and the close alert of the same position say the same thing."""
     s = _num(seconds)
     if s is None or s < 0 or s > 1e9:
         return "n/a"
@@ -317,7 +318,9 @@ def _hold(seconds: Any) -> str:
         return f"{s}s"
     if s < 3600:
         return f"{s // 60}m"
-    return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    if s < 3 * 86400:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 86400}d {s % 86400 // 3600}h"
 
 
 def _local(ts: float, zone: ZoneInfo) -> datetime | None:
@@ -730,7 +733,10 @@ def _short_blocks(ctx: SimpleNamespace) -> list[str]:
     if ctx.store is None:
         return [f"Perps unavailable: {_esc(ctx.store_error, 200)}"]
     blocks = [_guard("Book", _short_book, ctx), _guard("Open", _short_open, ctx),
-              _guard("Last hour", _short_closed, ctx), _guard("Market", _short_market, ctx)]
+              _guard("Last hour", _short_closed, ctx)]
+    for book in _sent_books(ctx):
+        blocks.append(_guard(_book_title(book), lambda c, b=book: _short_other(c, b), ctx))
+    blocks.append(_guard("Market", _short_market, ctx))
     if not ctx.perps_healthy:
         blocks.append(_esc(_perps_beat(ctx), 160))
     event = _short_event(ctx)
@@ -769,6 +775,45 @@ def _short_open(ctx: SimpleNamespace) -> str:
                      f"stop {price_label(p.symbol, p.stop)} · liq {price_label(p.symbol, p.liq_price)}")
     if len(base) > 6:
         lines.append(f"and {len(base) - 6} more")
+    return "\n".join(lines)
+
+
+def _sent_books(ctx: SimpleNamespace) -> list[str]:
+    """The books besides base whose trades are sent as they happen (alerts.trade_books). Each gets its own
+    block in the hourly text, so a trade that was pinged can be followed there until it closes."""
+    try:
+        listed = ctx.pcfg["alerts"]["trade_books"]
+    except Exception:
+        return []
+    kept = set(_book_names(ctx))
+    return [b for b in listed if isinstance(b, str) and b != "base" and b in kept]
+
+
+def _book_title(book: str) -> str:
+    return _BOOK_TITLES.get(book) or _clean(book, 24).capitalize()
+
+
+def _short_other(ctx: SimpleNamespace, book: str) -> str:
+    """Long holds · equity $1,085.00 · 2 open · closed so far +$12.40, then one line per open trade with
+    how long it has been open: the trades of this book run for days, so the hour's closes say little."""
+    positions = [p for p in _all_positions(ctx) if p.variant == book]
+    lines = [f"<b>{_esc(_book_title(book), 24)}</b> · equity {_money(_equity(ctx, book))} · "
+             f"{len(positions) or 'none'} open · closed so far {_smoney(ctx.store.realized(book))}"]
+    for p in positions[:8]:
+        side = p.side if p.side in ("long", "short") else "?"
+        mark = _mark(ctx, p.symbol)
+        upnl = _num(p.unrealized(mark)) if mark is not None else None
+        lev = _positive(p.leverage)
+        opened = _num(p.opened_at)
+        lines.append(f"{'🟢' if side == 'long' else '🔴'} {_esc(p.symbol, 8)} {side} "
+                     f"{f'{lev:g}x' if lev else 'n/a'} · {_smoney(upnl)} · "
+                     f"open {_hold(ctx.now - opened) if opened is not None else 'n/a'} · "
+                     f"stop {price_label(p.symbol, p.stop)}")
+    if len(positions) > 8:
+        lines.append(f"and {len(positions) - 8} more")
+    added = _topups(ctx, book)
+    if added:
+        lines.append(f"Paper refills so far: {_money(added)} (not profit)")
     return "\n".join(lines)
 
 
@@ -959,16 +1004,16 @@ class _BookView:
         return math.fsum(risks)
 
 
-def _equity(ctx: SimpleNamespace) -> float | None:
-    """The base book's equity: the live heartbeat, else a stored sample at most 15 minutes old."""
+def _equity(ctx: SimpleNamespace, book: str = "base") -> float | None:
+    """A book's equity (base unless named): the live heartbeat, else a stored sample at most 15 minutes old."""
     if ctx.perps_healthy:
         books = ctx.health.get("books")
-        base = books.get("base") if isinstance(books, Mapping) else None
-        value = _num(base.get("equity")) if isinstance(base, Mapping) else None
+        row = books.get(book) if isinstance(books, Mapping) else None
+        value = _num(row.get("equity")) if isinstance(row, Mapping) else None
         if value is not None:
             return value
     try:
-        series = ctx.store.equity_series("base", since=ctx.now - 900)
+        series = ctx.store.equity_series(book, since=ctx.now - 900)
     except Exception:
         return None
     for ts, value in reversed(series):

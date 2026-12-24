@@ -10,3 +10,8 @@ data/perps-journal/
 
 data/jupiter-study.html
 data/jupiter-study.stop
+
+# research scratch (research/long_hold.py)
+out/
+research/out/
+.venv-research/

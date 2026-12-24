@@ -2,9 +2,9 @@
 
 One deterministic replay of BTC, ETH and SOL drives the real pipeline the way the backtest does (6.18),
 through the shared timing module (timing.Sequencer in backtest mode, 6.11b): InputState and snapshot_inputs
--> build_snapshot -> Strategy.evaluate -> decide_all over every book in the default config (base and its 14
+-> build_snapshot -> Strategy.evaluate -> decide_all over every book in the default config (base and its 15
 variants) plus a ShadowBook -> cancel_entries in every blackout minute -> fill_pending at the next 1m open ->
-on_bar_1m exits -> closes -> stats.summarize. Two copies of the 15 books see exactly the same inputs, each
+on_bar_1m exits -> closes -> stats.summarize. Two copies of the 16 books see exactly the same inputs, each
 through its own Sequencer and BarStore: a "main" desk on a SQLite store that is restarted half way (new
 Books on the same file, a new Sequencer) and a store-less "reference" desk that never stops, so any state a
 restart loses shows up as a difference.

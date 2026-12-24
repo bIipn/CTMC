@@ -74,7 +74,7 @@ def snap(store: BarStore, now: int):
 
 def plain_exit(store: BarStore) -> ExitInputs:
     """exit_inputs as it was written before any value was shared."""
-    atrs = {tf: atr(store.closed(SYM, tf, 141), 14) for tf in ("5m", "15m", "1h")}
+    atrs = {tf: atr(store.closed(SYM, tf, 141), 14) for tf in ("5m", "15m", "1h", "4h")}
     highs, lows = swing_points(store.closed(SYM, "15m", 192), 2, 2)
     fast, slow = features._plan(PCFG).pairs["1h"]
     tr = trend_state(store.closed(SYM, "1h", 5 * slow + 5), "1h", fast, slow)

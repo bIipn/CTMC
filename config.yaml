@@ -428,6 +428,11 @@ perps:
     # These two books test the holding time, so they keep their distance from base.
     quick: {exits: {max_hold_h: 8, max_hold_trailing_h: 24}}
     ride: {exits: {max_hold_trailing_h: 168}}
+    # The long-hold book (swing) is left out here on purpose. It buys or shorts when a 4-hour candle closes
+    # beyond the 30 before it, puts the stop three 4h ATRs away and trails it ten 4h ATRs behind the best
+    # price. No profit target and no time limit: a trade can run for days or months. $100 of margin at
+    # 1x to 10x, at most $20 lost per trade, 8 trades at once. Its rules are pinned in ctmc/perps/config.py,
+    # so nothing set above changes it; to retune it, add `swing: {...}` here.
   volume_baseline:
     min_samples: 2
   report:
@@ -439,6 +444,7 @@ perps:
       WIN:      9QvRgJU4orfQacN2jWQ9jzU4nLHWuVqi8RT1udnepump
   alerts:
     enabled: true
+    trade_books: [base, swing] # every open and close of the intraday book and of the long-hold book
     max_per_hour: 30           # room for every trade ping now that there are more trades
     explain: false             # the journal keeps the why; Telegram gets the one-line trade ping
     perps_h1_pct: 3            # BTC, ETH or SOL

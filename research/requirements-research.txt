@@ -1,0 +1,11 @@
+# Research only: what research/long_hold.py needs on top of requirements.txt.
+# Never installed in the bot's image (the VM has 1 GB of memory and the bot does not import any of it).
+#
+#     python -m venv .venv-research && . .venv-research/bin/activate
+#     pip install -r requirements.txt -r research/requirements-research.txt
+#
+# The versions the study was run with (Python 3.13):
+vectorbt==1.2.2
+numba==0.68.1
+numpy==2.5.5
+pandas==3.1.2

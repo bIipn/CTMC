@@ -53,7 +53,7 @@ from ctmc.perps.timing import Sequencer
 
 PCFG = perps_section_config({"symbols": ["BTC", "ETH", "SOL"]})   # the synthetic tape is these three
 SYMBOLS = tuple(PCFG["symbols"])                 # config order: BTC, ETH, SOL
-BOOKS = tuple(PCFG["variants"])                  # all 15 books
+BOOKS = tuple(PCFG["variants"])                  # all 16 books
 VENUE = "binance"
 GRACE = float(PCFG["grace_s"])
 DECISION_TF = PCFG["decision_tf"]

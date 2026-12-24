@@ -895,9 +895,10 @@ def test_slippage_stress_rejects_bad_settings():
 def test_exit_books_are_registered_books():
     books = set(PERPS_DEFAULTS["variants"])
     filters = {"loose", "score70", "score80", "confirm", "night", "fixed10", "conviction"}
+    own = {"swing"}                                # its own entries and exits: judged on its own results
     assert EXIT_BOOKS == {"stop5m", "retest", "no_be", "quick", "ride", "scale", "flat_events"}
-    assert EXIT_BOOKS <= books and filters <= books and EXIT_BOOKS.isdisjoint(filters)
-    assert EXIT_BOOKS | filters | {"base"} == books                       # every book is judged one way or the other
+    assert EXIT_BOOKS <= books and filters <= books and EXIT_BOOKS.isdisjoint(filters | own)
+    assert EXIT_BOOKS | filters | own | {"base"} == books                 # every book is judged one way or the other
 
 
 def test_stats_is_pure():

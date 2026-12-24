@@ -144,14 +144,16 @@ def stop_floor(entry: float, atr_15m: float | None, basis: str, strategy_cfg: di
     """The tightest stop distance a setup may have, in price units (spec 6.7 and 6.8): wide enough for
     the noise (min_stop_pct, and stop_min_atr x ATR(15m) on the 15m basis) and for the costs (the cost
     floor at the book's max_cost_share and the spread when known). None when it cannot be known: no
-    usable entry, or no ATR(15m) on the 15m basis. The settings are the caller's own sections."""
+    usable entry, or no ATR(15m) on the 15m basis. The 5m and 4h bases need no ATR(15m): a 5m stop
+    rests on decision bars and a 4h stop is already a multiple of ATR(4h). The settings are the
+    caller's own sections."""
     if basis not in STOP_BASES:
         raise ValueError(f"unknown stop basis {basis!r}")
     if not _positive(entry):
         return None
     cost_part = cost_floor(costs, risk_cfg["max_cost_share"], _spread(spread_frac))
     min_pct = risk_cfg["min_stop_pct"]
-    if basis == "5m":
+    if basis != "15m":
         return max(min_pct, cost_part) * entry
     if not _finite(atr_15m) or atr_15m < 0:
         return None

@@ -69,8 +69,11 @@ TF_SECONDS: dict[str, int] = {"1m": 60, "5m": 300, "10m": 600, "15m": 900, "30m"
 
 INSUFFICIENT = "insufficient history"   # TrendState.note when there were too few bars
 
-SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "reentry")   # also the tiebreak order
-STOP_BASES: tuple[str, ...] = ("15m", "5m")
+# Also the tiebreak order. "swing" is the 4h breakout held for days to months (signals.Strategy._swing).
+SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "reentry", "swing")
+# What a stop rests on. A setup carries a stop for each basis its kind has: 15m and 5m structure for the
+# intraday kinds, a multiple of ATR(4h) for swing.
+STOP_BASES: tuple[str, ...] = ("15m", "5m", "4h")
 REGIMES: tuple[str, ...] = ("trend", "range", "chop", "unknown")
 ENTRY_MODES: tuple[str, ...] = ("market", "retest")
 EVENT_KINDS: tuple[str, ...] = ("FOMC", "CPI", "NFP", "PCE", "PPI", "other")
@@ -290,8 +293,8 @@ class Setup:
     trigger_id: str                   # one entry per id per book (spec 6.7)
     score: float = 0.0                # 0..100
     entry: float | None = None        # reference price at the decision (Snapshot.price)
-    stop: float | None = None         # stop for the default basis, = stops["15m"]
-    stops: dict[str, float | None] = field(default_factory=dict)      # basis -> stop price
+    stop: float | None = None         # stop for the kind's first basis: stops["15m"], or stops["4h"] for swing
+    stops: dict[str, float | None] = field(default_factory=dict)      # basis -> stop price, for the kind's bases
     target: float | None = None       # nearest opposing level beyond entry; None = open sky or unknown
     room_r: dict[str, float | None] = field(default_factory=dict)     # basis -> room in R (inf = open sky)
     level: float | None = None        # the level broken or reclaimed, or the pullback low / high
@@ -505,7 +508,7 @@ class Action:
 class ExitInputs:
     """What the exit manager reads from closed bars (features.exit_inputs), the same live and in a
     backtest."""
-    atr: dict[str, float | None] = field(default_factory=dict)   # ATR(14) of 5m, 15m and 1h
+    atr: dict[str, float | None] = field(default_factory=dict)   # ATR(14) of 5m, 15m, 1h and 4h
     swing_low_15m: float | None = None      # latest confirmed 15m swing low (left = right = 2)
     swing_high_15m: float | None = None
     trend_1h: int | None = None             # strategy.flip_tf's trend (1h by default): +1 / 0 / -1, None = unknown

@@ -623,7 +623,9 @@ def test_trade_alert_close_variants():
 
 @pytest.mark.parametrize("seconds, shown", [
     (0, "0s"), (59, "59s"), (60, "1m"), (35 * 60 + 59, "35m"), (H, "1h00m"), (2 * H + 10 * 60 + 59, "2h10m"),
-    (49 * H + 5 * 60, "49h05m")])
+    (49 * H + 5 * 60, "49h05m"), (72 * H - 1, "71h59m"),
+    # from three days on, a long hold reads in days and hours
+    (72 * H, "3d 0h"), (8 * 24 * H, "8d 0h"), (45 * 24 * H + 7 * H + 59 * 60, "45d 7h"), (135 * 24 * H + 23 * H, "135d 23h")])
 def test_trade_alert_held_time(seconds, shown):
     assert trade_alert("close", "base", closed(closed_at=T0 + seconds)).endswith(f"· held {shown}")
 

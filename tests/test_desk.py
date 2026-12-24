@@ -503,8 +503,9 @@ def test_open_positions_show_side_leverage_entry_mark_upnl_stop_kind_and_liquida
 
 
 @pytest.mark.parametrize("opened_at, text", [(NOW - 35 * M, "open 35m · since 08:25"),
-                                             (NOW - 3 * D - 4 * H - 5 * M, "open 76h05m · since Tue 04:55"),
-                                             (NOW - 8 * D, "open 192h00m · since Thu Dec 10 09:00"),
+                                             (NOW - 2 * D - 4 * H - 5 * M, "open 52h05m · since Wed 04:55"),
+                                             (NOW - 3 * D - 4 * H - 5 * M, "open 3d 4h · since Tue 04:55"),
+                                             (NOW - 8 * D, "open 8d 0h · since Thu Dec 10 09:00"),
                                              (NOW + 5 * M, "open n/a")])
 def test_open_positions_say_how_long_they_have_been_open_like_the_alerts(tmp_path, opened_at, text):
     """The 2h10m style of the trade alerts, and the one date style of the report (Thu Dec 10)."""
@@ -514,6 +515,85 @@ def test_open_positions_say_how_long_they_have_been_open_like_the_alerts(tmp_pat
     d.done()
     block = section(detail(tmp_path), "Open positions")
     assert block.splitlines()[1] == f"🟢 SOL long 10x · {text}"
+
+
+# --- other books in the hourly text ---------------------------------------------------------------
+
+def also(*books: str) -> dict:
+    """The usual settings with more books in alerts.trade_books: the books whose trades are sent as they happen."""
+    cfg = settings()
+    cfg["perps"]["alerts"] = {"trade_books": ["base", *books]}
+    return cfg
+
+
+def swing_books(equity=1085.0) -> dict:
+    books = dict(health()["books"])
+    books["swing"] = {"equity": equity, "open": 2, "open_risk": 26.0, "day_net": 0.0, "paused": "", "trades": 1}
+    return books
+
+
+def test_the_hourly_text_follows_the_long_hold_books_open_trades(tmp_path):
+    d = Desk(tmp_path)
+    d.open()                                                                  # base: SOL long 10x
+    d.open(variant="swing", symbol="SOL", opened_at=NOW - 5 * D - 3 * H, entry=150.0, qty=2.0, leverage=3.0,
+           stop=132.10, liq=101.0, r_usd=20.0, kind="swing")
+    d.open(variant="swing", symbol="ETH", side="short", opened_at=NOW - 9 * H - 10 * M, entry=3_600.0, qty=0.05,
+           leverage=1.5, stop=3_720.0, liq=5_900.0, r_usd=6.0, kind="swing")
+    d.close(variant="swing", symbol="BTC", net=12.4, r_usd=20.0, closed_at=NOW - 3 * D, held=11 * D)
+    d.health(books=swing_books())
+    d.done()
+    short = build(tmp_path, NOW, also("swing"), vm=VM).plain
+    assert section(short, "Long holds").splitlines() == [
+        "Long holds · equity $1,085.00 · 2 open · closed so far +$12.40",
+        "🟢 SOL long 3x · +$78.20 · open 5d 3h · stop 132.10",       # (189.10 - 150.00) x 2
+        "🔴 ETH short 1.5x · +$4.38 · open 9h10m · stop 3,720.00"]    # (3,600.00 - 3,512.40) x 0.05
+    # the base blocks are still base only, and the new block sits between them and the market
+    assert section(short, "Open\n").splitlines()[1:] == ["🟢 SOL long 10x · +$10.08 · stop 184.90 · liq 170.10"]
+    assert short.index("Last hour") < short.index("Long holds") < short.index("Market")
+
+
+def test_a_long_hold_book_with_nothing_open_says_so_in_one_line(tmp_path):
+    d = Desk(tmp_path)
+    d.open()
+    d.health(books=swing_books(equity=1000.0))
+    d.done()
+    short = build(tmp_path, NOW, also("swing"), vm=VM).plain
+    assert section(short, "Long holds") == "Long holds · equity $1,000.00 · none open · closed so far $0.00"
+
+
+def test_the_hourly_text_has_a_block_only_for_books_whose_trades_are_sent(tmp_path):
+    d = Desk(tmp_path)
+    d.open()
+    d.open(variant="swing", symbol="ETH", entry=3_600.0, qty=0.05, leverage=2.0, stop=3_300.0, liq=1_900.0,
+           r_usd=15.0, kind="swing")
+    d.health(books=swing_books())
+    d.done()
+    assert "Long holds" not in build(tmp_path, NOW, settings(), vm=VM).plain          # alerts.trade_books: [base]
+    off = also("swing")
+    off["perps"]["variants"] = {"swing": False}                                       # the book is switched off
+    assert "Perps unavailable" in build(tmp_path, NOW, off, vm=VM).plain              # ... and still listed: refused
+
+
+def test_any_other_sent_book_gets_the_same_block_under_its_own_name(tmp_path):
+    rich(tmp_path)                                            # loose: a BTC short open, +$9.00 and -$30.00 closed
+    short = build(tmp_path, NOW, also("loose"), vm=VM).plain
+    assert section(short, "Loose ·").splitlines() == [
+        "Loose · equity n/a · 1 open · closed so far -$21.00",               # the heartbeat names only base here
+        "🔴 BTC short 20x · +$14.48 · open 2h00m · stop 95,100"]             # (94,500 - 94,210.4) x 0.05
+
+
+def test_a_sent_books_paper_refills_are_listed_and_never_called_profit(tmp_path):
+    d = Desk(tmp_path)
+    for k in range(8):
+        d.close(variant="swing", symbol="ETH", net=-20.0, r_usd=20.0, reason="stop_initial",
+                closed_at=NOW - (8 - k) * D, held=D)
+    d.health(books=swing_books(equity=1840.0))
+    d.done()
+    cfg = also("swing")
+    cfg["perps"]["risk"] = {"refill_below_usd": 850.0, "refill_usd": 1000.0}
+    block = section(build(tmp_path, NOW, cfg, vm=VM).plain, "Long holds")
+    assert block.splitlines() == ["Long holds · equity $1,840.00 · none open · closed so far -$160.00",
+                                  "Paper refills so far: $1,000.00 (not profit)"]
 
 
 def test_open_position_mark_is_na_when_the_engine_is_stale_and_nothing_fresh_is_stored(tmp_path):

@@ -217,6 +217,72 @@ def test_an_open_sky_short_reads_its_mirror_words():
     assert "No level ahead (open sky)." in note.short
 
 
+def mk_swing(symbol="SOL", side="long", price=150.0, stop_pct=0.08, *, target=None, blockers=None) -> Setup:
+    """A 4h breakout as the swing kind builds it: one stop, on the 4h basis, 3 ATR(4h) from the price."""
+    s = 1 if side == "long" else -1
+    stop = round(price * (1 - s * stop_pct), 4)
+    level = round(price * (1 - s * 0.004), 4)
+    room = math.inf if target is None else abs(target - price) / abs(price - stop)
+    return Setup(symbol=symbol, side=side, ts=float(T0), kind="swing", trigger_id=f"{symbol}:{side}:swing:{level}",
+                 score=31.0, entry=price, stop=stop, stops={"4h": stop}, target=target, room_r={"4h": room},
+                 level=level, level_kind="donchian_4h", atr=price * 0.0018, coverage=1.0,
+                 components=dict(COMPONENTS, setup=0.4), reasons=["4h closed above the 30-bar high 149.40"],
+                 blockers=dict(blockers or {}),
+                 features={"bias": 0.2 * s, "coverage": 1.0, "room_r": {"4h": room}, "regime": "range",
+                           "spread_frac": 0.00002, "stop_pct": {"4h": stop_pct}, "level": level,
+                           "level_kind": "donchian_4h", "target_kind": "prior_week_high" if target else None})
+
+
+def test_a_swing_entry_reads_as_a_4h_breakout_held_by_a_far_trail():
+    book = mk_book("swing")
+    d, pos, _ = enter(book, mk_swing())
+    note, info = explain_entry(d, pos, variant_config(PCFG, "swing"), PCFG)
+    full, short = note.full, note.short
+    assert "LONG SOL 4h breakout · swing · 2x" in full and "Why: 4h breakout long" in short
+    assert ("The 4h bar closed above the highest high of the 30 four-hour bars before it at 149.40: a 4h breakout "
+            "long.") in full
+    assert "8.02% from the fill: 3 ATR(4h) below the price at the decision (4h basis)" in full
+    assert "This book takes every 4h breakout: the score only ranks the coins that signal together." in full
+    assert "cleared this book's minimum" not in full and "this book needs" not in full
+    assert "No level stands ahead within the history checked (open sky)." in full and "room check" not in full
+    assert ("Management: no breakeven, the stop trails 10 ATR(4h) behind the best price from 0.1R, no time "
+            "limit.") in full
+    assert "10x: skipped, the stop (8.02% away) would sit past half way to liquidation" in full
+    assert "2x: chosen, the highest rung" in full and info.leverage == 2
+    assert "Margin $100.00, notional $200.00" in full
+    # eleven rungs: the short text names how many were passed over, the last of them and the one chosen
+    assert "2x (6 higher rungs skipped, 2.5x would risk $20.40, over the $20.00 cap, 2x chosen), margin" in short
+    # the book ignores the bias warning, so the bias sentence states no requirement it does not have
+    assert "The higher timeframes lean up (bias +0.20; this book trades with or against them)." in full
+    assert "a long needs" not in full
+    assert "The 4h bar closed above the highest high of the 30 four-hour bars before it" in short
+
+
+def test_a_swing_short_with_a_level_ahead_says_it_takes_no_profit_there():
+    book = mk_book("swing")
+    warn = {"bias": "higher timeframes lean up (bias +0.20): no shorts"}
+    d, pos, _ = enter(book, mk_swing(side="short", target=141.0, blockers=warn))
+    note, info = explain_entry(d, pos, variant_config(PCFG, "swing"), PCFG)
+    full = note.full
+    assert ("The 4h bar closed below the lowest low of the 30 four-hour bars before it at 150.60: a 4h breakout "
+            "short.") in full
+    assert "3 ATR(4h) above the price at the decision (4h basis)" in full
+    assert "Room to last week's high at 141.00: 0.7R (this book has no room rule)." in full
+    assert ("Next level 141.00 (last week's high): this book takes no profit there, only the trailing stop ends "
+            "the trade.") in full
+    assert "exits follow the book's breakeven and trail rules" not in full
+    assert "Warning this book ignores (base would refuse): higher timeframes lean up" in full
+    assert info.ignored == ["bias"]
+
+
+def test_the_management_line_of_the_other_books_is_unchanged():
+    book = mk_book()
+    d, pos, _ = enter(book, mk_setup(), 98624.0)
+    note, _ = explain_entry(d, pos, variant_config(PCFG, "base"), PCFG)
+    assert "Management: breakeven at 1.5R, trail from 1R, max hold 4 h (or 12 h once proven)." in note.full
+    assert "exits follow the book's breakeven and trail rules" in note.full
+
+
 # --------------------------------------------------------------------------------------------- #
 # exits
 

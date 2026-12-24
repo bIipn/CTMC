@@ -984,15 +984,15 @@ def test_exit_inputs_latest_confirmed_15m_swing():
     xin = exit_inputs(swing_store(), SYM)
     assert isinstance(xin, ExitInputs)
     assert xin.swing_low_15m == 97.0 and xin.swing_high_15m == 106.0
-    assert xin.atr == {"5m": None, "15m": None, "1h": None} and xin.trend_1h is None
+    assert xin.atr == {"5m": None, "15m": None, "1h": None, "4h": None} and xin.trend_1h is None
 
 
 def test_exit_inputs_on_full_history_match_the_indicators():
     st = full_store()
     xin = exit_inputs(st, SYM)
-    for tf in ("5m", "15m", "1h"):
+    for tf in ("5m", "15m", "1h", "4h"):
         assert xin.atr[tf] == atr(st.closed(SYM, tf), 14) and xin.atr[tf] is not None
-    assert set(xin.atr) == {"5m", "15m", "1h"}
+    assert set(xin.atr) == {"5m", "15m", "1h", "4h"}       # 4h: what a long-hold book trails on
     assert xin.trend_1h == trend_state(st.closed(SYM, "1h"), "1h", 20, 50).direction
     recent = st.closed(SYM, "15m")[-50:]
     highs, lows = swing_points(recent, 2, 2)
@@ -1003,7 +1003,7 @@ def test_exit_inputs_on_full_history_match_the_indicators():
 
 def test_exit_inputs_empty_store():
     assert exit_inputs(BarStore([SYM], venue="binance"), SYM) == ExitInputs(
-        atr={"5m": None, "15m": None, "1h": None})
+        atr={"5m": None, "15m": None, "1h": None, "4h": None})
 
 
 def turn_store() -> BarStore:
@@ -1031,6 +1031,15 @@ def test_exit_inputs_read_the_1h_trend_with_the_settings_ema_pair():
     assert exit_inputs(st, SYM, EV_FF, pcfg=fast) == replace(exit_inputs(st, SYM, EV_FF), trend_1h=1)
     with pytest.raises(TypeError):
         exit_inputs(st, SYM, None, fast)                     # keyword-only
+
+
+def test_exit_inputs_atr_is_the_snapshot_atr_of_the_same_bars():
+    # the trail of a swing trade reads the same ATR(4h) its stop was sized with
+    st = full_store()
+    snap = build_snapshot(SYM, SEAM, st, PCFG, None, **snapshot_inputs(InputState(venue="binance"), SYM, SEAM, PCFG))
+    xin = exit_inputs(st, SYM, pcfg=PCFG)
+    assert {tf: xin.atr[tf] for tf in xin.atr} == {tf: snap.atr[tf] for tf in xin.atr}
+    assert xin.atr["4h"] is not None
 
 
 def test_exit_inputs_trend_is_the_snapshot_1h_trend_under_the_same_settings():
