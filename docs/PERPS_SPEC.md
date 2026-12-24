@@ -280,6 +280,11 @@ ties each kind to its own basis, so no book can trade both. The explained journa
 (6.22) and the hourly text titles its block "Long holds 1h" (6.20). Its study: `research/long_hold.py --book
 swing1h` (`setups/README.md`).
 
+**Revision 2.11** (December 2026) fixes what a backtest reads for a ticker the site has used for two coins
+(6.16, `history.REUSED_TICKER_SINCE`): PUMPUSDT's files are read from 10 July 2025, the first day of pump.fun's
+PUMP. Before, a backtest that reached into 2025 seeded PUMP's daily and 4h history with another token's bars.
+Nothing changes for the live engine, which never reads these files, or for backtests that start in 2026.
+
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
 feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are done and verified
@@ -2735,6 +2740,7 @@ class DownloadResult(list):                      # the paths on disk, in request
     missing: list[str]; failed: list[str]        # 404: not out yet, or before the listing / checksum mismatch
 class ReadResult(list):                          # rows sorted by time, one per time, plus:
     files: int; bad_files: int; malformed: int; duplicates: int
+REUSED_TICKER_SINCE = {"PUMPUSDT": 1_752_105_600}             # 2025-07-10 00:00 UTC: bars before it are another coin's
 def pair(symbol: str) -> str
 def kline_files(symbol, tf, start: date, end: date) -> list[tuple[str, str]]   # (url, rel) pairs
 def metrics_files(symbol, start, end) -> list[tuple[str, str]]
@@ -2758,6 +2764,12 @@ def read_funding(paths) -> ReadResult                         # of (ts to the se
   `[start - 1700 days, end]`; metrics and funding for `[start - warmup_days, end]`; without repeats, in
   that order. No listing date is guessed: files from before a symbol was listed answer 404 and come back
   in `download()`'s `.missing`, like files not published yet.
+- A ticker the site has used for two coins is read from the second coin's first day
+  (`REUSED_TICKER_SINCE`): in a kline file named as the site names it, bars that open before that time are
+  left out by both readers and are not counted as malformed. PUMPUSDT was another token's until 13 June
+  2025, then held bars without a trade, and has been pump.fun's PUMP since 10 July 2025; read whole, its
+  daily file gave PUMP another coin's history, and a backtest counted PUMP as ready for the 1d ATR three
+  months early. This is the only listing fact the module holds, and it is read off the files themselves.
 - `download` takes https URLs only, at most 4 requests at once, and writes atomically; with `verify`
   each file's sha256 must match the published `.CHECKSUM` (a mismatch is deleted and listed in
   `.failed`), and a verified file gets a `.sha256ok` marker so a later run re-hashes it without the

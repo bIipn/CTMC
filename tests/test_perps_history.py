@@ -989,6 +989,38 @@ def test_a_kline_row_outside_its_files_period_is_malformed(tmp_path):
     assert [b.t for b in history.iter_klines([mine])] == [JAN1, T0, stray]
 
 
+def test_a_ticker_used_for_two_coins_is_read_from_the_second_coins_first_day(tmp_path):
+    """Binance gave PUMPUSDT to a second coin, and its files hold both as one series: another token's bars
+    until June 2025, then bars without a trade, then pump.fun's PUMP from 10 July 2025. Read whole, the daily
+    file starts PUMP three months early with another coin's prices, and a backtest counts PUMP as ready to
+    trade on that history. Bars that open before the second coin's first day are never read, by either
+    reader; they are another coin's bars, not malformed rows."""
+    listed = history.REUSED_TICKER_SINCE["PUMPUSDT"]
+    assert listed == datetime(2025, 7, 10, tzinfo=timezone.utc).timestamp()
+    day = 86400
+    flat = dict(o=0.0471, h=0.0471, l=0.0471, c=0.0471, v=0.0, n=0, buy=0.0)        # the first coin, no longer traded
+    pump = dict(o=0.00595, h=0.00595, l=0.0047, c=0.00518)
+    july = "\n".join([kline(listed - 2 * day, **flat), kline(listed - day, **flat), kline(listed, **pump),
+                      kline(listed + day, **pump)])
+    daily = write_zip(tmp_path / "PUMPUSDT-1d-2025-07.zip", july)
+    bars = history.read_klines([daily])
+    assert [(b.t, b.c) for b in bars] == [(listed, 0.00518), (listed + day, 0.00518)]
+    assert bars.files == 1 and bars.malformed == 0 and bars.bad_files == 0
+    assert list(history.iter_klines([daily])) == list(bars)
+    # the last minute of the day before is the first coin's, the first minute of the day is the second's
+    edge = "\n".join([kline(listed - 60, **flat), kline(listed, **pump)])
+    assert [b.t for b in history.read_klines([write_zip(tmp_path / "PUMPUSDT-1m-2025-07.zip", edge)])] == [listed]
+    # a file wholly from before that day holds nothing of the coin
+    june = write_zip(tmp_path / "PUMPUSDT-1d-2025-06.zip", kline(listed - 30 * day, o=0.057, h=0.064, l=0.053, c=0.055))
+    old = history.read_klines([june])
+    assert old == [] and old.files == 1 and old.malformed == 0
+    assert list(history.iter_klines([june, daily])) == list(bars)
+    # every other coin's files are read whole, and so is a file under a name that is not the site's
+    assert [b.t for b in history.read_klines([write_zip(tmp_path / "BTCUSDT-1d-2025-07.zip", july)])] == [
+        listed - 2 * day, listed - day, listed, listed + day]
+    assert len(history.read_klines([write_zip(tmp_path / "pump-mine.zip", july)])) == 4
+
+
 def test_iter_klines_equals_read_klines_whenever_the_site_files_agree(tmp_path):
     """A seeded sweep: daily files and a month file that overlap, agree on every minute of their
     own periods and carry malformed rows, rows outside their periods and repeated minutes. Both

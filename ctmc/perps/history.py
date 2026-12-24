@@ -69,6 +69,13 @@ INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h"
 _OPENS_EARLY = frozenset({"3d", "1w", "1mo"})     # bars longer than a day: one may open before its file's period
 SRC = "binance"                      # the venue every kline read here carries (Bar.src, spec rule 5)
 
+# A ticker the site has used for two coins. Its files hold both as one series, so a bar that opens before
+# the time here (epoch seconds, UTC) is the first coin's and is never read as the second's history.
+# PUMPUSDT was another token's until 13 June 2025, held bars without a trade until 9 July, and has been
+# pump.fun's PUMP since 10 July 2025 (first trade 07:30 UTC): read whole, its daily file starts PUMP in
+# April 2025 at twenty times its price.
+REUSED_TICKER_SINCE = {"PUMPUSDT": 1_752_105_600}     # 2025-07-10 00:00 UTC
+
 # A metrics row is stamped with its create_time, but its open interest is only known to have existed
 # one 5-minute period later, so read_metrics returns create_time + METRICS_KNOWN_AFTER_S as the time
 # the value became known and a backtest can never use it early (spec rule 4).
@@ -506,8 +513,9 @@ def read_klines(paths: Iterable[Path | str]) -> ReadResult:
     the one read last wins. A row with a bad time, a non-positive or inconsistent price or a
     negative volume is skipped and counted (`.malformed`), and so is a row from outside the period
     that a file named as the site names it carries (see _kline_rows); an unreadable file is
-    counted in `.bad_files`. Holds every row at once: a backtest streams with iter_klines
-    instead."""
+    counted in `.bad_files`. Of a ticker the site has used for two coins only the second coin's
+    bars are read (REUSED_TICKER_SINCE). Holds every row at once: a backtest streams with
+    iter_klines instead."""
     return _read(paths, _kline_rows, _BAR_T, "klines")
 
 
@@ -562,7 +570,10 @@ def _kline_rows(path: Path) -> tuple[list[Bar], int]:
     (for 3d, 1w and 1mo bars only one at or after its end, since such a bar may open before it).
     iter_klines orders files by that period, so a row after it (a damaged or hand-made file) would
     otherwise hide every later file's bars up to its time, and a row before it would be kept by
-    read_klines but dropped by iter_klines as already passed: the two readers would disagree."""
+    read_klines but dropped by iter_klines as already passed: the two readers would disagree.
+
+    A file of a ticker the site has used for two coins gives the second coin's bars only
+    (REUSED_TICKER_SINCE); the first coin's are left out without counting as malformed."""
     bounds = _period_bounds(path.name)
     if bounds is None:
         return _parse_file(path, _kline, None)
@@ -572,7 +583,9 @@ def _kline_rows(path: Path) -> tuple[list[Bar], int]:
         bar = _kline(fields, cols)
         return bar if bar is not None and start <= bar.t < end else None
 
-    return _parse_file(path, in_period, None)
+    rows, malformed = _parse_file(path, in_period, None)
+    since = REUSED_TICKER_SINCE.get(_series(path.name)[0])
+    return (rows if since is None else [bar for bar in rows if bar.t >= since]), malformed
 
 
 def _metric_rows(path: Path) -> tuple[list, int]:
