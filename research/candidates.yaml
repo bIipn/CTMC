@@ -1,11 +1,8 @@
 # Settings tried against the shipped ones by research/perps_sweep.py: name -> what changes under `perps:`.
-# Earlier lists are in this file's history (commits 0a4b744 and 28520c0).
-# Breakouts of the last hour's range were most of the trades and lost over all three periods tested so far,
-# while the other entries came out near zero. These ask whether breakouts are the problem. A stop 4 ATR away
-# lost least in every period, so all of them use it.
-stop4: {strategy: {stop_min_atr: 4.0}}
-no_breakouts: {strategy: {stop_min_atr: 4.0, kinds: [pullback, reclaim, donchian]}}
-# The same without the higher score, to see enough trades.
-no_breakouts_45: {strategy: {stop_min_atr: 4.0, kinds: [pullback, reclaim, donchian], min_score: 45}}
-# Breakouts of a whole day's range instead of the last hour's.
-day_breakouts: {strategy: {stop_min_atr: 4.0, breakout_lookback_h: 24, base_max_atr: 10}}
+# `book:` beside a candidate's settings names the book it runs (the base book otherwise).
+# Earlier lists are in this file's history (commits 0a4b744, 28520c0 and 012ec49).
+# The long-hold book inside the bot, eight months in one piece, to lay beside the study of the same rule
+# (research/long_hold.py). Its trades last weeks, so two-month spans would cut them short. Its setups come only
+# when a 4h bar closes, so they are checked every 15 minutes here instead of every minute, which takes a sixth
+# of the time.
+long_hold: {book: swing, decision_tf: 15m}

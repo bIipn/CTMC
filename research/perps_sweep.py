@@ -1,5 +1,8 @@
 """Try candidate settings on the same prices: each is config.yaml with a few settings changed, run through the
-live code on the base book alone, and shown beside the shipped settings, after all costs.
+live code on one book alone, and shown beside the shipped settings, after all costs.
+
+A candidate runs the base book, or the book it names with `book:` beside its settings (`book` is not a setting).
+Each run's closed trades are saved as trades-<candidate>-<first day>.json beside sweep.json.
 
 Pick on one period and confirm the pick on another (the two spans of --spans); a setting that only wins on the
 span it was picked on is luck.
@@ -28,21 +31,48 @@ from ctmc.perps.config import merge, perps_section_config  # noqa: E402
 KEEP = ("trades", "win_rate", "net", "gross", "fees", "expectancy_r", "expectancy_r_ci", "avg_win", "avg_loss",
         "profit_factor", "max_drawdown", "avg_hold_h", "cost_r", "post_exit_mfe_r", "liquidations", "by_reason",
         "by_symbol", "by_side", "by_kind")
+BOOK = "base"               # the book a candidate runs unless it names another
+TRADE = ("id", "symbol", "side", "entry", "exit", "qty", "leverage", "margin", "gross", "fees", "funding", "net",
+         "reason", "kind", "score", "mfe_r", "mae_r", "piece", "partial")
 
 
 def epoch(day: str) -> float:
     return datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
 
 
+def candidates(picks: dict) -> list[tuple[str, str, dict]]:
+    """(name, book, settings) of every candidate, in the file's order."""
+    out = []
+    for name, over in picks.items():
+        over = dict(over or {})
+        out.append((str(name), str(over.pop("book", BOOK)), over))
+    return out
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def trade_rows(trades: list) -> list[dict]:
+    """Every closed piece of the run (ClosedTrade), oldest first: times as UTC minutes, R as `r`."""
+    return [{"book": t.variant, "opened": _iso(t.opened_at), "closed": _iso(t.closed_at), "r": t.r_multiple,
+             **{k: getattr(t, k) for k in TRADE}} for t in sorted(trades, key=lambda t: (t.opened_at, t.closed_at))]
+
+
 def one(job: tuple) -> dict:
-    data_dir, span, name, section, symbols = job
+    data_dir, span, name, section, symbols, book, out = job
     t0 = time.monotonic()
     start, end = (epoch(d) for d in span.split(":"))
     pcfg = dict(perps_section_config(section))
     pcfg["symbols"] = symbols or pcfg["symbols"]
     data = load_data(Path(data_dir), pcfg["symbols"], start, end, int(pcfg["backtest"]["warmup_days"]))
-    s = Backtester(pcfg, data, books=["base"]).run().summary["base"]
-    return {"span": span, "name": name, "seconds": round(time.monotonic() - t0),
+    res = Backtester(pcfg, data, books=[book]).run()
+    s = res.summary[book]
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / f"trades-{name}-{span.split(':')[0]}.json").write_text(
+            json.dumps(trade_rows(res.trades[book]), indent=1, default=str), encoding="utf-8")
+    return {"span": span, "name": name, "book": book, "seconds": round(time.monotonic() - t0),
             **{k: s.get(k) for k in KEEP}}
 
 
@@ -53,12 +83,13 @@ def table(rows: list[dict]) -> str:
                 f"{'settings':<22}{'trades':>7}{'win%':>7}{'R/trade':>9}{'95% range':>17}{'net $':>9}{'before costs':>14}"
                 f"{'cost R':>8}{'avg win':>9}{'avg loss':>10}{'hold h':>8}{'max dd':>8}"]
         for r in (r for r in rows if r["span"] == span):
+            label = r["name"] if r.get("book", BOOK) == BOOK else f"{r['name']} ({r['book']})"
             if not r["trades"]:
-                out.append(f"{r['name']:<22}{0:>7}")
+                out.append(f"{label:<22}{0:>7}")
                 continue
             lo, hi = r["expectancy_r_ci"] or (float("nan"),) * 2
             f = lambda v, spec: "n/a" if v is None else format(v, spec)          # noqa: E731
-            out.append(f"{r['name']:<22}{r['trades']:>7}{f(r['win_rate'], '.1%'):>7}{f(r['expectancy_r'], '+.3f'):>9}"
+            out.append(f"{label:<22}{r['trades']:>7}{f(r['win_rate'], '.1%'):>7}{f(r['expectancy_r'], '+.3f'):>9}"
                        f"{f'{lo:+.2f} to {hi:+.2f}':>17}{f(r['net'], '+,.0f'):>9}{f(r['gross'], '+,.0f'):>14}"
                        f"{f(r['cost_r'], '.3f'):>8}{f(r['avg_win'], '+.1f'):>9}{f(r['avg_loss'], '+.1f'):>10}"
                        f"{f(r['avg_hold_h'], '.1f'):>8}{f(r['max_drawdown'], ',.0f'):>8}")
@@ -77,10 +108,11 @@ def main() -> None:
     base = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))["perps"]
     picks = yaml.safe_load(Path(a.candidates).read_text(encoding="utf-8"))
     symbols = [s for s in a.symbols.split(",") if s]
-    jobs = [(a.data, span, name, merge(base, over or {}), symbols) for span in a.spans.split(",")
-            for name, over in picks.items()]
-    for job in jobs:
-        perps_section_config(job[3])                # a typo stops the run now, not an hour in
+    jobs = [(a.data, span, name, merge(base, over), symbols, book, a.out) for span in a.spans.split(",")
+            for name, book, over in candidates(picks)]
+    for _, _, name, section, _, book, _ in jobs:    # a typo stops the run now, not an hour in
+        if book not in perps_section_config(section)["variants"]:
+            sys.exit(f"candidate {name} names the book {book!r}, which is not registered")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     rows = []
