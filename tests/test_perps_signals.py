@@ -705,6 +705,134 @@ def test_strategy_refuses_a_swing_lookback_that_is_not_a_whole_number_of_bars():
             Strategy(cfg(swing_lookback=bad), RCFG, COSTS)
 
 
+# --- swing1h: the same rule on 1h bars, the 1h bar closes beyond the extreme of the 120 before it ----------
+
+H1 = 3600
+LAST_1H = TS - H1                        # open of the 1h bar that closed at TS
+# The background's two 1h pivots (102.5 sixty bars back, 97.5 seventy bars back) are the 120-bar extremes.
+
+
+def swing1h_long(w: World | None = None, close: float = 103.0) -> World:
+    """The 1h bar that closed at TS ends above the high (102.5) of the 120 1h bars before it."""
+    w = w or World()
+    w.put("1h", LAST_1H, o=100.0, h=max(103.25, close), l=99.875, c=close)
+    return w
+
+
+def swing1h_short(w: World | None = None, close: float = 97.0) -> World:
+    """The 1h bar that closed at TS ends below the low (97.5) of the 120 1h bars before it."""
+    w = w or World()
+    w.put("1h", LAST_1H, o=100.0, h=100.125, l=min(96.75, close), c=close)
+    return w
+
+
+def test_swing1h_long_fires_when_the_1h_bar_closes_above_the_120_bar_high():
+    s = one(run(swing1h_long(), snap(price=103.0)), "long", "swing1h")
+    assert s is not None and s.ts == TS
+    assert (s.level, s.level_kind, s.trigger_id) == (102.5, "donchian_1h", "SOL:long:swing1h:102.5")
+
+
+def test_swing1h_close_on_the_edge_does_not_fire_and_the_4h_kind_is_not_touched():
+    assert run(swing1h_long(close=102.5), snap(price=102.5)) == []
+    assert run(swing1h_short(close=97.5), snap_short(price=97.5)) == []
+    assert [x.kind for x in run(swing1h_long(), snap(price=103.0))] == ["swing1h"]      # no 4h breakout with it
+    assert [x.kind for x in run(swing_long(), snap(price=100.5))] == ["swing"]          # and no 1h one with a 4h
+
+
+def test_swing1h_short_fires_below_the_120_bar_low():
+    s = one(run(swing1h_short(), snap_short(price=97.0)), "short", "swing1h")
+    assert s is not None and (s.level, s.level_kind, s.trigger_id) == (97.5, "donchian_1h", "SOL:short:swing1h:97.5")
+
+
+def test_swing1h_reads_exactly_the_bars_of_its_own_lookback():
+    older = swing1h_long().put("1h", LAST_1H - 121 * H1, h=104.0)     # one bar too old to count
+    assert one(run(older, snap(price=103.0)), "long", "swing1h").level == 102.5
+    oldest = swing1h_long().put("1h", LAST_1H - 120 * H1, h=104.0)    # the oldest bar of the 120
+    assert run(oldest, snap(price=103.0)) == []
+    newest = swing1h_long().put("1h", LAST_1H - H1, h=104.0)          # the bar right before the trigger bar
+    assert run(newest, snap(price=103.0)) == []
+    assert one(run(oldest, snap(price=103.0), cfg(swing1h_lookback=119)), "long", "swing1h").level == 102.5
+    # the 4h kind's lookback is its own setting: changing it leaves the 1h window alone
+    assert one(run(oldest, snap(price=103.0), cfg(swing_lookback=29)), "long", "swing1h") is None
+
+
+def test_swing1h_with_a_hole_in_its_1h_window_does_not_fire_and_no_bar_is_invented():
+    assert run(swing1h_long().drop("1h", LAST_1H - 7 * H1), snap(price=103.0)) == []
+    short = swing1h_long()
+    for t in sorted(short.rows["1h"])[:-120]:                          # the trigger bar and only 119 before it
+        short.drop("1h", t)
+    assert run(short, snap(price=103.0)) == []
+
+
+def test_swing1h_needs_the_1h_bar_that_just_closed():
+    w = swing1h_long().drop("1h", LAST_1H)                             # not closed yet
+    w.put("1h", LAST_1H - H1, o=100.0, h=103.25, l=99.875, c=103.0)    # the bar before it did break out
+    assert run(w, snap(price=103.0)) == []
+
+
+@pytest.mark.parametrize("late, fires", [(0, True), (300, True), (600, False), (3600, False)])
+def test_swing1h_fires_on_the_decision_bars_of_the_five_minutes_after_the_1h_close(late, fires):
+    w = swing1h_long(World(ts=TS + late))
+    s = one(run(w, snap(ts=float(TS + late), price=103.0)), "long", "swing1h")
+    assert (s is not None) == fires
+    if fires:
+        assert s.trigger_id == "SOL:long:swing1h:102.5" and s.ts == TS + late
+
+
+def test_swing1h_stop_is_three_1h_atrs_from_the_price_on_its_own_basis():
+    s = one(run(swing1h_long(), snap(price=103.0)), "long", "swing1h")
+    assert s.stops == {"1h": 99.25} and s.stop == 99.25                # 103 - 3 x ATR(1h) 1.25
+    assert s.features["stop_pct"] == {"1h": 3.75 / 103.0} and set(s.room_r) == {"1h"}
+    assert s.atr == 0.625                                              # Setup.atr stays ATR(15m)
+    short = one(run(swing1h_short(), snap_short(price=97.0)), "short", "swing1h")
+    assert short.stops == {"1h": 100.75} and short.stop == 100.75
+    wide = one(run(swing1h_long(), snap(price=103.0), cfg(swing1h_stop_atr=4.0)), "long", "swing1h")
+    assert wide.stops == {"1h": 98.0}
+    # the 4h kind's multiple is its own setting
+    assert one(run(swing1h_long(), snap(price=103.0), cfg(swing_stop_atr=4.0)), "long", "swing1h").stops == {"1h": 99.25}
+
+
+def test_swing1h_without_the_1h_atr_has_no_stop():
+    s = one(run(swing1h_long(), snap(price=103.0, atr=atr_without("1h"))), "long", "swing1h")
+    assert s.stops == {"1h": None} and s.stop is None and s.room_r == {"1h": None}
+    assert s.blockers["no_stop"] == "not enough history yet"
+    assert s.features["stop_pct"] == {"1h": None}
+
+
+def test_swing1h_reasons_name_the_1h_breakout():
+    s = one(run(swing1h_long(), snap(price=103.0)), "long", "swing1h")
+    # 103 is 2.4 hourly ATRs above the 24h VWAP (100): the sentence says so, as it does for every kind
+    assert s.reasons[1] == "1h closed above the 120-bar high 102.50; already 2.4 hourly ATRs above the 24h VWAP"
+    assert s.reasons[2] == "Buyers took 58% of taker volume over 15m, CVD agrees"
+    assert s.components["setup"] == 0.1 and len(s.reasons) == 8
+    short = one(run(swing1h_short(), snap_short(price=97.0)), "short", "swing1h")
+    assert short.reasons[1] == "1h closed below the 120-bar low 97.50; already 2.4 hourly ATRs below the 24h VWAP"
+
+
+def test_swing1h_is_allowed_in_every_regime_and_is_never_a_chase():
+    for regime in ("trend", "range", "chop", "unknown"):
+        s = one(run(swing1h_long(close=105.0), snap(price=105.0, regime=regime)), "long", "swing1h")
+        assert "regime" not in s.blockers and "chase" not in s.blockers      # 4 ATR(15m) past the level
+    blocked = one(run(swing1h_long(), snap(price=103.0, regime="chop"),
+                      cfg(allowed_regimes={**SCFG["allowed_regimes"], "swing1h": ["trend"]})), "long", "swing1h")
+    assert blocked.blockers["regime"].endswith("1h breakouts need a trend")
+
+
+def test_both_long_hold_kinds_fire_together_each_on_its_own_basis_after_the_intraday_kinds():
+    setups = run(swing1h_long(swing_long(breakout_long())))
+    kinds = [x.kind for x in setups]
+    assert kinds[0] == "breakout" and kinds[-2:] == ["swing", "swing1h"]
+    for x in setups:
+        bases = {"swing": {"4h"}, "swing1h": {"1h"}}.get(x.kind, {"15m", "5m"})
+        assert set(x.stops) == set(x.room_r) == set(x.features["stop_pct"]) == bases
+
+
+def test_strategy_refuses_a_swing1h_lookback_that_is_not_a_whole_number_of_bars():
+    for bad in (0, -3, 2.5, True, "120", None):
+        with pytest.raises(ValueError, match="swing1h_lookback"):
+            Strategy(cfg(swing1h_lookback=bad), RCFG, COSTS)
+
+
 # --- bars, gaps and history ---------------------------------------------------------------------------
 
 def test_no_trigger_bar_or_previous_bar_means_no_setup():
@@ -1465,7 +1593,7 @@ def test_output_order_is_long_before_short_then_the_kind_order():
     rc = setups[-1]
     assert (rc.level, rc.level_kind) == (100.75, "prior_day_high")
     assert {"bias", "structure"} <= set(rc.blockers)                   # blocked, still returned
-    assert list(SETUP_KINDS) == ["breakout", "pullback", "reclaim", "donchian", "reentry", "swing"]
+    assert list(SETUP_KINDS) == ["breakout", "pullback", "reclaim", "donchian", "reentry", "swing", "swing1h"]
 
 
 def test_evaluate_is_deterministic():

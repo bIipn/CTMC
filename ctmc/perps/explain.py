@@ -26,7 +26,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ctmc.perps.config import cost_floor
-from ctmc.perps.models import FILTER_BLOCKERS, ClosedTrade, Decision, Plan, Position, sign
+from ctmc.perps.models import FILTER_BLOCKERS, SWING_TFS, ClosedTrade, Decision, Plan, Position, sign
 from ctmc.perps.risk import liquidation_price
 
 __all__ = ["GLOSS_R", "CODE_MEANINGS", "EXIT_MEANINGS", "EntryInfo", "Note", "explain_entry", "explain_exit",
@@ -107,10 +107,12 @@ _LEVEL_WORDS = {"prior_day_high": "yesterday's high", "prior_day_low": "yesterda
                 "swing_5m_high": "the 5m swing high", "prior_week_high": "last week's high",
                 "prior_week_low": "last week's low", "week_open": "the week open", "month_open": "the month open",
                 "recent_high": "the recent high", "recent_low": "the recent low", "donchian": "the range edge",
-                "donchian_4h": "the 4h range edge", "pullback": "the pullback extreme"}
+                "donchian_4h": "the 4h range edge", "donchian_1h": "the 1h range edge",
+                "pullback": "the pullback extreme"}
 _COMPONENTS = ("trend", "setup", "flow", "participation", "positioning", "context")
 _KIND_WORDS = {"breakout": "breakout", "pullback": "pullback", "reclaim": "reclaim", "donchian": "Donchian breakout",
-               "reentry": "re-entry", "swing": "4h breakout"}
+               "reentry": "re-entry", **{kind: f"{tf} breakout" for kind, tf in SWING_TFS.items()}}
+_TF_WORDS = {"4h": "four-hour", "1h": "one-hour"}        # the bars of a long-hold kind, spelled out
 _SHORT_RUNGS = 3          # the short text lists every leverage rung up to this many
 _REGIME_WORDS = {"trend": "trending", "range": "ranging", "chop": "choppy", "unknown": "of unknown regime"}
 
@@ -356,10 +358,10 @@ def _stop_rule(kind: str, side: str, basis: str, strat: Mapping | None = None) -
     below = _side_word(side, "below", "above")
     low = _side_word(side, "low", "high")
     extreme = _side_word(side, "lowest low", "highest high")
-    if basis == "4h":                     # the swing kind's stop, the only one on this basis
-        mult = _f((strat or {}).get("swing_stop_atr"))
-        return f"{mult:g} ATR(4h) {below} the price at the decision" if mult else \
-            f"a multiple of ATR(4h) {below} the price at the decision"
+    if kind in SWING_TFS and basis == SWING_TFS[kind]:     # a long-hold kind's stop, the only one on its basis
+        mult = _f((strat or {}).get(f"{kind}_stop_atr"))
+        return f"{mult:g} ATR({basis}) {below} the price at the decision" if mult else \
+            f"a multiple of ATR({basis}) {below} the price at the decision"
     if basis == "5m":
         rules = {"breakout": f"0.2 ATR {below} the {extreme} of the last 3 decision bars",
                  "donchian": f"0.2 ATR {below} the {extreme} of the last 3 decision bars",
@@ -384,10 +386,11 @@ def _trigger_level(level_kind, side: str, strat: Mapping) -> str:
         return f"the {hours:g}h {_side_word(side, 'high', 'low')}" if hours else "the range edge"
     if level_kind == "pivot_1h":
         return f"the 1h pivot {_side_word(side, 'high', 'low')}"
-    if level_kind == "donchian_4h":
-        bars = _f(strat.get("swing_lookback"))
-        return (f"the {_side_word(side, 'highest high', 'lowest low')} of the "
-                f"{format(bars, 'g') + ' ' if bars else ''}four-hour bars before it")
+    for kind, tf in SWING_TFS.items():
+        if level_kind == f"donchian_{tf}":
+            bars = _f(strat.get(f"{kind}_lookback"))
+            return (f"the {_side_word(side, 'highest high', 'lowest low')} of the "
+                    f"{format(bars, 'g') + ' ' if bars else ''}{_TF_WORDS[tf]} bars before it")
     return _level_name(level_kind)
 
 
@@ -409,9 +412,10 @@ def _trigger_sentence(kind: str, side: str, level, level_kind, tf: str, strat: M
     if kind == "reentry":
         return (f"The last {side} was stopped out, and the {tf} bar closed back {above} its entry at {_px(level)} "
                 f"with the trend still on its side: a re-entry {side}.")
-    if kind == "swing":
-        return (f"The 4h bar closed {above} {_trigger_level('donchian_4h', side, strat)} at {_px(level)}: "
-                f"a 4h breakout {side}.")
+    if kind in SWING_TFS:
+        bars = SWING_TFS[kind]
+        return (f"The {bars} bar closed {above} {_trigger_level(f'donchian_{bars}', side, strat)} at {_px(level)}: "
+                f"a {bars} breakout {side}.")
     return f"A {kind or 'setup'} {side} triggered."
 
 

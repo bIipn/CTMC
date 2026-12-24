@@ -48,7 +48,8 @@ from ctmc.perps.config import perps_section_config, variant_config
 from ctmc.perps.events import REAL_SOURCES, EventCalendar
 from ctmc.perps.features import InputState, exit_inputs
 from ctmc.perps.indicators import VolumeBaseline, atr, rolling_volume
-from ctmc.perps.models import SAFETY_BLOCKERS, STOP_REASONS, TF_SECONDS, Bar, MarketCtx, Plan, Reject, sign
+from ctmc.perps.models import (SAFETY_BLOCKERS, STOP_REASONS, SWING_TFS, TF_SECONDS, Bar, MarketCtx, Plan,
+                               Reject, sign)
 from ctmc.perps.risk import plan_trade, stop_floor, widen_stop
 from ctmc.perps.signals import Strategy, passes_variant
 from ctmc.perps.stats import summarize
@@ -1017,6 +1018,8 @@ def test_the_cost_floor_widens_a_tight_15m_stop_and_plan_trade_then_passes(run):
     seen = Counter()
     for now, (setups, snaps, _) in sorted(run.boundaries.items()):
         for st in setups:
+            if st.kind in SWING_TFS:
+                continue                         # a long-hold setup has its own stop and no 15m one
             snap = snaps[st.symbol]
             s, price, stop = sign(st.side), snap.price, st.stops["15m"]
             floor = stop_floor(price, st.atr, "15m", v["strategy"], v["risk"], costs, snap.spread_frac)

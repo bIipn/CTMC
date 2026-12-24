@@ -22,7 +22,7 @@ ROOT = Path(__file__).parents[1]
 COSTS = PERPS_DEFAULTS["costs"]
 # The registered books in order (spec section 4 table); section 7 fixes the list in advance.
 BOOKS = ("base", "loose", "score70", "score80", "confirm", "stop5m", "retest", "no_be", "quick", "ride",
-         "fixed10", "conviction", "scale", "flat_events", "night", "swing")
+         "fixed10", "conviction", "scale", "flat_events", "night", "swing", "swing1h")
 SECTIONS = ("risk", "strategy", "exits")
 
 
@@ -316,7 +316,7 @@ def test_every_configured_symbol_needs_a_positive_tick_and_liquidation_floor(pat
 
 def test_registered_books_match_the_spec_table():
     assert tuple(PERPS_DEFAULTS["variants"]) == BOOKS
-    assert len(BOOKS) == 16                         # a typo cannot add a seventeenth book
+    assert len(BOOKS) == 17                         # a typo cannot add an eighteenth book
     assert PERPS_DEFAULTS["variants"]["base"] == {}
 
 
@@ -343,8 +343,12 @@ SWING = {
               "partial_at": None, "max_hold_h": None, "max_hold_trailing_h": None, "time_stop_h": None,
               "event_policy": "hold"},
 }
+# The same rule on 1h bars: the 1h kind, its 1h stop and a 1h trail, and nothing else changed.
+SWING1H = {"strategy": {**SWING["strategy"], "kinds": ["swing1h"], "stop_basis": "1h"}, "risk": dict(SWING["risk"]),
+           "exits": {**SWING["exits"], "trail_tf": "1h"}}
+LONG_HOLD = {"swing": SWING, "swing1h": SWING1H}
 
-# Spec section 4: each book differs from base in exactly one way (swing: in every way listed above).
+# Spec section 4: each book differs from base in exactly one way (the long-hold books: in every way listed above).
 DIFFERS = {
     "base": {},
     "loose": {("strategy", "ignore_blockers"): ["regime", "structure", "daily"], ("strategy", "min_score"): 55,
@@ -362,8 +366,8 @@ DIFFERS = {
     "scale": {("exits", "partial_at"): "level", ("exits", "be_after_partial"): True},
     "flat_events": {("exits", "event_policy"): "flatten"},
     "night": {("strategy", "hours_pt"): [0, 4]},
-    "swing": {(section, key): value for section, keys in SWING.items() for key, value in keys.items()
-              if PERPS_DEFAULTS[section][key] != value},
+    **{name: {(section, key): value for section, keys in pinned.items() for key, value in keys.items()
+              if PERPS_DEFAULTS[section][key] != value} for name, pinned in LONG_HOLD.items()},
 }
 
 
@@ -390,9 +394,9 @@ def test_base_is_the_owners_method():
     assert strategy["breakout_lookback"] * TF_SECONDS[pcfg["decision_tf"]] == 3600
 
 
-def test_portfolio_limits_are_the_same_in_every_book_but_swing():
+def test_portfolio_limits_are_the_same_in_every_book_but_the_long_hold_ones():
     for book in variants(perps_section_config(None)):
-        want = (200.0, 400.0) if book["name"] == "swing" else (30.0, 45.0)
+        want = (200.0, 400.0) if book["name"] in LONG_HOLD else (30.0, 45.0)
         assert (book["risk"]["cluster_risk_usd"], book["risk"]["daily_loss_usd"]) == want, book["name"]
 
 
@@ -409,9 +413,13 @@ def test_the_swing_book_changes_base_in_the_ways_its_rules_need():
         ("exits", "trail_atr_mult"), ("exits", "trail_tf"), ("exits", "min_trail_atr"), ("exits", "min_trail_r"),
         ("exits", "flip_tighten_atr"), ("exits", "max_hold_h"), ("exits", "max_hold_trailing_h"),
         ("exits", "event_policy")}
+    # the 1h book differs from the 4h one in its kind, its stop basis and its trail's bars, and nothing else
+    assert set(DIFFERS["swing1h"]) == set(DIFFERS["swing"])
+    assert {k: v for k, v in DIFFERS["swing1h"].items() if DIFFERS["swing"][k] != v} == {
+        ("strategy", "kinds"): ["swing1h"], ("strategy", "stop_basis"): "1h", ("exits", "trail_tf"): "1h"}
 
 
-RETUNED = {      # a base turned every way the swing book must not follow
+RETUNED = {      # a base turned every way the long-hold books must not follow
     "risk": {"size_mode": "fit_margin", "margin_usd": 250.0, "leverage_ladder": [25, 20, 10, 5, 3],
              "max_loss_usd": 15.0, "risk_by_score": [[60, 10.0], [80, 15.0]], "min_notional_usd": 300.0,
              "liq_buffer": 3.0, "max_open_positions": 2, "max_same_direction": 1, "cluster_risk_usd": 120.0,
@@ -421,27 +429,32 @@ RETUNED = {      # a base turned every way the swing book must not follow
                  "ignore_blockers": ["daily"], "require_confirm": True, "min_volume_z": 0.5, "hours_pt": [6, 14],
                  "entry_mode": "retest"},
     "exits": {"breakeven_at_r": 2.0, "trail_mode": "swing", "trail_after_r": 1.5, "trail_atr_mult": 6.0,
-              "trail_tf": "1h", "min_trail_atr": 2.0, "min_trail_r": 0.5, "flip_tighten_atr": 3.0,
+              "trail_tf": "5m", "min_trail_atr": 2.0, "min_trail_r": 0.5, "flip_tighten_atr": 3.0,
               "partial_at": 2.0, "max_hold_h": 24, "max_hold_trailing_h": 96, "time_stop_h": 6,
               "event_policy": "flatten"},
 }
 
 
+@pytest.mark.parametrize("name", sorted(LONG_HOLD))
 @pytest.mark.parametrize("section", [None, RETUNED], ids=["defaults", "retuned base"])
-def test_the_swing_book_keeps_its_own_rules_whatever_base_is_set_to(section):
+def test_a_long_hold_book_keeps_its_own_rules_whatever_base_is_set_to(section, name):
     pcfg = perps_section_config(section)
-    book = variant_config(pcfg, "swing")
-    for name, want in SWING.items():
-        assert {key: book[name][key] for key in want} == want, name
+    book = variant_config(pcfg, name)
+    for part, want in LONG_HOLD[name].items():
+        assert {key: book[part][key] for key in want} == want, part
     if section:                                     # the retuned base really differs in every pinned setting
         base = variant_config(pcfg, "base")
-        assert not [(name, key) for name, want in SWING.items() for key in want if base[name][key] == want[key]]
+        assert not [(part, key) for part, want in LONG_HOLD[name].items() for key in want
+                    if base[part][key] == want[key]]
 
 
-def test_config_yaml_may_still_retune_the_swing_book():
-    pcfg = perps_section_config({"variants": {"swing": {"exits": {"trail_atr_mult": 12.0}}}})
+def test_config_yaml_may_still_retune_a_long_hold_book():
+    pcfg = perps_section_config({"variants": {"swing": {"exits": {"trail_atr_mult": 12.0}},
+                                              "swing1h": {"exits": {"trail_atr_mult": 15.0}}}})
     exits = variant_config(pcfg, "swing")["exits"]
     assert (exits["trail_atr_mult"], exits["trail_tf"], exits["max_hold_h"]) == (12.0, "4h", None)
+    exits = variant_config(pcfg, "swing1h")["exits"]
+    assert (exits["trail_atr_mult"], exits["trail_tf"], exits["max_hold_h"]) == (15.0, "1h", None)
 
 
 def test_the_swing_kind_and_the_4h_stop_only_go_together():
@@ -457,6 +470,22 @@ def test_the_swing_kind_and_the_4h_stop_only_go_together():
              "perps setting variants.swing.strategy.kinds lists swing")
     rejected({"variants": {"loose": {"strategy": {"kinds": ["breakout", "swing"]}}}},
              "perps setting variants.loose.strategy.kinds lists swing")
+
+
+def test_the_swing1h_kind_and_the_1h_stop_only_go_together():
+    rejected({"strategy": {"kinds": ["breakout", "swing1h"]}},
+             "perps setting strategy.kinds lists swing1h, whose only stop is the 1h one: set strategy.stop_basis to 1h")
+    rejected({"strategy": {"stop_basis": "1h"}},
+             "perps setting strategy.stop_basis 1h is the swing1h kind's stop: strategy.kinds must be [swing1h]")
+    rejected({"variants": {"swing1h": {"strategy": {"stop_basis": "4h"}}}},
+             "perps setting variants.swing1h.strategy.stop_basis 4h is the swing kind's stop")
+    rejected({"variants": {"swing1h": {"strategy": {"stop_basis": "15m"}}}},
+             "perps setting variants.swing1h.strategy.kinds lists swing1h")
+    # one book cannot trade both: each kind has its own stop, and a book has one basis
+    rejected({"variants": {"swing": {"strategy": {"kinds": ["swing", "swing1h"]}}}},
+             "perps setting variants.swing.strategy.stop_basis 4h is the swing kind's stop")
+    rejected({"variants": {"swing1h": {"strategy": {"kinds": ["swing1h", "swing"]}}}},
+             "perps setting variants.swing1h.strategy.stop_basis 1h is the swing1h kind's stop")
 
 
 def test_variant_config_shape_and_independence():
@@ -518,6 +547,7 @@ def test_a_book_may_change_a_pass_level_strategy_key(key):
     ("bias_min", 0.5), ("trend_weights", {"1h": 4}), ("ema_fast", 10), ("chase_atr", 1.0),
     ("weights", {"trend": 30}), ("stop_min_atr", 0.5), ("news_guard", "enforce"),
     ("swing_lookback", 20), ("swing_stop_atr", 2.0),     # every book reads the same 4h breakout and stop
+    ("swing1h_lookback", 60), ("swing1h_stop_atr", 2.0),         # and the same 1h one
     ("min_scor", 75),                               # a typo inside a book is refused as well
 ])
 def test_a_book_that_changes_the_shared_signal_is_rejected(key, value):
@@ -593,13 +623,26 @@ def test_swing_signal_defaults():
     assert "swing" not in strategy["kinds"]                    # only a book that asks for it trades it
 
 
+def test_swing1h_signal_defaults_are_the_4h_rule_over_the_same_five_days():
+    strategy = perps_section_config(None)["strategy"]
+    assert (strategy["swing1h_lookback"], strategy["swing1h_stop_atr"]) == (120, 3.0)
+    assert strategy["swing1h_lookback"] * 3600 == strategy["swing_lookback"] * 4 * 3600      # five days each
+    assert strategy["allowed_regimes"]["swing1h"] == ["trend", "range", "chop", "unknown"]
+    assert "swing1h" not in strategy["kinds"]
+
+
 @pytest.mark.parametrize("section, words", [
     ({"strategy": {"swing_lookback": 1}}, "perps setting strategy.swing_lookback must be >= 2"),
     ({"strategy": {"swing_lookback": 251}}, "perps setting strategy.swing_lookback must be <= 250"),
     ({"strategy": {"swing_stop_atr": 0}}, "perps setting strategy.swing_stop_atr must be > 0"),
     ({"strategy": {"swing_stop_atr": None}}, "perps setting strategy.swing_stop_atr must be a finite number"),
     ({"strategy": {"swing_stop_atr": "3"}}, "perps setting strategy.swing_stop_atr must be a finite number"),
-], ids=["lookback", "lookback-long", "stop-zero", "stop-null", "stop-text"])
+    ({"strategy": {"swing1h_lookback": 1}}, "perps setting strategy.swing1h_lookback must be >= 2"),
+    ({"strategy": {"swing1h_lookback": 251}}, "perps setting strategy.swing1h_lookback must be <= 250"),
+    ({"strategy": {"swing1h_stop_atr": 0}}, "perps setting strategy.swing1h_stop_atr must be > 0"),
+    ({"strategy": {"swing1h_stop_atr": None}}, "perps setting strategy.swing1h_stop_atr must be a finite number"),
+], ids=["lookback", "lookback-long", "stop-zero", "stop-null", "stop-text", "1h-lookback", "1h-lookback-long",
+        "1h-stop-zero", "1h-stop-null"])
 def test_bad_swing_signal_settings_are_rejected(section, words):
     rejected(section, words)
 
@@ -607,6 +650,22 @@ def test_bad_swing_signal_settings_are_rejected(section, words):
 def test_swing_stop_takes_any_positive_multiple():
     for good in (0.5, 2, 4.5):
         assert perps_section_config({"strategy": {"swing_stop_atr": good}})["strategy"]["swing_stop_atr"] == good
+
+
+@pytest.mark.parametrize("kind", ["swing", "swing1h"])
+def test_no_accepted_long_hold_window_is_wider_than_the_bars_a_fresh_start_holds(kind):
+    """A long-hold kind reads its lookback of bars plus the one that just closed and never bridges a hole, so
+    the widest lookback config accepts has to fit in what the bot loads at start and keeps. Otherwise the book
+    would trade nothing for days after every deploy."""
+    from ctmc.perps.bars import DEFAULT_MAXLEN
+    from ctmc.perps.engine import SEED_BARS
+    from ctmc.perps.models import SWING_TFS
+
+    tf, key = SWING_TFS[kind], f"{kind}_lookback"
+    held = min(SEED_BARS[tf], DEFAULT_MAXLEN[tf])
+    with pytest.raises(ValueError):                 # `held` bars before the last one would need held + 1
+        perps_section_config({"strategy": {key: held}})
+    assert perps_section_config({"strategy": {key: 250}})["strategy"][key] + 1 <= held
 
 
 # --- whole numbers ----------------------------------------------------------------------------------
@@ -619,6 +678,7 @@ WHOLE_NUMBERS = [
     (("strategy", "retest_minutes"), 20),
     (("strategy", "breakout_lookback"), 6),
     (("strategy", "swing_lookback"), 20),
+    (("strategy", "swing1h_lookback"), 60),
     (("strategy", "ema_fast"), 12),                 # EMA periods count bars
     (("strategy", "ema_slow"), 40),
     (("exits", "event_exit_min"), 10),

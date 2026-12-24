@@ -267,6 +267,19 @@ The explained journal has its wording (6.22). The alerts and the desk print a ho
 equity, its open trades with how long each has been open, and its realized result (6.20). The rules were chosen in
 `research/long_hold.py`, a study on hourly history that is not a backtest of this code (`setups/README.md`).
 
+**Revision 2.10** (December 2026) adds a second long-hold book, `swing1h`: the seventeenth registered book, the
+`swing` rule read on 1h bars with its own $1,000. `models.SWING_TFS` names the long-hold kinds and the bars each
+reads (`swing` 4h, `swing1h` 1h); a kind's settings are `strategy.<kind>_lookback` and `strategy.<kind>_stop_atr`.
+The new setup kind `swing1h`: the 1h bar that closed within the last 300 s closed beyond the extreme of the
+`strategy.swing1h_lookback` (120, the same five days as 30 4h bars) closed 1h bars before it; level kind
+`donchian_1h`. Its one stop is the new basis `1h` (`STOP_BASES` 15m, 5m, 4h, 1h): `strategy.swing1h_stop_atr`
+(3.0) x ATR(1h) from the decision price. The book's pinned settings are the swing book's with `kinds: [swing1h]`,
+`stop_basis: 1h` and `trail_tf: 1h` (`config._long_hold_book` builds both). The one shared strategy returns both
+kinds on the same decision; each long-hold book takes its own and refuses the other's (`kind`), and validation
+ties each kind to its own basis, so no book can trade both. The explained journal words it as a "1h breakout"
+(6.22) and the hourly text titles its block "Long holds 1h" (6.20). Its study: `research/long_hold.py --book
+swing1h` (`setups/README.md`).
+
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
 feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are done and verified
@@ -347,7 +360,8 @@ file stands alone.
 - `ShadowOutcome`: the result of one shadow trade with every book's verdict on its setup.
 - Code lists: `SIDES` (long, short), `SYMBOLS` (BTC, ETH, SOL), `TIMEFRAMES`, `TF_SECONDS` (fixed
   lengths only: no `1M`; use `bars.tf_end` for month ends), `SETUP_KINDS` (breakout, pullback,
-  reclaim, donchian, reentry, swing), `SAFETY_BLOCKERS`, `FILTER_BLOCKERS`, `SKIP_CODES`, `STOP_BASES` (15m, 5m, 4h),
+  reclaim, donchian, reentry, swing, swing1h), `SWING_TFS` (the long-hold kinds and their bars: swing 4h,
+  swing1h 1h), `SAFETY_BLOCKERS`, `FILTER_BLOCKERS`, `SKIP_CODES`, `STOP_BASES` (15m, 5m, 4h, 1h),
   `REGIMES`, `ENTRY_MODES` (market, retest), `EVENT_KINDS`, `EXIT_REASONS` (`stop_initial,
   stop_breakeven, stop_trail, take_profit, partial, time, trend_flip, event, liquidation, manual,
   risk_off, end_of_data`), `STOP_REASONS` (the `stop_reason` values: stop_initial, stop_breakeven,
@@ -426,7 +440,7 @@ defaults; any other non-mapping is an error. With `enabled: false`, `perps run` 
 engine writes the disabled heartbeat, logs "perps disabled in config.yaml" once and sleeps until
 stopped (6.21), and the desk prints "Perps disabled".
 
-Portfolio limits are the same numbers in every book but `swing` (`cluster_risk_usd` 30: two full-risk trades in
+Portfolio limits are the same numbers in every book but `swing` and `swing1h` (`cluster_risk_usd` 30: two full-risk trades in
 one direction; `daily_loss_usd` 45), so a book that changes its loss cap changes only that.
 
 `base` is the owner's method made explicit (6.7): 15m-structure stops with a noise floor that also
@@ -470,6 +484,10 @@ every setting below is pinned in its registered overrides.
 | strategy | `kinds: [swing]`, `stop_basis: 4h`, `min_score` 0, `min_rr` 0, every filter blocker ignored (bias, leader, structure, daily, regime, extension, chase, funding; the safety blockers still apply), no confirmation, volume or hours rule, market entries |
 | risk | $100 margin at the highest rung of 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.2, 1 whose planned loss fits $20; `min_notional_usd` 100; 8 positions, 8 in one direction; `cluster_risk_usd` 200 and `daily_loss_usd` 400, both above 8 x $20, so the 8 slots are the limit; no cooldown, no re-entry, no losing-streak pause |
 | exits | no breakeven; a chandelier trail `10 x ATR(4h)` behind the best price from 0.1R, never closer than 1R; no trend-flip rule, no partial, no time limit; `event_policy: hold` (entries still pause in event windows, a safety blocker) |
+
+`swing1h` (revision 2.10) is that table on 1h bars and nothing else changed: `kinds: [swing1h]`, `stop_basis:
+1h`, and the trail `10 x ATR(1h)` behind the best price. Its stop and trail sit about half as far as the 4h
+book's, so it trades about three times as often and holds for days where the 4h book holds for weeks.
 
 The **shadow run** is not a book: it follows every setup that has a stop (blocked or not, every
 kind, one shadow trade per trigger id) with base exits and no portfolio limits, and records each book's
@@ -1104,14 +1122,19 @@ bars and `breakout_lookback_h` 24 the longest window is 1441 decision bars (the 
   = that high, level kind `donchian_4h`. There is no volume, bar-direction or trend condition: the trend and the
   other filters stay blockers, which the swing book ignores. The trigger is read on every decision bar of those
   300 s with the same id, so one late or missing minute does not lose a signal that comes once in four hours.
+- *swing1h* (revision 2.10, the `swing1h` book's entry): the same rule on 1h bars. The 1h bar that closed at the
+  last 1h boundary, at most 300 s before the decision, closed above the highest high of the `swing1h_lookback`
+  (120) 1h bars before it; all 121 bars present and valid. Mirror for short. Level kind `donchian_1h`. A coin can
+  return both long-hold kinds on one decision; they are separate setups with separate ids, stops and books.
 
-**Trigger ids** (one entry per id per book): breakout, reclaim, donchian and swing
+**Trigger ids** (one entry per id per book): breakout, reclaim, donchian, swing and swing1h
 `f"{symbol}:{side}:{kind}:{round_tick(level)}"`; pullback `f"{symbol}:{side}:pullback:{round_tick(pullback
 low)}"`. Book keeps used ids (6.11).
 
-**Stops** (`Setup.stops`; `Setup.stop = stops["15m"]`, or `stops["4h"]` for a swing setup; the entry reference is
-`snap.price`). A setup holds only its kind's bases: `15m` and `5m` for every kind but swing, `4h` for swing alone;
-`room_r` and `features["stop_pct"]` follow.
+**Stops** (`Setup.stops`; `Setup.stop = stops["15m"]`, or the one stop of a long-hold setup: `stops["4h"]` for
+swing, `stops["1h"]` for swing1h; the entry reference is `snap.price`). A setup holds only its kind's bases: `15m`
+and `5m` for every intraday kind, `4h` for swing alone, `1h` for swing1h alone; `room_r` and
+`features["stop_pct"]` follow.
 
 - `"15m"` (the default basis): breakout and donchian: the tighter (closer to entry, still below it) of
   `L - 0.5 x ATR(15m)` and the latest confirmed 15m swing low `- 0.1 x ATR(15m)` (when that swing is
@@ -1133,6 +1156,8 @@ low)}"`. Book keeps used ids (6.11).
 - `"4h"` (the `swing` book): `swing_stop_atr` (3.0) x ATR(4h) from the entry, on any swing setup and no other
   kind; floor `risk.stop_floor(entry, None, "4h", ...)` = `max(min_stop_pct, cost_floor(...)) x entry` (no 15m
   noise part: three 4h ATRs are far beyond it). No stop while ATR(4h) is unknown ("not enough history yet").
+- `"1h"` (the `swing1h` book): `swing1h_stop_atr` (3.0) x ATR(1h) from the entry, on any swing1h setup and no
+  other kind; the same floor, `risk.stop_floor(entry, None, "1h", ...)`. No stop while ATR(1h) is unknown.
 - Mirror everything for short. A stop that cannot be computed is None (with a blocker for the default
   basis).
 
@@ -1475,7 +1500,7 @@ saves every change. `now = bar.t + 60` live and in a backtest. `atr_trail = xin.
    than the current stop (that stop already protects at least as much); the flip waits while
    `atr_trail` is unknown, so the flag never goes out without its tightening. With `flip_tighten_atr`
    null the rule is off: no flag, no tightening, and a position flagged earlier trails at
-   `trail_atr_mult` with reason `stop_trail` (the `swing` book).
+   `trail_atr_mult` with reason `stop_trail` (the `swing` and `swing1h` books).
 
 - A stop only moves in the trade's favour and stays strictly on the losing side of `bar.c`. At most one
   `move_stop` per call: the tightest valid candidate, with its reason; a tie goes to the earlier rule.
@@ -2997,7 +3022,7 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]   # summary.js
 - **The explained journal** (6.22): `Backtester(..., journal=True)` (the CLI always passes it) feeds every
   Report entry to a `journal.Journal` over the run's books and streams the Notes, as they come, to an unnamed
   temporary file (`journal.StreamWriter`, skip lines and roll-ups stop at 64 MB, everything at 128 MB), so a
-  year of 16 books never sits in memory; `BacktestResult.journal` holds that file and `write_report` copies
+  year of 17 books never sits in memory; `BacktestResult.journal` holds that file and `write_report` copies
   it to `journal.md`, adding the run's skip totals by code. The journal only reads the books' objects: a run
   with it and one without give identical trades, skips and summaries (tested).
 - `write_report`: `report.md` opens with the period, the venue and the events line: "events: file
@@ -3834,8 +3859,8 @@ def read_journal(folder, now, tz, days=1.0, book=None) -> list[str]
 - **How each book is compared** (`stats.compare`): an exit book (`stop5m, retest, no_be, quick, ride,
   scale, flat_events`) on the trigger ids it shares with base (same entries, different management); a
   filter or sizing book (`loose, score70, score80, confirm, night, fixed10, conviction`) on the trades
-  base took that it refused versus the trades only it took. `swing` shares no entry with base and is judged
-  on its own record alone.
+  base took that it refused versus the trades only it took. `swing` and `swing1h` share no entry with base
+  and each is judged on its own record alone.
 - **Hypotheses stated now**: base holds a proven position (active trail or real breakeven) up to 12 hours,
   the owner's "let winners ride"; `quick` (4 h) and `ride` (48 h) test it from both sides. Event-exit
   results (`flat_events`, the protect policy) count only once `us_events.csv` exists; before that the

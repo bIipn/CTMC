@@ -67,7 +67,8 @@ _API = "https://api.telegram.org/bot{token}/{method}"
 _TOKEN_SHAPE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 _PARTS = (("📈 Perps", "Perps", "_perps_part"), ("🌐 Market", "Market", "_market_part"),
           ("🐸 Memes", "Memes", "_memes_part"), ("🩺 Health", "Health", "_health_part"))
-_BOOK_TITLES = {"swing": "Long holds"}            # what a book is called in the hourly text; others by name
+# What a book is called in the hourly text; the others go by their name.
+_BOOK_TITLES = {"swing": "Long holds", "swing1h": "Long holds 1h"}
 _STOP_KIND = {"stop_initial": "initial", "stop_breakeven": "breakeven", "stop_trail": "trailing",
               "trend_flip": "trend flip"}
 _EXIT_LONG = {"stop_initial": "initial stop", "stop_breakeven": "breakeven stop", "stop_trail": "trailing stop",

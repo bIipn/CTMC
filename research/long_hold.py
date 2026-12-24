@@ -23,11 +23,12 @@ and fails unless both give the same trades: two independent simulators, one answ
 
     python research/long_hold.py --data ~/ctmc-history --cache ~/ctmc-history/hourly.npz --out out/long_hold --check
 
---book skips the grid and reports the one rule the desk's long-hold book trades (BOOK_RULE: the `swing` book
-in ctmc/perps/config.py) in one account with that book's limits (BOOK): every coin at once, 8 trades at
-most, $100 of margin a trade. Those are the figures quoted in setups/README.md.
+--book skips the grid and reports the one rule a long-hold book of the desk trades (BOOK_RULES: the `swing`
+and `swing1h` books in ctmc/perps/config.py) in one account with that book's limits (BOOK): every coin at
+once, 8 trades at most, $100 of margin a trade. Those are the figures quoted in setups/README.md.
 
     python research/long_hold.py --data ~/ctmc-history --cache ~/ctmc-history/hourly.npz --out out/long_hold --book
+    python research/long_hold.py --data ~/ctmc-history --cache ~/ctmc-history/hourly.npz --out out/long_hold --book swing1h
 
 This is a study of the rules on hourly bars, not a replay of the bot: the bot reads the trail every minute,
 ranks coins that signal together by score and trades Hyperliquid prices.
@@ -59,7 +60,7 @@ SLIP = 0.0005           # each side; the desk charges 2 bps on entries and 5 bps
 RISK_USD = 15.0         # planned loss of one trade = 1R (PERPS_DEFAULTS risk.max_loss_usd)
 ATR_N = 20
 EMA_N = 100             # trend filters: the close against this many bars' average
-TF_HOURS = {"1d": 24, "4h": 4}
+TF_HOURS = {"1d": 24, "4h": 4, "1h": 1}
 SPLIT = pd.Timestamp("2024-01-01", tz="UTC")      # choose rules before it, confirm after it
 # Binance reused a ticker: PUMPUSDT was another token until June 2025 and has been pump.fun's since 10 July 2025.
 LISTED = {"PUMP": pd.Timestamp("2025-07-10 12:00", tz="UTC")}
@@ -71,9 +72,14 @@ GRID = {
 # planned loss fits, a fixed number of trades at once on a $1,000 account that is topped up when it runs low.
 BOOK = {"margin": 100.0, "ladder": (10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.2, 1), "max_loss": 20.0, "max_open": 8,
         "max_same": 8, "equity": 1000.0, "refill_below": 850.0, "refill": 1000.0, "liq_buffer": 2.0}
-# The rule that book trades: a 4h close beyond the 30 bars before it, any trend, the stop 3 ATR(14) away and
-# the trail 10 ATR(14) behind the best price, never closer than the first stop's distance.
-BOOK_RULE = {"tf": "4h", "n": 30, "filt": "none", "k": 3.0, "m": 10.0, "atr_n": 14, "floor_r": 1.0}
+# The rule each long-hold book trades (tests/test_long_hold_study.py holds them to the books' settings).
+# swing: a 4h close beyond the 30 bars before it, any trend, the stop 3 ATR(14) away and the trail 10 ATR(14)
+# behind the best price, never closer than the first stop's distance. swing1h: the same on 1h bars, over the
+# same five days (120 bars).
+BOOK_RULES = {
+    "swing": {"tf": "4h", "n": 30, "filt": "none", "k": 3.0, "m": 10.0, "atr_n": 14, "floor_r": 1.0},
+    "swing1h": {"tf": "1h", "n": 120, "filt": "none", "k": 3.0, "m": 10.0, "atr_n": 14, "floor_r": 1.0},
+}
 
 
 # ---------------------------------------------------------------- data
@@ -151,7 +157,7 @@ def load(data: Path, cache: Path | None, symbols: list[str], start: date, end: d
 
 def tf_bars(h: pd.DataFrame, tf: str) -> pd.DataFrame:
     """Complete bars of `tf` built from the hourly bars, labelled by their opening time."""
-    rule = {"1d": "1D", "4h": "4h"}[tf]
+    rule = {"1d": "1D", "4h": "4h", "1h": "1h"}[tf]
     g = h.resample(rule, label="left", closed="left")
     b = pd.DataFrame({"o": g["o"].first(), "h": g["h"].max(), "l": g["l"].min(), "c": g["c"].last(),
                       "n": g["c"].count()})
@@ -501,9 +507,9 @@ def summary(t: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     return out
 
 
-def book_report(tr: pd.DataFrame, acc: dict) -> dict:
-    """The figures of one portfolio() run that setups/README.md quotes. Money is after fees, slippage and
-    funding; a trade still open at the end counts at its last price; months and years are those of the exit."""
+def book_report(tr: pd.DataFrame, acc: dict, rule: dict) -> dict:
+    """The figures of one portfolio() run of `rule` that setups/README.md quotes. Money is after fees, slippage
+    and funding; a trade still open at the end counts at its last price; months and years are those of the exit."""
     done = tr[~tr["open"]].sort_values("exit")
     win, loss = done[done["pnl"] > 0], done[done["pnl"] <= 0]
     months = done.set_index("exit")["pnl"].resample("MS").sum()
@@ -524,7 +530,7 @@ def book_report(tr: pd.DataFrame, acc: dict) -> dict:
     best = ranked.iloc[0]
     total = float(tr["pnl"].sum())
     return {
-        "rule": BOOK_RULE, "book": {k: list(v) if isinstance(v, tuple) else v for k, v in BOOK.items()},
+        "rule": rule, "book": {k: list(v) if isinstance(v, tuple) else v for k, v in BOOK.items()},
         "first_entry": str(tr["entry"].min()), "last_exit": str(tr["exit"].max()),
         "trades": int(len(tr)), "still_open": int(tr["open"].sum()),
         "net_usd": round(total, 2), "total_r": round(float(tr["r"].sum()), 1),
@@ -559,18 +565,19 @@ def main() -> None:
     ap.add_argument("--symbols", default=",".join(SYMBOLS))
     ap.add_argument("--no-fetch", action="store_true", help="use the files already in --data")
     ap.add_argument("--check", action="store_true", help="compare vectorbt with the plain loop first")
-    ap.add_argument("--book", action="store_true", help="only the desk's long-hold rule, in one account")
+    ap.add_argument("--book", nargs="?", const="swing", choices=list(BOOK_RULES),
+                    help="only the rule of that long-hold book of the desk, in one account (default: swing)")
     args = ap.parse_args()
     symbols = [s for s in args.symbols.split(",") if s]
     frames = load(args.data, args.cache, symbols, date.fromisoformat(args.start), date.fromisoformat(args.end),
                   not args.no_fetch)
     args.out.mkdir(parents=True, exist_ok=True)
     if args.book:
-        rule = dict(BOOK_RULE)
+        rule = dict(BOOK_RULES[args.book])
         tr, acc = portfolio(frames, rule.pop("tf"), rule.pop("n"), rule.pop("filt"), rule.pop("k"), rule.pop("m"), **rule)
-        report = book_report(tr, acc)
-        tr.to_csv(args.out / "book_trades.csv", index=False)
-        (args.out / "book.json").write_text(json.dumps(report, indent=1))
+        report = book_report(tr, acc, BOOK_RULES[args.book])
+        tr.to_csv(args.out / f"book_{args.book}_trades.csv", index=False)
+        (args.out / f"book_{args.book}.json").write_text(json.dumps(report, indent=1))
         print(json.dumps(report, indent=1))
         return
     if args.check:

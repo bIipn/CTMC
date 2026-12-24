@@ -574,6 +574,26 @@ def test_the_hourly_text_has_a_block_only_for_books_whose_trades_are_sent(tmp_pa
     assert "Perps unavailable" in build(tmp_path, NOW, off, vm=VM).plain              # ... and still listed: refused
 
 
+def test_the_1h_long_hold_book_has_its_own_block_after_the_4h_one(tmp_path):
+    d = Desk(tmp_path)
+    d.open()
+    d.open(variant="swing", symbol="SOL", opened_at=NOW - 5 * D - 3 * H, entry=150.0, qty=2.0, leverage=3.0,
+           stop=132.10, liq=101.0, r_usd=20.0, kind="swing")
+    d.open(variant="swing1h", symbol="ETH", opened_at=NOW - 26 * H, entry=3_400.0, qty=0.1, leverage=4.0,
+           stop=3_290.0, liq=2_600.0, r_usd=12.0, kind="swing1h")
+    d.close(variant="swing1h", symbol="BTC", net=-8.5, r_usd=14.0, closed_at=NOW - 2 * D, held=30 * H)
+    books = swing_books()
+    books["swing1h"] = {"equity": 1002.74, "open": 1, "open_risk": 12.0, "day_net": 0.0, "paused": "", "trades": 1}
+    d.health(books=books)
+    d.done()
+    short = build(tmp_path, NOW, also("swing", "swing1h"), vm=VM).plain
+    assert section(short, "Long holds 1h").splitlines() == [
+        "Long holds 1h · equity $1,002.74 · 1 open · closed so far -$8.50",
+        "🟢 ETH long 4x · +$11.24 · open 26h00m · stop 3,290.00"]     # (3,512.40 - 3,400.00) x 0.1
+    assert section(short, "Long holds ·").splitlines()[0] == "Long holds · equity $1,085.00 · 1 open · closed so far $0.00"
+    assert short.index("Last hour") < short.index("Long holds ·") < short.index("Long holds 1h") < short.index("Market")
+
+
 def test_any_other_sent_book_gets_the_same_block_under_its_own_name(tmp_path):
     rich(tmp_path)                                            # loose: a BTC short open, +$9.00 and -$30.00 closed
     short = build(tmp_path, NOW, also("loose"), vm=VM).plain

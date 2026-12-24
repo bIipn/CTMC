@@ -69,11 +69,15 @@ TF_SECONDS: dict[str, int] = {"1m": 60, "5m": 300, "10m": 600, "15m": 900, "30m"
 
 INSUFFICIENT = "insufficient history"   # TrendState.note when there were too few bars
 
-# Also the tiebreak order. "swing" is the 4h breakout held for days to months (signals.Strategy._swing).
-SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "reentry", "swing")
+# Also the tiebreak order. "swing" is the 4h breakout held for days to months and "swing1h" the same rule
+# read on 1h bars (signals.Strategy._swing).
+SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "reentry", "swing", "swing1h")
+# The long-hold kinds and the bars each one reads: its window, its ATR and its one stop basis. A kind's
+# settings are strategy.<kind>_lookback and strategy.<kind>_stop_atr.
+SWING_TFS: dict[str, str] = {"swing": "4h", "swing1h": "1h"}
 # What a stop rests on. A setup carries a stop for each basis its kind has: 15m and 5m structure for the
-# intraday kinds, a multiple of ATR(4h) for swing.
-STOP_BASES: tuple[str, ...] = ("15m", "5m", "4h")
+# intraday kinds, a multiple of ATR(4h) for swing and of ATR(1h) for swing1h.
+STOP_BASES: tuple[str, ...] = ("15m", "5m", "4h", "1h")
 REGIMES: tuple[str, ...] = ("trend", "range", "chop", "unknown")
 ENTRY_MODES: tuple[str, ...] = ("market", "retest")
 EVENT_KINDS: tuple[str, ...] = ("FOMC", "CPI", "NFP", "PCE", "PPI", "other")
@@ -293,7 +297,7 @@ class Setup:
     trigger_id: str                   # one entry per id per book (spec 6.7)
     score: float = 0.0                # 0..100
     entry: float | None = None        # reference price at the decision (Snapshot.price)
-    stop: float | None = None         # stop for the kind's first basis: stops["15m"], or stops["4h"] for swing
+    stop: float | None = None         # stop for the kind's first basis: stops["15m"], or a long-hold kind's own
     stops: dict[str, float | None] = field(default_factory=dict)      # basis -> stop price, for the kind's bases
     target: float | None = None       # nearest opposing level beyond entry; None = open sky or unknown
     room_r: dict[str, float | None] = field(default_factory=dict)     # basis -> room in R (inf = open sky)

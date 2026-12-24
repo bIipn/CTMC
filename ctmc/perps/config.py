@@ -13,7 +13,7 @@ import math
 import re
 
 from ctmc.perps.models import (ENTRY_MODES, EVENT_KINDS, FILTER_BLOCKERS, REGIMES, SETUP_KINDS,
-                               STOP_BASES, SYMBOLS, TIMEFRAMES)
+                               STOP_BASES, SWING_TFS, SYMBOLS, TIMEFRAMES)
 
 BAR_VENUES: tuple[str, ...] = ("binance", "hyperliquid")
 LIQ_VENUES: tuple[str, ...] = ("binance", "bybit", "okx")
@@ -22,6 +22,30 @@ LIQ_VENUES: tuple[str, ...] = ("binance", "bybit", "okx")
 PASS_KEYS: frozenset[str] = frozenset({
     "min_score", "kinds", "require_confirm", "min_volume_z", "hours_pt", "ignore_blockers",
     "entry_mode", "retest_minutes", "stop_basis", "min_rr"})
+
+
+def _long_hold_book(kind: str) -> dict:
+    """The pinned settings of a long-hold book: it trades one long-hold kind on that kind's own stop and
+    trails on that kind's bars. Everything else is the same in each of them."""
+    tf = SWING_TFS[kind]
+    return {
+        "strategy": {"kinds": [kind], "stop_basis": tf, "min_score": 0, "min_rr": 0,
+                     "ignore_blockers": ["bias", "leader", "structure", "daily", "regime", "extension",
+                                         "chase", "funding"],
+                     "require_confirm": False, "min_volume_z": None, "hours_pt": None,
+                     "entry_mode": "market"},
+        "risk": {"size_mode": "fit_leverage", "margin_usd": 100.0,
+                 "leverage_ladder": [10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.2, 1], "max_loss_usd": 20.0,
+                 "risk_by_score": [], "min_notional_usd": 100.0, "liq_buffer": 2.0,
+                 "max_open_positions": 8, "max_same_direction": 8,
+                 "cluster_risk_usd": 200.0, "daily_loss_usd": 400.0,      # above 8 x $20: the 8 slots are the limit
+                 "cooldown_after_loss_min": 0, "reentry_max": 0, "losing_streak_pause": [3, 0]},
+        "exits": {"breakeven_at_r": None, "trail_mode": "chandelier", "trail_after_r": 0.1,
+                  "trail_atr_mult": 10.0, "trail_tf": tf, "min_trail_atr": 0.0, "min_trail_r": 1.0,
+                  "flip_tighten_atr": None, "partial_at": None, "max_hold_h": None,
+                  "max_hold_trailing_h": None, "time_stop_h": None, "event_policy": "hold"},
+    }
+
 
 PERPS_DEFAULTS: dict = {
     "enabled": True,
@@ -101,16 +125,20 @@ PERPS_DEFAULTS: dict = {
         "allowed_regimes": {"breakout": ["trend"], "pullback": ["trend"],
                             "reclaim": ["trend", "range"], "donchian": ["trend", "range"],
                             "reentry": ["trend", "range", "unknown"],
-                            "swing": ["trend", "range", "chop", "unknown"]},
+                            "swing": ["trend", "range", "chop", "unknown"],
+                            "swing1h": ["trend", "range", "chop", "unknown"]},
         "breakout_lookback_h": 4,               # level breakouts: Donchian of the last 4 hours
         "base_max_atr": 2.5,                    # a Donchian level needs a base no wider than this x ATR(1h)
         "breakout_lookback": 12,                # donchian kind: decision bars (12 x 5m = the last hour)
         "swing_lookback": 30,                   # swing kind: a 4h bar closes beyond the extreme of this many 4h
                                                 # bars before it (30 x 4h = five days)
         "swing_stop_atr": 3.0,                  # ... and its stop sits this many ATR(4h) from the price
+        "swing1h_lookback": 120,                # swing1h kind: the same rule on 1h bars (120 x 1h = the same five days)
+        "swing1h_stop_atr": 3.0,                # ... and its stop sits this many ATR(1h) from the price
         "chase_atr": 0.75,                      # a breakout entry further than this x ATR(15m) past the level is a chase
         "trigger_ttl_h": 4,                     # a used trigger id re-arms after this long
-        "stop_basis": "15m",                    # 15m | 5m | 4h (4h: the swing kind's stop, the only kind with one)
+        "stop_basis": "15m",                    # 15m | 5m | 4h | 1h (4h and 1h: the stops of the swing and
+                                                # swing1h kinds, the only kinds with one)
         "stop_min_atr": 1.0,                    # noise floor for 15m stops, in ATR(15m)
         "max_extension_atr": 2.5,               # blocked when stretched this far past the 24h VWAP in the trade's direction, in ATR(1h)
         "min_rr": 2.0,                          # room to the next level, in multiples of the stop distance
@@ -191,25 +219,14 @@ PERPS_DEFAULTS: dict = {
         # then only trails it 10 ATR(4h) behind the best price: no breakeven, no time limit, no exit on a
         # trend turn or an event, so a trade lasts days to months. The size is $100 of margin at the highest
         # rung whose loss at the stop fits $20, up to 8 trades at once. Every setting these rules rest on is
-        # pinned here, so retuning base never changes this book. Where the rules come from, and what they
-        # did over six years of history: research/long_hold.py and setups/README.md.
-        "swing": {
-            "strategy": {"kinds": ["swing"], "stop_basis": "4h", "min_score": 0, "min_rr": 0,
-                         "ignore_blockers": ["bias", "leader", "structure", "daily", "regime", "extension",
-                                             "chase", "funding"],
-                         "require_confirm": False, "min_volume_z": None, "hours_pt": None,
-                         "entry_mode": "market"},
-            "risk": {"size_mode": "fit_leverage", "margin_usd": 100.0,
-                     "leverage_ladder": [10, 8, 6, 5, 4, 3, 2.5, 2, 1.5, 1.2, 1], "max_loss_usd": 20.0,
-                     "risk_by_score": [], "min_notional_usd": 100.0, "liq_buffer": 2.0,
-                     "max_open_positions": 8, "max_same_direction": 8,
-                     "cluster_risk_usd": 200.0, "daily_loss_usd": 400.0,      # above 8 x $20: the 8 slots are the limit
-                     "cooldown_after_loss_min": 0, "reentry_max": 0, "losing_streak_pause": [3, 0]},
-            "exits": {"breakeven_at_r": None, "trail_mode": "chandelier", "trail_after_r": 0.1,
-                      "trail_atr_mult": 10.0, "trail_tf": "4h", "min_trail_atr": 0.0, "min_trail_r": 1.0,
-                      "flip_tighten_atr": None, "partial_at": None, "max_hold_h": None,
-                      "max_hold_trailing_h": None, "time_stop_h": None, "event_policy": "hold"},
-        },
+        # pinned (_long_hold_book), so retuning base never changes this book. Where the rules come from, and
+        # what they did over six years of history: research/long_hold.py and setups/README.md.
+        "swing": _long_hold_book("swing"),
+        # The same rule read on 1h bars, with its own money: a 1h close beyond the 120 1h bars before it (the
+        # same five days), the stop 3 ATR(1h) away, the trail 10 ATR(1h) behind the best price. Its stop and
+        # trail sit about half as far as the 4h book's, so it trades about three times as often and holds
+        # for days rather than weeks.
+        "swing1h": _long_hold_book("swing1h"),
     },
     "report": {
         "chart": True,
@@ -539,20 +556,25 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     _num(strategy["breakout_lookback_h"], f"{where}strategy.breakout_lookback_h", 0, 24, strict_lo=True)
     _num(strategy["base_max_atr"], f"{where}strategy.base_max_atr", 0, strict_lo=True)
     _int(strategy["breakout_lookback"], f"{where}strategy.breakout_lookback", 2)
-    # At most 250: a start seeds 300 closed 4h bars, and a longer window could not fire until more had closed.
-    _int(strategy["swing_lookback"], f"{where}strategy.swing_lookback", 2, 250)
-    _num(strategy["swing_stop_atr"], f"{where}strategy.swing_stop_atr", 0, strict_lo=True)
+    # At most 250: a start seeds 300 closed bars of 4h and of 1h, and a longer window could not fire until
+    # more had closed.
+    for kind in SWING_TFS:
+        _int(strategy[f"{kind}_lookback"], f"{where}strategy.{kind}_lookback", 2, 250)
+        _num(strategy[f"{kind}_stop_atr"], f"{where}strategy.{kind}_stop_atr", 0, strict_lo=True)
     _num(strategy["chase_atr"], f"{where}strategy.chase_atr", 0, strict_lo=True)
     _num(strategy["trigger_ttl_h"], f"{where}strategy.trigger_ttl_h", 0, strict_lo=True)
     _choice(strategy["stop_basis"], f"{where}strategy.stop_basis", STOP_BASES)
-    # A swing setup carries the 4h stop and no other, and no other kind carries one: a book set to one
-    # without the other would refuse every setup it was meant to trade ("no stop for this basis").
-    if strategy["stop_basis"] == "4h" and strategy["kinds"] != ["swing"]:
-        raise ValueError(f"perps setting {where}strategy.stop_basis 4h is the swing kind's stop: "
-                         f"{where}strategy.kinds must be [swing]")
-    if strategy["stop_basis"] != "4h" and "swing" in strategy["kinds"]:
-        raise ValueError(f"perps setting {where}strategy.kinds lists swing, whose only stop is the 4h one: "
-                         f"set {where}strategy.stop_basis to 4h")
+    # A long-hold setup (swing, swing1h) carries its own stop (4h, 1h) and no other, and no other kind
+    # carries one: a book set to one without the other would refuse every setup it was meant to trade
+    # ("no stop for this basis").
+    for kind, tf in SWING_TFS.items():
+        if strategy["stop_basis"] == tf and strategy["kinds"] != [kind]:
+            raise ValueError(f"perps setting {where}strategy.stop_basis {tf} is the {kind} kind's stop: "
+                             f"{where}strategy.kinds must be [{kind}]")
+    for kind, tf in SWING_TFS.items():
+        if strategy["stop_basis"] != tf and kind in strategy["kinds"]:
+            raise ValueError(f"perps setting {where}strategy.kinds lists {kind}, whose only stop is the {tf} one: "
+                             f"set {where}strategy.stop_basis to {tf}")
     _num(strategy["stop_min_atr"], f"{where}strategy.stop_min_atr", 0)
     _num(strategy["max_extension_atr"], f"{where}strategy.max_extension_atr", 0, strict_lo=True)
     _num(strategy["min_rr"], f"{where}strategy.min_rr", 0)

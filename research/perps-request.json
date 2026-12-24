@@ -11,7 +11,7 @@
     "2026-04-01:2026-12-01"
   ],
   "smoke_minutes": 25,
-  "attempt": 12,
+  "attempt": 13,
   "setups": [
     "config.yaml",
     "setups/02-one-minute.yaml"

@@ -7,7 +7,8 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **05 · Long hold** | not deployed yet | see `config.yaml` | not started | intraday book: same as 04 · long-hold book: [not run yet](#05--long-hold) |
+| **06 · Two speeds** | not deployed yet | see `config.yaml` | not started | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
+| [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
 | [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
 | [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet | 1,714 trades · -0.21R each · **-$3,857** |
@@ -15,11 +16,80 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 Live and backtest results are never mixed. "Not recorded yet" means nobody has read the VM's own record into this
 page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
-deploy" becomes a time once the next setup is on the VM. Results are for the `base` book; the long-hold book
-(`swing`, from setup 05 on) has its own money and its own result, kept apart.
-Setups 01 and 02 traded 8 coins. Setup 04 was replaced by 05 before it reached the VM.
+deploy" becomes a time once the next setup is on the VM. Results are for the `base` book; the long-hold books
+(`swing` from setup 05 on, `swing1h` from setup 06 on) each have their own money and their own result, kept apart.
+Setups 01 and 02 traded 8 coins. Setups 04 and 05 were each replaced by the next one before they reached the VM.
 
 ## What each setup did
+
+### 06 · Two speeds
+The intraday book and the 4-hour long-hold book are setup 05's, unchanged. New beside them is the `swing1h` book:
+the same long-hold rule read on 1-hour candles, with its own $1,000 of paper money. Its trades go to Telegram too.
+
+| | `swing` (since setup 05) | `swing1h` (new) |
+|---|---|---|
+| Entry | A 4-hour candle closes beyond the high or the low of the 30 candles before it. | A 1-hour candle closes beyond the high or the low of the 120 candles before it: the same five days. |
+| Stop | 3 ATR of the 4-hour chart: about 8% away. | 3 ATR of the 1-hour chart: about 4% away. |
+| Size | $100 margin, at most $20 lost: usually 2x. | The same margin and the same $20: usually 4x. |
+| Exit | A trailing stop 10 ATR (4-hour) behind the best price, and nothing else. | A trailing stop 10 ATR (1-hour) behind the best price, and nothing else. |
+| Limits | 8 trades at once, one per coin. | The same, in its own account. |
+
+- **Why:** the long-hold rule is the only thing that made money in any test so far, and it trades about three
+  times a week. The same rule on a faster chart trades about three times as often without changing the 4-hour book.
+- **How it was picked:** nothing was tuned. The 4-hour rule was moved to 1-hour candles with every number kept:
+  five days of candles, a 3 ATR stop, a 10 ATR trail. Before that, 57 versions on 1-hour and 2-hour candles
+  (windows of 1 to 7 days, stops of 3 or 4 ATR, trails of 6 to 15 ATR) all made money both before 2024 and from
+  2024 on, after fees, slippage and funding: +$3,761 to +$19,234 in all. 20 of them had a losing year.
+- **Not a tuned pick:** windows of 3, 7 and 10 days made +$14,141, +$13,396 and +$11,806. The order in which coins
+  that signal together are taken moved the result only between +$12,666 and +$13,305. With fees and slippage
+  doubled it still made +$9,975.
+
+**Study of the bot's exact rule**: one $1,000 account, all 16 coins, January 2020 to December 2026, after costs.
+
+| | `swing1h` |
+|---|---|
+| Trades | 3,238, about 39 a month |
+| Result | **+$13,305** · +0.24R a trade |
+| Winners | 28% of trades · average winner +3.2R (+$57) · average loser -0.9R (-$16) |
+| Longs and shorts | longs +$12,312 · shorts +$993 |
+| Hold | median 2 days · winners 7 days · losers 1 day · longest 31 days |
+| By the year a trade closed | 2020 +$1,668 · 2021 +$3,042 · 2022 +$428 · 2023 +$721 · 2024 +$4,681 · 2025 +$1,535 · 2026 +$1,188 · still open at the end +$42 |
+| Losing months | 37 of 84 · worst -$535 · best +$1,937 |
+| Longest wait for a new high | 249 days |
+| Longest run of losses | 37 trades |
+| Largest drawdown | $2,086 |
+| June to November 2026 | 304 trades · +$1,301 (the months the intraday setups were tested on) |
+
+Read it with care:
+- **It is a study of the rules, not a backtest of the bot and not a live result.** The limits are the ones listed
+  under setup 05: Binance hourly candles, a coin list chosen in 2026, half of the coins young.
+- **The profit is a few big runs again.** The ten best trades made 59% of it and one trade (XRP, November 2024)
+  made 15%. Without the best thirty, the other 3,208 lose $512. Trades that ended within two days lost $27,269
+  together; trades held a week or longer made $37,582.
+- **It is not a second, independent bet.** A third of its trades opened while the 4-hour book held the same coin
+  the same way, so there the two books double up. Month by month the two results move together only loosely
+  (correlation 0.26): in the study the two books together made +$26,922 and lost money in 31 of 84 months, against
+  38 for the 4-hour book alone.
+- **What to expect on the VM:** about nine trades a week, seven of ten closed at a small loss of about $16, and
+  months without a new high. A few weeks of results say nothing either way.
+
+**Inside the bot** (backtests of the bot's own code, kept apart from the study). Each is set beside the study
+started with no open trades on the same day, the only fair comparison.
+
+| Book | Coins and months | The bot | The study |
+|---|---|---|---|
+| `swing` | BTC, SOL, WIF, DOGE, HYPE, ZEC · October to November 2026 | 13 trades · **+$435** | 13 trades · +$437 · 12 entries on the same candle |
+| `swing1h` | the same | 57 trades · **-$34** (-$11 before costs) | 61 trades · -$75 · 56 entries on the same candle |
+| `swing` | 16 coins · August 2025 to November 2026 | running: [run 51501670636](https://github.com/bIipn/CTMC/actions/runs/51501670636) | to come |
+| `swing1h` | 16 coins · August 2025 to November 2026 | starts when this setup is pushed | to come |
+
+- **The bot trades the studied rule.** On the 56 entries the 1-hour book shares with the study it made -$14 and
+  the study -$20, with the same leverage on 54 of them and every exit within two hours of the study's.
+- **Where it differs, its safety rules are the reason.** It refused two entries during a liquidation cascade (the
+  study took both and lost $35) and took one an hour later because of the US data window. The study's other two
+  entries fall on the last candle of the test.
+- **These two months were a small loss for the 1-hour book** on these six coins and a gain for the 4-hour book.
+  Two months of one book on six coins say nothing either way.
 
 ### 05 · Long hold
 The intraday book is setup 04's, unchanged. New beside it is the `swing` book: built to hold a trade for days to
@@ -62,7 +132,7 @@ months, with its own $1,000 of paper money. Its trades go to Telegram too.
 Read it with care:
 - **It is a study of the rules, not a backtest of the bot and not a live result.** It reads Binance hourly candles.
   The bot trades Hyperliquid prices, checks the stop every minute, and takes no entry around scheduled US
-  releases. A backtest of this book inside the bot is not done yet.
+  releases. Backtests of this book inside the bot are listed under [setup 06](#06--two-speeds).
 - **The profit is a few huge runs.** The ten best trades made 77% of it and one trade (ZEC, autumn 2025) made 24%.
   Without the best thirty, the other 1,089 lose $1,149. Trades that ended within a week lost $8,421 together;
   trades held a month or longer made $21,760.
@@ -126,10 +196,12 @@ An old setup runs with its own settings on today's code, so small differences fr
 ## Run the long-hold study again
 
 The study needs vectorbt, which the bot does not use, and about 50 MB of public Binance history (downloaded on
-the first run). `--book` gives the table above; without it, the script runs the 144 versions.
+the first run). `--book` gives the 4-hour book's table above and `--book swing1h` the 1-hour book's; without
+`--book`, the script runs the 144 versions.
 
     pip install -r requirements.txt -r research/requirements-research.txt
     python research/long_hold.py --data ~/ctmc-history --cache ~/ctmc-history/hourly.npz --out out/long_hold --book
+    python research/long_hold.py --data ~/ctmc-history --cache ~/ctmc-history/hourly.npz --out out/long_hold --book swing1h
 
 ## When a new setup replaces this one
 
@@ -141,5 +213,5 @@ the first run). `--book` gives the table above; without it, the script runs the 
        docker compose exec perps python -m ctmc perps report --start 2026-12-22T16:48 --end 2026-12-23T16:32
 
    `--start` and `--end` are UTC times: when that setup went live and when it was replaced. The bot's paper
-   history stays on the VM through every deploy. The report lists every book, so the long-hold book's live
+   history stays on the VM through every deploy. The report lists every book, so each long-hold book's live
    result is read from the same output, on its own line.

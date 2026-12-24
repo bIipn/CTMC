@@ -1,8 +1,9 @@
 # Settings tried against the shipped ones by research/perps_sweep.py: name -> what changes under `perps:`.
 # `book:` beside a candidate's settings names the book it runs (the base book otherwise).
-# Earlier lists are in this file's history (commits 0a4b744, 28520c0 and 012ec49).
-# The long-hold book inside the bot, eight months in one piece, to lay beside the study of the same rule
-# (research/long_hold.py). Its trades last weeks, so two-month spans would cut them short. Its setups come only
-# when a 4h bar closes, so they are checked every 15 minutes here instead of every minute, which takes a sixth
-# of the time.
-long_hold: {book: swing, decision_tf: 15m}
+# Earlier lists are in this file's history (commits 0a4b744, 28520c0, 012ec49 and b00cd09).
+# The 1-hour long-hold book inside the bot, eight months in one piece, to lay beside the study of the same rule
+# (research/long_hold.py --book swing1h). Its trades last days to weeks, so two-month spans would cut them short.
+# Its setups come only when a 1h bar closes, so they are checked every 15 minutes here instead of every minute,
+# which takes a sixth of the time. The 4-hour book's run of the same months is the list before this one
+# (commit b00cd09).
+long_hold_1h: {book: swing1h, decision_tf: 15m}

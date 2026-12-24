@@ -38,11 +38,23 @@ def test_the_shipped_setup_gives_trades_room_and_goes_back_in():
     assert loose["min_score"] < base["min_score"]
 
 
-def test_the_shipped_setup_runs_the_long_hold_book_as_registered_and_sends_its_trades():
+def test_the_shipped_setup_runs_both_long_hold_books_as_registered_and_sends_their_trades():
     p = perps_config(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
-    assert p["alerts"]["trade_books"] == ["base", "swing"]            # Telegram gets both books' trades
-    swing = variant_config(p, "swing")
-    for section, pinned in PERPS_DEFAULTS["variants"]["swing"].items():      # nothing base sets reaches it
-        assert {key: swing[section][key] for key in pinned} == pinned, section
-    assert swing["risk"]["refill_below_usd"] == 850.0                  # the paper refill is the one shared rule
+    assert p["alerts"]["trade_books"] == ["base", "swing", "swing1h"]  # Telegram gets all three books' trades
+    for name in ("swing", "swing1h"):
+        book = variant_config(p, name)
+        for section, pinned in PERPS_DEFAULTS["variants"][name].items():     # nothing base sets reaches it
+            assert {key: book[section][key] for key in pinned} == pinned, (name, section)
+        assert book["risk"]["refill_below_usd"] == 850.0               # the paper refill is the one shared rule
+    strategy = p["strategy"]                                           # the signals are the ones that were studied
+    assert (strategy["swing_lookback"], strategy["swing_stop_atr"]) == (30, 3.0)
+    assert (strategy["swing1h_lookback"], strategy["swing1h_stop_atr"]) == (120, 3.0)
     assert variant_config(p, "base")["exits"]["max_hold_trailing_h"] == 96   # the intraday book is setup 04's
+
+
+def test_setup_05_is_archived_as_it_shipped_with_the_4h_long_hold_book_alone():
+    old = perps_config(yaml.safe_load((ROOT / "setups" / "05-long-hold.yaml").read_text(encoding="utf-8")))
+    new = perps_config(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
+    assert old["alerts"]["trade_books"] == ["base", "swing"]
+    for section in ("strategy", "risk", "exits"):                      # setup 06 changed no intraday setting
+        assert variant_config(old, "base")[section] == variant_config(new, "base")[section], section

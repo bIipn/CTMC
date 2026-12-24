@@ -275,6 +275,67 @@ def test_a_swing_short_with_a_level_ahead_says_it_takes_no_profit_there():
     assert info.ignored == ["bias"]
 
 
+def mk_swing1h(symbol="SOL", side="long", price=150.0, stop_pct=0.04, *, target=None, blockers=None) -> Setup:
+    """A 1h breakout as the swing1h kind builds it: one stop, on the 1h basis, 3 ATR(1h) from the price."""
+    s = 1 if side == "long" else -1
+    stop = round(price * (1 - s * stop_pct), 4)
+    level = round(price * (1 - s * 0.004), 4)
+    room = math.inf if target is None else abs(target - price) / abs(price - stop)
+    return Setup(symbol=symbol, side=side, ts=float(T0), kind="swing1h",
+                 trigger_id=f"{symbol}:{side}:swing1h:{level}",
+                 score=31.0, entry=price, stop=stop, stops={"1h": stop}, target=target, room_r={"1h": room},
+                 level=level, level_kind="donchian_1h", atr=price * 0.0018, coverage=1.0,
+                 components=dict(COMPONENTS, setup=0.4), reasons=["1h closed above the 120-bar high 149.40"],
+                 blockers=dict(blockers or {}),
+                 features={"bias": 0.2 * s, "coverage": 1.0, "room_r": {"1h": room}, "regime": "range",
+                           "spread_frac": 0.00002, "stop_pct": {"1h": stop_pct}, "level": level,
+                           "level_kind": "donchian_1h", "target_kind": "prior_week_high" if target else None})
+
+
+def test_a_swing1h_entry_reads_as_a_1h_breakout_held_by_a_far_trail():
+    book = mk_book("swing1h")
+    d, pos, _ = enter(book, mk_swing1h())
+    note, info = explain_entry(d, pos, variant_config(PCFG, "swing1h"), PCFG)
+    full, short = note.full, note.short
+    assert "LONG SOL 1h breakout · swing1h · 4x" in full and "Why: 1h breakout long" in short
+    assert ("The 1h bar closed above the highest high of the 120 one-hour bars before it at 149.40: a 1h breakout "
+            "long.") in full
+    assert "4.02% from the fill: 3 ATR(1h) below the price at the decision (1h basis)" in full
+    assert "This book takes every 1h breakout: the score only ranks the coins that signal together." in full
+    assert "cleared this book's minimum" not in full and "this book needs" not in full
+    assert "No level stands ahead within the history checked (open sky)." in full and "room check" not in full
+    assert ("Management: no breakeven, the stop trails 10 ATR(1h) behind the best price from 0.1R, no time "
+            "limit.") in full
+    assert "4x: chosen, the highest rung" in full and info.leverage == 4      # $400 x (4.02% + costs) fits $20
+    assert "Margin $100.00, notional $400.00" in full
+    assert "The 1h bar closed above the highest high of the 120 one-hour bars before it" in short
+    assert "4h" not in full.replace("1d ▲ 4h ▲", "")            # nothing of the 4h kind leaks into its text
+
+
+def test_a_swing1h_short_with_a_level_ahead_says_it_takes_no_profit_there():
+    book = mk_book("swing1h")
+    warn = {"bias": "higher timeframes lean up (bias +0.20): no shorts"}
+    d, pos, _ = enter(book, mk_swing1h(side="short", target=141.0, blockers=warn))
+    note, info = explain_entry(d, pos, variant_config(PCFG, "swing1h"), PCFG)
+    full = note.full
+    assert ("The 1h bar closed below the lowest low of the 120 one-hour bars before it at 150.60: a 1h breakout "
+            "short.") in full
+    assert "3 ATR(1h) above the price at the decision (1h basis)" in full
+    assert "Room to last week's high at 141.00: 1.5R (this book has no room rule)." in full
+    assert ("Next level 141.00 (last week's high): this book takes no profit there, only the trailing stop ends "
+            "the trade.") in full
+    assert info.ignored == ["bias"]
+
+
+def test_a_retuned_swing1h_stop_and_window_are_named_as_set():
+    pcfg = perps_section_config({"strategy": {"swing1h_lookback": 168, "swing1h_stop_atr": 4.0}})
+    book = mk_book("swing1h", pcfg)
+    d, pos, _ = enter(book, mk_swing1h())
+    full = explain_entry(d, pos, variant_config(pcfg, "swing1h"), pcfg)[0].full
+    assert "the highest high of the 168 one-hour bars before it" in full
+    assert "4 ATR(1h) below the price at the decision (1h basis)" in full
+
+
 def test_the_management_line_of_the_other_books_is_unchanged():
     book = mk_book()
     d, pos, _ = enter(book, mk_setup(), 98624.0)
