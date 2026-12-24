@@ -73,25 +73,55 @@ Read it with care:
 - **What to expect on the VM:** about nine trades a week, seven of ten closed at a small loss of about $16, and
   months without a new high. A few weeks of results say nothing either way.
 
-**Inside the bot** (backtests of the bot's own code, kept apart from the study). Each is set beside the study
-started with no open trades on the same day, the only fair comparison.
+**Inside the bot** (backtests of the bot's own code, kept apart from the study): all 16 coins, August 2025 to
+November 2026 in two halves, each book on its own $1,000, after fees, slippage and funding.
 
-| Book | Coins and months | The bot | The study |
-|---|---|---|---|
-| `swing` | BTC, SOL, WIF, DOGE, HYPE, ZEC · October to November 2026 | 13 trades · **+$435** | 13 trades · +$437 · 12 entries on the same candle |
-| `swing1h` | the same | 57 trades · **-$34** (-$11 before costs) | 61 trades · -$75 · 56 entries on the same candle |
-| `swing` | 16 coins · August 2025 to November 2026 | running: [run 51501670636](https://github.com/bIipn/CTMC/actions/runs/51501670636) | to come |
-| `swing1h` | 16 coins · August 2025 to November 2026 | starts when this setup is pushed | to come |
+| Book | | Aug 2025 to Mar 2026 | Apr to Nov 2026 | Both |
+|---|---|---|---|---|
+| `swing` | the bot | 157 trades · +0.98R · **+$2,822** | 112 trades · +0.69R · **+$1,402** | 269 trades · **+$4,225** |
+| | the study | 164 trades · +$2,912 · range +$2,213 to +$3,102 | 109 trades · +$1,530 · range +$480 to +$1,534 | |
+| `swing1h` | the bot | 455 trades · +0.07R · **+$580** | 416 trades · +0.18R · **+$1,066** | 871 trades · **+$1,646** |
+| | the study | 442 trades · +$866 · range +$526 to +$950 | 409 trades · +$1,367 · range +$900 to +$1,519 | |
 
-- **The bot trades the studied rule.** On the 56 entries the 1-hour book shares with the study it made -$14 and
-  the study -$20, with the same leverage on 54 of them and every exit within two hours of the study's.
-- **Where it differs, its safety rules are the reason.** It refused two entries during a liquidation cascade (the
-  study took both and lost $35) and took one an hour later because of the US data window. The study's other two
-  entries fall on the last candle of the test.
-- **These two months were a small loss for the 1-hour book** on these six coins and a gain for the 4-hour book.
-  Two months of one book on six coins say nothing either way.
-- **Checking every 15 minutes is enough.** These backtests look for an entry every 15 minutes to save time; the VM
-  looks every minute. Run every minute, the 4-hour book made the same 13 trades and the same +$435.
+The study rows start with no open trades on the same day, the only fair comparison. A book holds eight trades.
+When more coins signal than it has room for, the bot takes the highest scores and the study the coin list's
+order; the range is what the study made over 100 random orders (the middle 90 of them).
+Results: [4-hour book](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51501670636) ·
+[1-hour book](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51509370368)
+
+- **Both books made money in both halves, and one trade is most of it.** ZEC long, bought 6 September 2025 at
+  $43.83 with 3x, held 82 days, stopped out at $496: **+$3,308**, funding included. Without it the 4-hour book
+  lost $485 in the first half and made $917 over the 16 months. The study holds the same trade (+$3,311). In 5
+  of its 100 random orders the book was full that day: those bought ZEC weeks later, made $550 to $1,714 on it,
+  and 2 of them ended the half at a loss.
+- **The 1-hour book's edge is thin.** It made +0.07R and +0.18R a trade. Its ten best trades made more than its
+  whole profit in each half, and the 95% range of its R per trade reaches below zero in both halves. So does
+  the 4-hour book's in the first half.
+- **This is not new proof.** These 16 months are inside the seven years the study covers, so the two were bound
+  to agree. What it shows is that the bot trades the studied rule with its own stops, costs and safety rules.
+  New evidence can only come from the VM.
+- **The bot trades the studied rule.** All 1,140 of its entries are setups of the study, taken on the minute the
+  candle closed. Given a slot for every coin, the study makes the same trade 827 times: on those the bot made
+  +$4,346 and the study +$4,314.
+- **Eight slots decide which setups are traded.** Of the study's 8,839 setups in these months the bot traded
+  1,140. It already held the coin for 4,372, all eight slots were taken for 3,206, the stop was too wide for any
+  leverage for 31, and it had just been stopped out of the coin for 6. It passed on 84 for a safety rule: 41
+  because HYPE and PUMP were too new (the bot wants 141 daily candles of a coin first), 33 in the daily US data
+  window, 2 on the test's last candle, and 8 that were not looked up (a liquidation cascade in the one that was).
+- **The bot reads its stop every minute, the study once an hour.** That closed 25 trades of the 1-hour book
+  earlier: for the better in the crash of 10 October 2025 (+$229 in the first half) and for the worse in the
+  rally of August 2026 (-$321 in the second). The 4-hour book's exits match the study's within the hour, but one.
+- **PUMP was traded too early in these runs.** Binance used the PUMPUSDT ticker for another token until June
+  2025, and the backtest read that token's candles as PUMP's history. PUMP so counted as old enough from the end
+  of August 2025 instead of the end of November. The 16 trades taken before then are on PUMP's real prices: +$7
+  in the 4-hour book and +$214 in the 1-hour book. Fixed since (`history.REUSED_TICKER_SINCE`); the figures here
+  are the runs as they were.
+- **Smaller checks before these.** On six coins in October and November 2026 the 4-hour book made 13 trades and
+  +$435 (study: 13 trades, +$437, 12 entries on the same candle) and the 1-hour book 57 trades and -$34 (study:
+  61 trades, -$75, 56 on the same candle). There the bot refused two entries during a liquidation cascade, which
+  the study took and lost $35 on, and took one an hour late because of the US data window. These backtests look
+  for an entry every 15 minutes to save time and the VM looks every minute: run every minute, the 4-hour book
+  made the same 13 trades and the same +$435.
 
 ### 05 · Long hold
 The intraday book is setup 04's, unchanged. New beside it is the `swing` book: built to hold a trade for days to
