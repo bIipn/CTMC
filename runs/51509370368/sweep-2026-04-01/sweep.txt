@@ -1,0 +1,5 @@
+
+## 2026-04-01 to 2026-12-01
+
+settings               trades   win%  R/trade        95% range    net $  before costs  cost R  avg win  avg loss  hold h  max dd
+long_hold_1h (swing1h)    416  26.6%   +0.176   -0.16 to +0.56   +1,066        +1,323   0.047    +54.5     -16.2    87.5   1,580
