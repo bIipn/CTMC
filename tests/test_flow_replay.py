@@ -332,6 +332,19 @@ def test_the_last_months_are_counted_from_the_same_date():
     assert fr.numbers(first * 24, earlier, earlier, 1.0)["months"][12] == pytest.approx(1.0)       # a day outside now
 
 
+def test_the_report_sets_apart_the_months_nobody_had_looked_at():
+    first, fresh = fr.day_of("2020-05-01") * 24, fr.day_of("2020-07-01") * 24
+    hours = list(range(first, first + 92 * 24))                                           # to the end of July
+    equity = [2500.0 if h < fresh - 700 else 3000.0 if h < fresh else 9000.0 for h in hours]
+    worst = [value * (0.9 if h == fresh - 100 else 0.5 if h == fresh + 100 else 1.0) for h, value in zip(hours, equity)]
+    r = fr.Replayed(2500.0, hours, equity, worst, [], [], {}, [], {}, [])
+    text = fr.report("A made-up market", r)
+    assert "| Growth | **x3.60** |" in text and "| Largest fall | 50%" in text
+    assert "| Before July 2020, where nobody had looked | x1.20, largest fall 10% |" in text
+    later = fr.Replayed(2500.0, [h + 31 * 24 * 12 for h in hours], equity, worst, [], [], {}, [], {}, [])
+    assert "nobody had looked" not in fr.report("A made-up market", later)
+
+
 def test_the_trades_are_told_whole_not_piece_by_piece():
     spike = (64 * 24 + 7)
     r = run(market(75, C00=rows(75, 0.40, high=lambda h: 55.0 if h == spike else None), C39=rows(66, 0.595)), 61, 70)

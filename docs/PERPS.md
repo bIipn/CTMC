@@ -344,7 +344,7 @@ pay the longs. So every day at 15:00 UTC (7 AM Pacific) the bot ranks the 100 mo
 - uses no stop, and no target on longs: every stop tested did worse, and so did targets that end the few long runs
   which pay for the rest.
 
-A typical trade lasts nine days, and about half of them win. The results of every test, the bad stretches and the
+A typical trade lasts eight days, and about half of them win. The results of every test, the bad stretches and the
 falls to expect are in [`setups/README.md`](../setups/README.md).
 
 It reads two public sources without a key: Binance's daily candle files, which say how much aggressive buyers spent

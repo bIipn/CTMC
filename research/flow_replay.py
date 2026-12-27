@@ -11,8 +11,8 @@ replays up to three worlds:
   - with DIR (the files of research/hl_history.py) what the bot trades: Hyperliquid's own list as it stood each day
     since August 2023, with its own volumes, leverage and funding;
   - with --older the years before there were perps enough to rank: Binance's spot coins from 2018 to 2020. They pay no
-    funding, so the ranking goes by their buyers alone, and nobody could have sold most of them short. The rules were
-    found on the years after 2020; these say whether they hold where nobody looked.
+    funding, so the ranking goes by their buyers alone, and nobody could have sold most of them short. The ideas
+    behind the rules were tested from July 2020 on; the months before say whether they hold where nobody had looked.
 
 The data is Binance's public archive (hourly candles with the dollars aggressive buyers spent, and the funding
 charged), read once and kept under --data. How it differs from the live account:
@@ -73,6 +73,7 @@ BEYOND = 0.003                # a short is cut, or its profit taken, at a price 
 SIDE_COST = ((20, 0.0008), (50, 0.0010), (100, 0.0015), (math.inf, 0.0025))      # fee and slippage by place in volume
 LEVERAGE = 3.0                # Hyperliquid's least; used where its own number for a coin is not known
 BEST = 50                     # the report says what is left without this many of the best trades
+SEEN = date(2020, 7, 1)       # the ideas behind the rules were tested from this day on: before it nobody had looked
 
 
 def iso(day: int) -> str:
@@ -517,6 +518,11 @@ def report(title: str, r: Replayed, note: str = "") -> str:
     put_in = r.start + math.fsum(usd for _, usd in r.refills)
     side = {name: math.fsum(parts.values()) for name, parts in t["share"].items()}
     kind = {name: math.fsum(parts[name] for parts in t["share"].values()) for name in ("price", "funding", "fees")}
+    before, unseen = (SEEN - EPOCH).days * 24 - r.hours[0], []
+    if before > 0:
+        fresh = numbers(r.hours[0], r.equity[:before], r.worst[:before], r.start, r.added)
+        unseen.append(f"| Before {SEEN:%B %Y}, where nobody had looked | x{fresh['times']:,.2f}, largest fall "
+                      f"{pct(fresh['fall'])} |")
     lines = [f"# {title}", "",
              f"{n['first']} to {n['last']}, paper money, after fees, slippage and funding. {note}".rstrip(), "",
              "| | |", "|---|---|",
@@ -524,6 +530,7 @@ def report(title: str, r: Replayed, note: str = "") -> str:
              f"| Growth | **x{n['times']:,.2f}** |",
              *(f"| Last {m} months | x{x:,.2f} |" for m, x in n["months"].items()),
              "| By year | " + " · ".join(f"{y} x{x:.2f}" for y, x in n["years"].items()) + " |",
+             *unseen,
              f"| Largest fall | {pct(n['fall'])}, every trade at its worst price of the hour |",
              f"| Worst day, worst month | {signed(n['worst_day'])}, {signed(n['worst_month'])} |",
              f"| Up | {pct(n['days_up'])} of days, {pct(n['months_up'])} of months |",
