@@ -382,3 +382,7 @@ def test_each_coins_contract_at_binance(coin_name, contract, scale):
 def test_a_name_that_is_not_plain_has_no_contract():
     assert flow.contract("a/b") is None
     assert flow.contract("") is None
+
+
+def test_a_token_that_follows_gold_is_not_crypto_and_takes_no_part():
+    assert flow.contract("PAXG") is None and flow.contract("XAUT") is None

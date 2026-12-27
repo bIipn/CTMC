@@ -39,6 +39,7 @@ _THOUSANDS = re.compile(r"k[A-Z0-9]+")
 # Hyperliquid's "k" coins are a thousand of the coin, and so are Binance's 1000 contracts, except these: Binance
 # lists the single coin.
 _SINGLE = {"kNEIRO": "NEIRO", "kDOGS": "DOGS"}
+_GOLD = {"PAXG", "XAUT"}      # tokens that follow the metal: only crypto was tested, only crypto takes part
 
 
 class Day(NamedTuple):
@@ -235,9 +236,9 @@ def walk(levels: Sequence[tuple[float, float]], usd: float) -> float | None:
 
 
 def contract(coin: str) -> tuple[str, float] | None:
-    """(Binance contract, how many of its units one Hyperliquid unit is) of a coin, None for a name that is not
-    plain letters and digits. The name says what to ask for, not that Binance has it."""
-    if not isinstance(coin, str) or not _NAME.fullmatch(coin):
+    """(Binance contract, how many of its units one Hyperliquid unit is) of a coin; None for one that is not crypto
+    and for a name that is not plain letters and digits. The name says what to ask for, not that Binance has it."""
+    if not isinstance(coin, str) or not _NAME.fullmatch(coin) or coin in _GOLD:
         return None
     if coin in _SINGLE:
         return _SINGLE[coin] + "USDT", 1000.0
