@@ -1,0 +1,31 @@
+2026-12-27 20:50:31,461 INFO ctmc.perps.cli: perps paper desk starting (data in data, stopping after 70 min, alerts off)
+2026-12-27 20:50:31,564 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-27 20:50:58,630 WARNING ctmc.perps.engine: perps: REST TRUMP 5m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-27 20:51:03,635 WARNING ctmc.perps.engine: perps: REST TRUMP 5m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-27 20:51:59,930 WARNING ctmc.perps.engine: perps: REST BTC 1m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-27 20:52:04,931 WARNING ctmc.perps.engine: perps: REST BTC 1m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-27 20:52:50,754 WARNING ctmc.perps.engine: perps: WLD funding history unavailable (RateLimited); using the last known rate
+2026-12-27 20:52:50,754 WARNING ctmc.perps.engine: perps: no funding rate known for WLD; its downtime settlements are not paid
+2026-12-27 20:52:53,756 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-26)
+2026-12-27 21:05:45,882 INFO ctmc.perps.flow_desk: follow the buyers: ranked 100 coins for day 20813
+2026-12-27 21:05:56,369 WARNING ctmc.perps.flow_desk: follow the buyers: open INIT not done (its price is not that of Binance's contract)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0, peak memory 140 MB
+2026-12-27 22:00:32,985 INFO ctmc.perps.cli: perps paper desk starting (data in data, stopping after 60 min, alerts off)
+2026-12-27 22:00:33,197 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-27 22:00:57,295 WARNING ctmc.perps.engine: perps: REST NEAR 5m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-27 22:01:02,300 WARNING ctmc.perps.engine: perps: REST NEAR 5m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-27 22:01:56,715 WARNING ctmc.perps.engine: perps: WIF funding history unavailable (RateLimited); using the last known rate
+2026-12-27 22:01:56,716 WARNING ctmc.perps.engine: perps: FARTCOIN funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,716 WARNING ctmc.perps.engine: perps: TRUMP funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,716 WARNING ctmc.perps.engine: perps: HYPE funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,717 WARNING ctmc.perps.engine: perps: ZEC funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,717 WARNING ctmc.perps.engine: perps: XRP funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,718 WARNING ctmc.perps.engine: perps: NEAR funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,718 WARNING ctmc.perps.engine: perps: PUMP funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,718 WARNING ctmc.perps.engine: perps: ENA funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,719 WARNING ctmc.perps.engine: perps: ONDO funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:56,719 WARNING ctmc.perps.engine: perps: WLD funding history unavailable (_Paused); using the last known rate
+2026-12-27 22:01:59,709 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-26)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0, peak memory 136 MB

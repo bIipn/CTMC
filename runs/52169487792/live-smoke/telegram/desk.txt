@@ -1,0 +1,44 @@
+CTMC Desk · Paper
+Sun Dec 27 · 15:00 PST
+
+Setup 07 · Follow the buyers
+Since Sun Dec 27 12:50 PST
+All books so far -$8.30
+
+Base · equity $993.74 · today $0.00 · open risk $10.55 · 1 open
+
+Open
+🔴 ONDO short 5x · -$5.97 · stop 0.15402 · liq 0.17265
+
+Last hour · no closes
+
+Long holds · equity $1,000.00 · none open · closed so far $0.00
+
+Long holds 1h · equity $1,000.00 · none open · closed so far $0.00
+
+Follow the buyers · equity $2,497.97 · 10 longs, 10 shorts
+So far -$2.03 · today -$2.03
+Longs      -$17  Shorts     +$15
+AERO         $0  CHIP        +$4
+TRX          $0  ZRO         +$3
+JUP         -$1  AR          +$3
+ADA         -$1  ETHFI       +$2
+XRP         -$1  DASH        +$2
+WLFI        -$2  0G          +$2
+XMR         -$2  ZETA        +$1
+CRV         -$2  PONS        +$1
+CC          -$3  JTO         +$1
+kBONK       -$4  BIO         -$3
+Next trades Mon Dec 28 07:00 PST
+
+Market · the hour's 8 biggest movers of 16
+FARTCOIN 0.06632 · 1h -0.6% · n/a
+TRUMP 0.7397 · 1h -0.6% · n/a
+HYPE 69.571 · 1h -0.4% · range
+ZEC 805.40 · 1h +0.3% · range
+PUMP 0.003403 · 1h +0.9% · n/a
+ENA 0.12755 · 1h -0.6% · range
+ONDO 0.15288 · 1h -0.4% · range
+WLD 0.25019 · 1h -0.4% · n/a
+
+No real orders · paper only
