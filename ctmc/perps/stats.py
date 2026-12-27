@@ -31,15 +31,15 @@ import random
 import statistics
 import unicodedata
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ctmc.perps.config import PERPS_DEFAULTS
 from ctmc.perps.models import (EXIT_REASONS, SCRATCH_R, SETUP_KINDS, SIDES, STOP_BASES, STOP_REASONS, SYMBOLS,
                                ClosedTrade, ShadowOutcome)
 
-__all__ = ["EXIT_BOOKS", "attribution", "bootstrap_ci", "compare", "equity_curve", "positions_from_pieces",
-           "slippage_stress", "summarize", "verdict"]
+__all__ = ["EXIT_BOOKS", "attribution", "bootstrap_ci", "by_day", "compare", "equity_at", "equity_curve",
+           "positions_from_pieces", "slippage_stress", "summarize", "verdict"]
 
 # Exit books keep the base entries and change only the management, so they are judged on the setups both
 # took (compare()["shared"]); every other book filters or sizes entries.
@@ -383,7 +383,7 @@ def _drawdown(values: list[float]) -> tuple[float, float | None]:
     return worst, worst_pct if known else None
 
 
-def _series(points: object) -> list[float]:
+def _marks(points: object) -> list[tuple[float, float]]:
     """Usable (ts, equity) marks in time order; a damaged mark is skipped."""
     marks = []
     for k, item in enumerate(_rows(points)):
@@ -395,7 +395,11 @@ def _series(points: object) -> list[float]:
         if ts is not None and eq is not None:
             marks.append((ts, k, eq))
     marks.sort()
-    return [eq for _, _, eq in marks]
+    return [(ts, eq) for ts, _, eq in marks]
+
+
+def _series(points: object) -> list[float]:
+    return [eq for _, eq in _marks(points)]
 
 
 def _running(start: float, nets: list[float]) -> list[float]:
@@ -778,6 +782,62 @@ def equity_curve(trades: Sequence[ClosedTrade], starting_equity: float) -> list[
     pos = positions_from_pieces(trades)
     return [(p.closed_at, eq) for p, eq in zip(pos, _running(start, [p.net for p in pos]))
             if math.isfinite(p.closed_at)]
+
+
+def equity_at(ts: float, equity_series: Sequence[tuple[float, float]] | None, trades: Sequence[ClosedTrade],
+              starting_equity: float, added: Sequence[tuple[float, float]] = ()) -> tuple[float, float]:
+    """(time, equity): what a book stood at at ts. Its last equity sample up to then; without one, its start, the
+    results closed and the paper money added (paper.paper_refills) by then."""
+    start = _check_equity(starting_equity)
+    marks = [mark for mark in _marks(equity_series) if mark[0] <= ts]
+    if marks:
+        return marks[-1]
+    closed = [_money(_get(row, "net")) for row in _rows(trades)
+              if (at := _fin(_get(row, "closed_at"))) is not None and at <= ts]
+    return ts, math.fsum([start, *closed, *(usd for at, usd in added if at <= ts)])
+
+
+def by_day(trades: Sequence[ClosedTrade], tz: str, equity_series: Sequence[tuple[float, float]] | None = None,
+           added: Sequence[tuple[float, float]] = (), start: tuple[float, float] | None = None) -> list[dict]:
+    """One book day by day (midnight to midnight in tz), oldest first: a row for each day on which a position
+    closed or the equity was sampled.
+
+    closed, wins and net count finished positions by their closing time, after costs. equity is the day's last
+    sample; change is what it moved since the last sample before that day, so open trades count, less the paper
+    money added in between (`added`: (time, dollars), paper.paper_refills). The first day moves from `start`
+    (equity_at) and samples up to it are left out; without it, from the first sample. Both are None on a day
+    without a sample."""
+    zone = _zone(tz)
+    days: dict[date, dict] = {}
+
+    def row(ts: float) -> dict | None:
+        moment = _local(ts, zone)
+        if moment is None:
+            return None
+        return days.setdefault(moment.date(), {"day": moment.date(), "closed": 0, "wins": 0, "net": 0.0,
+                                               "equity": None, "change": None})
+
+    for p in positions_from_pieces(trades):
+        r = row(p.closed_at)
+        if r is not None:
+            r["closed"] += 1
+            r["wins"] += p.outcome == "win"
+            r["net"] += p.net
+    before, last = start, {}
+    for mark in _marks(equity_series):
+        if start is not None and mark[0] <= start[0]:
+            continue
+        before = before or mark
+        r = row(mark[0])
+        if r is not None:
+            r["equity"] = mark[1]
+            last[r["day"]] = mark
+    for day in sorted(last):
+        ts, equity = last[day]
+        paper = math.fsum(usd for at, usd in added if before[0] < at <= ts)
+        days[day]["change"] = equity - before[1] - paper
+        before = last[day]
+    return [days[day] for day in sorted(days)]
 
 
 def _exit_bps(reason: object, entry_bps: float, stop_bps: float) -> float:

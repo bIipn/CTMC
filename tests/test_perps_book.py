@@ -1081,6 +1081,41 @@ def test_decide_all_journals_a_setup_without_a_snapshot_and_keeps_its_id():
     assert not b.used(setup.trigger_id, NOW)
 
 
+# ------------------------------------------------------------------------------------------------ open_books
+
+def books_with(open_books, *names):
+    """The named books of a desk whose perps.open_books is `open_books`."""
+    pcfg = perps_section_config({"open_books": open_books})
+    return [Book(variant_config(pcfg, name), pcfg, store=FakeStore(), clock=lambda: 0.0) for name in names]
+
+
+def test_every_book_opens_trades_unless_open_books_names_others():
+    assert [b.opens for b in books_with(None, "base", "ride")] == [True, True]
+    assert [b.opens for b in books_with(["ride"], "base", "ride")] == [False, True]
+    assert [b.opens for b in books_with([], "base", "ride")] == [False, False]
+
+
+def test_a_book_left_out_of_open_books_decides_nothing_and_the_others_trade_as_before():
+    off, on = books_with(["ride"], "base", "ride")
+    setup = mk_setup()
+    out = decide_all([off, on], [setup], SNAPS, NOW, ["BTC"])
+    assert out == [] and off.pending == {} and off._store.decisions == []
+    assert not off.used(setup.trigger_id, NOW)                  # nothing was decided, so the level stays free
+    assert on.pending["BTC"].setup is setup
+    assert decide_all([off], [setup], {}, NOW, ["BTC"]) == []       # not even a setup without a price
+
+
+def test_a_book_left_out_of_open_books_still_manages_the_trade_it_holds():
+    off, on = books_with(["ride"], "base", "ride")
+    for book in (off, on):                                       # both held the trade when the setting changed
+        open_long(book)
+    stop = off.broker.positions["BTC"].stop
+    low = mk_bar(NOW + 60, 99_900.0, 99_950.0, stop - 50.0, stop - 20.0)
+    for book in (off, on):
+        assert [t.reason for t in book.on_bar_1m("BTC", low, XIN)] == ["stop_initial"]
+        assert book.broker.positions == {}
+
+
 # ------------------------------------------------------------------------------------------------ bars and exits
 
 def test_exit_stop_moves_go_through_the_broker():

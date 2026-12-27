@@ -10,15 +10,38 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 | **06 · Two speeds** | not deployed yet | `6737811` | not started | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
-| [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
-| [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet | 1,714 trades · -0.21R each · **-$3,857** |
-| [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet | 279 trades · -0.20R each · **-$655** |
+| [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet · [replayed: -$329](#the-vms-days-replayed) | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
+| [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet · [replayed: +$2](#the-vms-days-replayed) | 1,714 trades · -0.21R each · **-$3,857** |
+| [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet · [replayed: -$39](#the-vms-days-replayed) | 279 trades · -0.20R each · **-$655** |
 
 Live and backtest results are never mixed. "Not recorded yet" means nobody has read the VM's own record into this
 page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
 deploy" becomes a time once the next setup is on the VM. Results are for the `base` book; the long-hold books
 (`swing` from setup 05 on, `swing1h` from setup 06 on) each have their own money and their own result, kept apart.
 Setups 01 and 02 traded 8 coins. Setups 04 and 05 were each replaced by the next one before they reached the VM.
+
+## The VM's days, replayed
+
+Until the VM's own record is read, this is the nearest thing to it: each setup's own code and settings, run again
+over the hours it was live on Binance's real 1-minute prices, after costs. **It is a rebuild, not the VM's
+record.** The VM trades Hyperliquid's prices as they stream in, so its own trades differ. Only the `base` book,
+whose trades went to Telegram.
+
+| Day (Pacific) | Setup | Trades closed | Won | Result |
+|---|---|---|---|---|
+| Mon Dec 21, from 6:47 AM | 01 | 3 | 0 | **-$32** |
+| Tue Dec 22 | 01, and 02 from 8:48 AM | 22 | 6 | **+$61** |
+| Wed Dec 23 | 02, and 03 from 8:32 AM | 22 | 2 | **-$132** |
+| Thu Dec 24 | 03 | 17 | 9 | **+$43** |
+| Fri Dec 25 | 03 | 27 | 7 | **-$169** |
+| Sat Dec 26, until 4 PM | 03 | 23 | 4 | **-$137** |
+
+- **Setup 03 alone:** 78 trades, -0.32R each, **-$329**, of which $67 fees. 22 won, with $8.80 on average; 54 lost,
+  with $9.67 on average. It lost before costs too, and both ways: longs -$153, shorts -$177. 41 trades ran
+  straight into their first stop (-$473).
+- **Setup 06 on the same hours:** short-term book 25 trades, -$25 · 4-hour book 6 trades, all still open, -$26 ·
+  1-hour book 7 trades, 3 still open, -$64. Together **-$115**. It lost less on those days; it did not win.
+- Trades still open when a stretch ends are counted at the last price.
 
 ## What each setup did
 
@@ -72,6 +95,9 @@ Read it with care:
   38 for the 4-hour book alone.
 - **What to expect on the VM:** about nine trades a week, seven of ten closed at a small loss of about $16, and
   months without a new high. A few weeks of results say nothing either way.
+- **How often it is up:** in the 16-month test below, the two long-hold accounts together, open trades counted,
+  were up on 46% of the days, 43% of the weeks, 57% of the four-week stretches and 70% of the three-month ones
+  (worked out from the runs' trade lists at hourly prices). More red days than green ones is normal for it.
 
 **Inside the bot** (backtests of the bot's own code, kept apart from the study): all 16 coins, August 2025 to
 November 2026 in two halves, each book on its own $1,000, after fees, slippage and funding.
@@ -251,12 +277,15 @@ the first run). `--book` gives the 4-hour book's table above and `--book swing1h
 ## When a new setup replaces this one
 
 1. Copy `config.yaml` to `setups/NN-name.yaml`, with the archive line at the top and its `symbols` written out.
-2. Put the new settings in `config.yaml` and add both to the scoreboard.
-3. After the deploy, fill in the dates and read the old setup's live result on the VM:
+2. Put the new settings in `config.yaml`, with the setup's name in `perps.setup` (Telegram and the reports show
+   it), and add both to the scoreboard.
+3. After the deploy, fill in the dates and the old setup's live result. The deploy's own log has it: its last step,
+   *Print the VM's paper results*, prints what runs now, the replaced setup's report from its deploy to this one,
+   and the last 30 days. The report lists every book, then goes day by day through the books that are sent to
+   Telegram. The same report, asked for on the VM:
 
        cd /opt/ctmc
        docker compose exec perps python -m ctmc perps report --start 2026-12-22T16:48 --end 2026-12-23T16:32
 
    `--start` and `--end` are UTC times: when that setup went live and when it was replaced. The bot's paper
-   history stays on the VM through every deploy. The report lists every book, so each long-hold book's live
-   result is read from the same output, on its own line.
+   history stays on the VM through every deploy.

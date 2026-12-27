@@ -49,6 +49,9 @@ def _long_hold_book(kind: str) -> dict:
 
 PERPS_DEFAULTS: dict = {
     "enabled": True,
+    "setup": "",                                # the name of these settings (setups/README.md), shown in every report
+    "open_books": None,                         # the books that may open trades; None = every book. A book left out
+                                                # finishes the trades it holds and opens nothing new
     "symbols": list(SYMBOLS),
     "timezone": "America/Los_Angeles",        # days, limits, reports and time-of-day studies
     "decision_tf": "5m",                        # setups are checked when a bar of this timeframe closes
@@ -630,6 +633,9 @@ def validate(pcfg: dict) -> None:
     """Raise ValueError naming the first bad setting. Called by perps_section_config()."""
     if not isinstance(pcfg["enabled"], bool):
         raise ValueError("perps setting enabled must be true or false")
+    setup = pcfg["setup"]
+    if not isinstance(setup, str) or len(setup) > 40 or not setup.isprintable() or setup != setup.strip():
+        raise ValueError(f"perps setting setup must be a name of at most 40 characters on one line, got {setup!r}")
     syms = pcfg["symbols"]
     if not isinstance(syms, list) or not syms or any(s not in SYMBOLS for s in syms) or len(set(syms)) != len(syms):
         raise ValueError(f"perps.symbols must be distinct values from {SYMBOLS}")
@@ -728,6 +734,8 @@ def validate(pcfg: dict) -> None:
         raise ValueError("perps.variants needs at least one book")
     if "base" not in pcfg["variants"]:
         raise ValueError("perps.variants must keep the base book (every other book is compared with it)")
+    if pcfg["open_books"] is not None:
+        _subset(pcfg["open_books"], "open_books", pcfg["variants"])
     alerts = pcfg["alerts"]
     if not isinstance(alerts["enabled"], bool):
         raise ValueError("perps setting alerts.enabled must be true or false")

@@ -279,6 +279,8 @@ class Book:
 
     def __init__(self, vcfg: dict, pcfg: dict, store: PerpsStore | None = None, clock=time.time):
         self.name: str = vcfg["name"]
+        listed = pcfg.get("open_books")
+        self.opens: bool = listed is None or self.name in listed     # False: it only finishes the trades it holds
         self._strategy: dict = vcfg["strategy"]
         self._risk: dict = vcfg["risk"]
         self._exits_cfg: dict = vcfg["exits"]
@@ -885,7 +887,8 @@ def decide_all(books: Sequence[Book], setups: Sequence[Setup], snaps: Mapping[st
                now: float, symbols: Sequence[str], reenter=None) -> list[Decision]:
     """Every book considers the boundary's setups best first, so the best setups take the slots and the
     entries already queued count against the limits; the order never depends on which coin's data
-    arrived first. A setup without a snapshot is journaled `price_unknown` (its id stays unused).
+    arrived first. A book left out of perps.open_books (book.opens False) decides nothing: no entry, no
+    re-entry, no journal row. A setup without a snapshot is journaled `price_unknown` (its id stays unused).
     `reenter(snap, side, level, stopped_px, stopped_at)` builds a book's own re-entry setups, which are
     ranked with the shared ones; without it no book re-enters."""
     when = _when(now)
@@ -894,6 +897,8 @@ def decide_all(books: Sequence[Book], setups: Sequence[Setup], snaps: Mapping[st
         index.setdefault(symbol, i)
     out: list[Decision] = []
     for book in books:
+        if not book.opens:
+            continue
         basis = book._basis
         mine = list(setups)
         if reenter is not None:

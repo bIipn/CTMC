@@ -294,6 +294,24 @@ def test_status_reads_the_heartbeat_books_feeds_and_starts(cfg, tmp_path, capsys
     assert "(paper only)" in out
 
 
+def test_status_names_the_setup_and_the_books_that_open_nothing_new(cfg, tmp_path, capsys):
+    path = tmp_path / "perps.sqlite"
+    st = PerpsStore(path)
+    book = {"equity": 1000.0, "open": 0, "open_risk": 0.0, "day_net": 0.0, "paused": "", "trades": 0}
+    st.put("perps_health", {"ts": time.time() - 5, "version": "abc1234", "paper": True, "started_at": NOW - 60,
+                            "setup": "07 Long holds only", "setup_since": _utc(2026, 12, 27, 18, 45),
+                            "books": {"base": {**book, "opens": False}, "swing": {**book, "opens": True},
+                                      "night": {**book, "opens": False, "paused": "daily loss limit"}}})
+    st.close()
+    assert _main(cfg, "status", "--data-dir", str(tmp_path)) == 0
+    lines = [x.strip() for x in capsys.readouterr().out.splitlines()]
+    assert "setup 07 Long holds only, running since Sun Dec 27 10:45 PST" in lines
+    ends = {x.split()[0]: re.split(r"\s{2,}", x)[-1] for x in lines if x.split()[:1] and x.split()[0] in
+            ("base", "swing", "night")}
+    assert ends == {"base": "off: opens nothing new", "swing": "-",
+                    "night": "off: opens nothing new; daily loss limit"}
+
+
 def test_status_says_when_the_heartbeat_is_stale_or_missing(cfg, tmp_path, capsys):
     path = tmp_path / "perps.sqlite"
     _desk_store(path, health=False)
@@ -336,6 +354,41 @@ def test_report_can_cover_exactly_one_setups_dates(cfg, tmp_path, capsys):
     assert " 1 " in base and "1/0" in base and "the last" not in out.splitlines()[0]     # only p2 closed in between
     assert _main(cfg, "report", "--end", utc(NOW), *where) == 2
     assert _main(cfg, "report", "--start", utc(NOW), "--end", utc(NOW - 60), *where) == 2
+
+
+def test_report_shows_the_books_of_the_telegram_report_day_by_day(tmp_path, capsys):
+    """What each day really did, in the owner's time zone: closed trades, and the account with open trades counted
+    and added paper money kept apart. Only for the books whose trades Telegram gets."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump({"perps": {"symbols": ["BTC", "ETH", "SOL"], "risk": {"refill_below_usd": 850.0},
+                                             "alerts": {"trade_books": ["base", "swing"]}}}))
+    mid = _utc(2026, 12, 23, 8)                                            # midnight in Los Angeles
+    st = PerpsStore(tmp_path / "perps.sqlite")
+    for t in (_trade("base", "old", "BTC", "stop_initial", -5.0, -0.3, mid - 7200),        # before the window
+              _trade("base", "p1", "BTC", "stop_initial", -30.0, -1.0, mid + 3600),
+              _trade("base", "p2", "ETH", "take_profit", 10.0, 0.5, mid + 82800),
+              _trade("base", "p3", "SOL", "liquidation", -140.0, -1.0, mid + 86400 + 60),  # under 850: refilled
+              _trade("loose", "p4", "BTC", "stop_trail", 5.0, 0.3, mid + 7200)):
+        st.close_position(t, {"id": f"f-{t.id}", "ts": t.closed_at, "variant": t.variant, "symbol": t.symbol,
+                              "side": "short", "kind": "close", "px": t.exit, "qty": t.qty, "fee": 0.5,
+                              "reason": t.reason})
+    for ts, equity in ((mid - 300, 995.0), (mid + 80000, 965.0), (mid + 86400 + 300, 1840.0), (mid + 5 * 86400, 1.0)):
+        st.record_equity(ts, "base", equity, 0.0, 0.0, 0)
+    st.close()
+    where = ("--data-dir", str(tmp_path))
+    assert _main(cfg, "report", "--start", "2026-12-23T08:00", "--end", "2026-12-25T08:00", *where) == 0
+    out = capsys.readouterr().out
+    lines = [x.strip() for x in out.splitlines()]
+    at = lines.index("base day by day (America/Los_Angeles; closed trades after costs, the account at the end of the day)")
+    assert [re.split(r"\s{2,}", x) for x in lines[at + 1:at + 6]] == [
+        ["day", "closed", "won", "net", "account", "change"], ["-" * n for n in (10, 6, 3, 8, 9, 8)],
+        ["Wed Dec 23", "2", "1", "-$20.00", "$965.00", "-$30.00"],
+        ["Thu Dec 24", "1", "0", "-$140.00", "$1,840.00", "-$125.00"],     # 1840 - 965 - 1000 of paper money
+        ["all", "3", "1", "-$160.00", "$1,840.00", "-$155.00"]]
+    assert lines[at + 6:at + 8] == [
+        "Days up: 0 of 2 by closed trades, 0 of 2 by the account (open trades counted).",
+        "Paper money added, not a result: $1,000.00 on Thu Dec 24 00:01 PST."]
+    assert "swing day by day" not in out and "loose day by day" not in out     # nothing happened / not in Telegram
 
 
 # --------------------------------------------------------------------------------------------- #

@@ -616,6 +616,155 @@ def test_a_sent_books_paper_refills_are_listed_and_never_called_profit(tmp_path)
                                   "Paper refills so far: $1,000.00 (not profit)"]
 
 
+# --- the running setup ----------------------------------------------------------------------------
+
+SINCE = utc(2026, 12, 16, 18, 45)           # Wed Dec 16, 10:45 PST
+
+
+def long_holds_only(**report) -> dict:
+    """Setup 07 in miniature: the short-term books open nothing new, both long-hold books are in the report."""
+    cfg = also("swing", "swing1h")
+    cfg["perps"].update(setup="07 · Long holds only", open_books=["swing", "swing1h"])
+    cfg["perps"]["report"].update(report)
+    return cfg
+
+
+def setup_beat(since=SINCE, **over) -> dict:
+    books = swing_books()                                                    # swing: $1,085.00
+    books["swing1h"] = {"equity": 975.0, "open": 1, "open_risk": 12.0, "day_net": 0.0, "paused": "", "trades": 1}
+    return {"books": books, "setup": "07 · Long holds only", "setup_since": since, "version": "abc1234def567", **over}
+
+
+def sampled(d: Desk) -> None:
+    """Both long-hold books since Wednesday: swing had a sample before the setup started, swing1h is new."""
+    for ts, equity in ((SINCE - 300, 990.0), (SINCE + 6 * H, 1000.0), (utc(2026, 12, 18, 7, 50), 1030.0)):
+        d.store.record_equity(ts, "swing", equity, 0.0, 0.0, 1)              # Wed +10, Thu +30, today +55
+    for ts, equity in ((SINCE + 300, 998.0), (SINCE + 6 * H, 985.0), (utc(2026, 12, 18, 7, 50), 980.0)):
+        d.store.record_equity(ts, "swing1h", equity, 0.0, 0.0, 1)            # Wed -15, Thu -5, today -5
+
+
+def blocks(r: DeskReport) -> list[list[str]]:
+    return [block.splitlines() for block in r.plain.split("\n\n")]
+
+
+def test_the_report_names_the_running_setup_its_start_and_what_it_has_made(tmp_path):
+    """The owner could not tell which version ran, nor how many of its days were up: the first block says both."""
+    d = Desk(tmp_path)
+    sampled(d)
+    d.close(net=-400.0, closed_at=SINCE + H)                                 # base is off: not this setup's result
+    d.health(**setup_beat())
+    d.done()
+    assert blocks(build(tmp_path, NOW, long_holds_only(), vm=VM))[1] == [
+        "Setup 07 · Long holds only",
+        "Since Wed Dec 16 10:45 PST · version abc1234",
+        "So far +$70.00 · today +$50.00 · 1 of 2 days up"]                   # Wed -5, Thu +25, today +50
+
+
+def test_paper_money_added_since_the_setup_started_is_not_what_it_made(tmp_path):
+    d = Desk(tmp_path)
+    sampled(d)
+    d.close(variant="swing", net=-160.0, closed_at=NOW - H, held=D)          # under $850: $1,000 added
+    beat = setup_beat()
+    beat["books"]["swing"]["equity"] = 1870.0
+    d.health(**beat)
+    d.done()
+    cfg = long_holds_only()
+    cfg["perps"]["risk"] = {"refill_below_usd": 850.0, "refill_usd": 1000.0}
+    assert blocks(build(tmp_path, NOW, cfg, vm=VM))[1][2] == "So far -$145.00 · today -$165.00 · 1 of 2 days up"
+
+
+def test_a_setup_that_started_today_has_one_figure(tmp_path):
+    d = Desk(tmp_path)
+    d.store.record_equity(NOW - 2 * H + 300, "swing", 999.0, 0.0, 0.0, 1)
+    d.health(**setup_beat(since=NOW - 2 * H))
+    d.done()
+    assert blocks(build(tmp_path, NOW, long_holds_only(), vm=VM))[1][1:] == [
+        "Since Fri Dec 18 07:00 PST · version abc1234", "So far +$60.00"]    # 1,085 + 975 against 2 x 1,000
+
+
+def test_with_the_short_term_book_on_the_figure_says_that_it_covers_all_books(tmp_path):
+    d = Desk(tmp_path)
+    sampled(d)
+    d.store.record_equity(SINCE - 60, "base", 1000.0, 0.0, 0.0, 0)           # base: 1,012.40 now
+    d.health(**setup_beat())
+    d.done()
+    cfg = long_holds_only()
+    cfg["perps"]["open_books"] = None
+    got = blocks(build(tmp_path, NOW, cfg, vm=VM))
+    assert got[1][2] == "All books so far +$82.40 · today +$62.40 · 1 of 2 days up"
+    assert [b[0].split(" · ")[0] for b in got[2:7]] == ["Base", "Open", "Last hour", "Long holds", "Long holds 1h"]
+
+
+def test_an_engine_that_names_no_setup_is_known_by_its_version(report_):
+    assert blocks(report_)[1] == ["Version abc1234"]
+
+
+def test_without_a_heartbeat_there_is_no_setup_to_name(tmp_path):
+    Desk(tmp_path).done()
+    assert [b[0].split(" · ")[0] for b in blocks(build(tmp_path, NOW, long_holds_only(), vm=VM))][:3] == [
+        "CTMC Desk", "Long holds", "Long holds 1h"]
+
+
+def test_with_the_short_term_book_off_the_long_holds_come_first(tmp_path):
+    d = Desk(tmp_path)
+    d.open(variant="swing1h", symbol="ETH", opened_at=NOW - 26 * H, entry=3_400.0, qty=0.1, leverage=4.0,
+           stop=3_290.0, liq=2_600.0, r_usd=12.0, kind="swing1h")
+    d.health(**setup_beat())
+    d.done()
+    got = blocks(build(tmp_path, NOW, long_holds_only(), vm=VM))
+    assert [b[0].split(" · ")[0] for b in got] == [
+        "CTMC Desk", "Setup 07", "Long holds", "Long holds 1h", "Short-term trades", "Market", "No real orders"]
+    assert got[4] == ["Short-term trades · off, no new ones"]
+    assert got[3][1] == "🟢 ETH long 4x · +$11.24 · open 26h00m · stop 3,290.00"
+
+
+def test_short_term_trades_still_open_are_followed_until_they_close(tmp_path):
+    d = Desk(tmp_path)
+    d.open()                                                                 # base SOL long 10x, from before the switch
+    d.close(symbol="BTC", net=18.0, closed_at=NOW - 20 * M)
+    d.health(**setup_beat())
+    d.done()
+    got = blocks(build(tmp_path, NOW, long_holds_only(), vm=VM))
+    assert got[4:6] == [["Short-term trades · off, no new ones",
+                         "🟢 SOL long 10x · +$10.08 · stop 184.90 · liq 170.10"],
+                        ["Last hour", "BTC long +$18.00 · +1.2R · trailing"]]
+
+
+def test_a_book_that_is_switched_off_says_so_in_its_block(tmp_path):
+    d = Desk(tmp_path)
+    d.health(**setup_beat())
+    d.done()
+    cfg = long_holds_only()
+    cfg["perps"]["open_books"] = []                                          # the whole desk is paused
+    got = blocks(build(tmp_path, NOW, cfg, vm=VM))
+    assert got[2] == ["Long holds · off, no new ones · equity $1,085.00 · none open · closed so far $0.00"]
+    assert len(got[1]) == 2                                                  # no book trades: nothing to add up
+
+
+def test_the_picture_and_its_caption_follow_the_long_holds_when_the_short_term_book_is_off(tmp_path, quiet):
+    d = Desk(tmp_path)
+    sampled(d)
+    d.open()                                                                 # base: not in the picture
+    d.open(variant="swing", symbol="ETH", opened_at=NOW - 5 * D, entry=3_300.0, qty=0.1, leverage=2.0, stop=3_000.0,
+           liq=1_700.0, r_usd=20.0, kind="swing")
+    d.open(variant="swing1h", symbol="WIF", opened_at=NOW - 26 * H, entry=2.0, qty=100.0, leverage=2.0, stop=1.7,
+           liq=1.1, r_usd=20.0, kind="swing1h")
+    d.close(symbol="BTC", net=-9.0)
+    d.close(variant="swing1h", symbol="DOGE", net=12.0, closed_at=NOW - D, held=D)
+    d.store.record_equity(NOW - H, "base", 671.0, 0.0, 0.0, 1)
+    d.health(**setup_beat())
+    d.done()
+    r = build(tmp_path, NOW, long_holds_only(chart_tf="1h", chart_hours=168), vm=VM)
+    call = quiet[0]
+    assert list(call.bars)[:3] == ["WIF", "ETH", "BTC"]                      # held coins first, the newest trade first
+    assert {t.variant for t in call.trades} == {"swing1h"} and len(call.trades) == 1
+    assert {p.variant for p in call.positions} == {"swing", "swing1h"}
+    assert set(call.equity) == {"Long holds", "Long holds 1h"} and call.hours == 168     # named as in the text
+    caption = desk._plain(r.caption).splitlines()
+    assert caption[2:] == ["Setup 07 · Long holds only · so far +$70.00 · today +$50.00 · 1 of 2 days up",
+                           "1h candles, last 7 days · long-hold entries and exits · 7-day equity by book"]
+
+
 def test_open_position_mark_is_na_when_the_engine_is_stale_and_nothing_fresh_is_stored(tmp_path):
     d = Desk(tmp_path)
     d.open()

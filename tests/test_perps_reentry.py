@@ -99,6 +99,18 @@ def test_decide_all_adds_each_books_own_re_entry():
     assert on.pending["BTC"].setup.kind == "reentry" and not off.pending
 
 
+def test_a_book_left_out_of_open_books_goes_back_into_nothing():
+    pcfg = perps_section_config({"risk": RISK, "open_books": ["ride"]})
+    books = [B.Book(B.variant_config(pcfg, name), pcfg, store=B.FakeStore(), clock=lambda: 0.0)
+             for name in ("base", "ride")]
+    for book in books:
+        stopped(book)
+    built = B.mk_setup(kind="reentry")
+    decide_all(books, [], {"BTC": B.mk_snap(ts=LATER)}, LATER, ["BTC"], reenter=lambda snap, *a: built)
+    off, on = books
+    assert off.pending == {} and on.pending["BTC"].setup.kind == "reentry"
+
+
 @pytest.mark.parametrize("risk", [{"reentry_max": -1}, {"reentry_max": 1.5}, {"reentry_window_min": 0}])
 def test_unusable_settings_are_refused(risk):
     with pytest.raises(ValueError):

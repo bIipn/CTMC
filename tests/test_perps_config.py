@@ -580,6 +580,34 @@ def test_trade_books_must_name_books_that_are_kept():
     rejected({"alerts": {"trade_books": ["nite"]}}, "alerts.trade_books")
 
 
+def test_open_books_names_the_books_that_may_open_trades():
+    assert perps_section_config({})["open_books"] is None                       # every book, as before
+    two = perps_section_config({"open_books": ["swing", "swing1h"]})
+    assert two["open_books"] == ["swing", "swing1h"]
+    assert tuple(two["variants"]) == BOOKS                                      # the others stay: they hold trades
+    assert perps_section_config({"open_books": []})["open_books"] == []         # nothing opens: a full pause
+
+
+@pytest.mark.parametrize("books", ["swing", {"swing": True}, ["swnig"], ["swing", "swing"], [["swing"]], [None], 3, False],
+                         ids=str)
+def test_open_books_takes_distinct_names_of_books_that_are_kept(books):
+    rejected({"open_books": books}, "perps setting open_books must")
+
+
+def test_open_books_cannot_name_a_removed_book():
+    rejected({"variants": {"night": False}, "open_books": ["night"]}, "perps setting open_books must")
+
+
+def test_setup_is_a_short_name_for_these_settings():
+    assert perps_section_config({})["setup"] == ""
+    assert perps_section_config({"setup": "07 Long holds only"})["setup"] == "07 Long holds only"
+
+
+@pytest.mark.parametrize("name", [7, None, ["07"], "x" * 41, "07\nLong holds", " 07 Long holds "], ids=repr)
+def test_setup_must_be_one_short_line_of_text(name):
+    rejected({"setup": name}, "perps setting setup must be a name of at most 40 characters")
+
+
 def test_a_book_set_to_null_keeps_its_registered_overrides():
     pcfg = perps_section_config({"variants": {"night": None}})
     assert variant_config(pcfg, "night")["strategy"]["hours_pt"] == [0, 4]

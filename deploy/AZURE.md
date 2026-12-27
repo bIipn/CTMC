@@ -37,6 +37,10 @@ Each deploy writes the last five into `/opt/ctmc/ctmc.env` on the VM (readable o
 
 Actions tab, **Test, build and deploy to Azure**, **Run workflow** on this branch.
 
+The last step, *Print the VM's paper results*, shows in the workflow's log what runs now, what the replaced setup
+made from its deploy to this one, day by day, and the last 30 days. It reads the bot's own record and changes
+nothing; if it fails, the deploy still stands. The log is public, like the repository, and holds paper results only.
+
 ## Day to day
 
 ```sh

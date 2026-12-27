@@ -16,7 +16,7 @@ import dataclasses
 import math
 import random
 import statistics
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,8 +26,8 @@ from pytest import approx
 from ctmc.perps import stats
 from ctmc.perps.config import PERPS_DEFAULTS, perps_section_config
 from ctmc.perps.models import SCRATCH_R, STOP_REASONS, ClosedTrade, ShadowOutcome, sign
-from ctmc.perps.stats import (EXIT_BOOKS, attribution, bootstrap_ci, compare, equity_curve, positions_from_pieces,
-                              slippage_stress, summarize, verdict)
+from ctmc.perps.stats import (EXIT_BOOKS, attribution, bootstrap_ci, by_day, compare, equity_at, equity_curve,
+                              positions_from_pieces, slippage_stress, summarize, verdict)
 
 T0 = 1767225600                       # 2026-01-01 00:00 UTC, a Thursday
 H = 3600
@@ -813,6 +813,55 @@ def test_equity_curve_follows_close_time_one_point_per_position():
     assert equity_curve([], 1000.0) == []
     with pytest.raises(ValueError):
         equity_curve([a], float("inf"))
+
+
+# --- by_day ----------------------------------------------------------------------------------
+
+def day_row(day: int, closed: int, wins: int, net: float, equity: float | None, change: float | None) -> dict:
+    return {"day": date(2026, 12, day), "closed": closed, "wins": wins, "net": approx(net), "equity": equity,
+            "change": None if change is None else approx(change)}
+
+
+def test_by_day_runs_from_local_midnight_and_keeps_added_paper_money_out_of_the_change():
+    mid = utc(2026, 12, 23, 8)                                             # midnight in Los Angeles
+    trades = [piece("a", net=-30.0, closed_at=mid + H), piece("b", net=10.0, closed_at=mid + DAY - 1),
+              piece("c", net=-140.0, closed_at=mid + DAY),                 # the first second of the next day
+              piece("d", net=25.0, closed_at=mid + 3 * DAY + H)]
+    equity = [(mid - 600, 990.0), (mid - 300, 1000.0), (mid + 600, 970.0), (mid + 23 * H, 985.0),
+              (mid + DAY + 300, 1840.0), (mid + 2 * DAY + H, 1850.0)]
+    assert by_day(trades, TZ, equity, added=[(mid + DAY, 1000.0)], start=(mid - 300, 1000.0)) == [
+        day_row(23, 2, 1, -20.0, 985.0, -15.0),                            # from `start`, whatever came before it
+        day_row(24, 1, 0, -140.0, 1840.0, -145.0),                         # 1840 - 985 - 1000 added
+        day_row(25, 0, 0, 0.0, 1850.0, 10.0),                              # nothing closed, open trades moved
+        day_row(26, 1, 1, 25.0, None, None)]                               # not sampled
+
+
+def test_by_day_starts_from_the_first_sample_when_there_is_none_before():
+    mid = utc(2026, 12, 23, 8)
+    assert by_day([], TZ, [(mid + 5 * H, 1004.0), (mid + 300, 1000.0)]) == [day_row(23, 0, 0, 0.0, 1004.0, 4.0)]
+
+
+def test_equity_at_is_the_last_sample_up_to_then_else_what_the_closed_results_say():
+    trades = [piece("a", net=-30.0, closed_at=T0 + H), piece("b", net=-140.0, closed_at=T0 + 2 * H),
+              piece("c", net=500.0, closed_at=T0 + 9 * H)]
+    added = [(T0 + 2 * H, 1000.0), (T0 + 20 * H, 1000.0)]
+    samples = [(T0 + 4 * H, 1811.0), (T0 + 3 * H, 1822.0), (T0 + 8 * H, 1833.0)]
+    assert equity_at(T0 + 5 * H, samples, trades, 1000.0, added) == (T0 + 4 * H, 1811.0)
+    assert equity_at(T0 + 3 * H, samples, trades, 1000.0, added) == (T0 + 3 * H, 1822.0)
+    assert equity_at(T0 + 2 * H, samples, trades, 1000.0, added) == (T0 + 2 * H, approx(1830.0))
+    assert equity_at(T0, None, [], 1000.0) == (T0, 1000.0)                 # a book that has done nothing yet
+    with pytest.raises(ValueError):
+        equity_at(T0, samples, trades, float("nan"))
+
+
+def test_by_day_counts_a_position_once_and_survives_damaged_rows():
+    mid = utc(2026, 12, 23, 8)
+    p1, p2 = scaled("s", opened_at=mid)                                    # two pieces of one position
+    rows = by_day([p1, p2, piece("x", net=5.0, closed_at=float("nan")), None], TZ, [(mid, None), None, "?"])
+    assert [(r["day"], r["closed"]) for r in rows] == [(date(2026, 12, 23), 1)]
+    assert by_day([], TZ) == []
+    with pytest.raises(ValueError):
+        by_day([], "Mars/Olympus")
 
 
 # --- slippage_stress -------------------------------------------------------------------------

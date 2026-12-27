@@ -58,3 +58,10 @@ def test_setup_05_is_archived_as_it_shipped_with_the_4h_long_hold_book_alone():
     assert old["alerts"]["trade_books"] == ["base", "swing"]
     for section in ("strategy", "risk", "exits"):                      # setup 06 changed no intraday setting
         assert variant_config(old, "base")[section] == variant_config(new, "base")[section], section
+
+
+def test_the_shipped_setup_is_named_as_on_the_setups_page_and_lets_every_book_trade():
+    p = perps_config(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
+    readme = (ROOT / "setups" / "README.md").read_text(encoding="utf-8")
+    assert p["setup"] and f"### {p['setup']}\n" in readme               # Telegram names the setup as the page does
+    assert p["open_books"] is None                                     # the short-term books trade beside the long holds

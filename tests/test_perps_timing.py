@@ -53,6 +53,7 @@ class SpyBook:
 
     def __init__(self, name: str, log: list) -> None:
         self.name, self.log = name, log
+        self.opens = True
         self.pending = {"_": object()}                   # never empty, so expiries and cancels are asked for
         self.broker = SimpleNamespace(positions={})
         self._basis = "15m"
@@ -392,6 +393,19 @@ def test_a_decision_bar_not_closed_while_fresh_is_journaled_replayed_and_never_d
     d.log.clear()
     rep = d.seq.empty("SOL", T0 - 60, T0, now=T0 + 12)                          # the bar closes too late
     assert not rep.batches and not [r for r in d.log if r[1] in ("evaluate", "consider")]
+
+
+def test_a_book_that_opens_no_trades_misses_no_decision_but_still_gets_every_price():
+    d = _live_to_boundary(setups={("BTC", T0): [_setup("BTC", T0)]})
+    d.books[1].opens = False                                      # perps.open_books names the other one
+    d.log.clear()
+    d.seq.trade("BTC", _trade(T0 + 0.3), T0 + 0.4)
+    d.seq.tick(T0 + GRACE, flush=SYMBOLS)
+    rep = d.seq.tick(T0 + MAX_DELAY + 1, flush=SYMBOLS)            # SOL's bar never closed: replayed
+    assert [(d.variant, d.symbol, d.code) for d in rep.decisions if d.code == "replayed"] == [("a", "SOL", "replayed")]
+    asked = {who: {row[1] for row in d.log if row[0] == who} for who in ("a", "b")}
+    assert "consider" in asked["a"] and not asked["b"] & {"consider", "skip"}
+    assert {"bar", "fill", "tick"} <= asked["b"]                  # its open trades are managed as before
 
 
 def test_a_backtest_decides_a_cleared_bar_in_its_own_batch_and_journals_a_lost_one_at_the_boundary():

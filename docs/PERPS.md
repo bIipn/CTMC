@@ -20,8 +20,9 @@ HYPE, ZEC, XRP, NEAR, PUMP, ENA, ONDO and WLD, chosen from Hyperliquid's busiest
 
 These settings gather data; they have not shown a profit. Trading this often also pays far more in fees.
 
-The hourly Telegram message is the chart, then a short
-text: base equity, open positions, the last hour's closes, the long-hold books' open trades, and the hour's eight biggest movers. Several books trade the same signals in separate simulated accounts, each differing from
+The hourly Telegram message is the chart, then a short text: the running setup, since when it runs and what it has
+made, base equity, open positions, the last hour's closes, the long-hold books' open trades, and the hour's eight
+biggest movers. Several books trade the same signals in separate simulated accounts, each differing from
 `base` in one setting, so a difference in results has one cause. A shadow run follows every setup, taken or
 not, so each filter's value can be measured. A backtester replays history through the same code, and the
 hourly Telegram desk report (the `checkin` service) shows the results.
@@ -42,7 +43,7 @@ picks the settings file; `--data-dir DIR` (default `data`) picks where the desk'
 |---|---|
 | `perps run [--minutes N] [--data-dir DIR] [--no-alerts]` | The 24/7 paper desk. One runner per data directory (`perps-runner.sqlite` lock). `--minutes` stops it after N minutes (a smoke run). Ctrl+C or SIGTERM stops it cleanly. |
 | `perps status [--probe] [--timeout S]` | Heartbeat, books, market, feeds, open positions, parity, from the store (read-only). `--probe` asks every configured venue once from this machine. |
-| `perps report [--days N] [--start T] [--end T]` | Each book's results over the last N days (default 30), R first, plus how the losers ended. `--start` and `--end` (UTC) give the live record of one setup. |
+| `perps report [--days N] [--start T] [--end T]` | Each book's results over the last N days (default 30), R first, then the Telegram books day by day, plus how the losers ended. `--start` and `--end` (UTC) give the live record of one setup. |
 | `perps download --symbols BTC,ETH,SOL --start D --end D --dest DIR [--warmup-days N]` | Binance USD-M history from data.binance.vision for a backtest, checksum-verified, resumable. |
 | `perps backtest --data DIR --start D --end D [--books a,b] [--symbols ...] [--out DIR] [--check] [--force]` | History through the live code; writes `summary.json`, `report.md`, `equity.png` and `journal.md` (every entry and exit explained); prints the losers-by-exit table. |
 | `perps parity [--days N]` | Replays what the desk stored over the last N days (default 7) and diffs the decisions; writes `data/perps-parity.json` for the desk report. |
@@ -74,7 +75,8 @@ environment or in `.env`; `--no-alerts` turns them off.
 
 The VM runs the image built by the GitHub Actions workflow. **Deploying new code to the VM is the owner's
 step**: Actions tab, *Test, build and deploy to Azure*, **Run workflow**. Nothing in this repository
-deploys by itself.
+deploys by itself. The last step of a deploy, *Print the VM's paper results*, writes the VM's own numbers into the
+workflow's log: what runs now, the replaced setup's results from its deploy to this one, and the last 30 days.
 
 ### Before the first start (spec section 9, engine requirements 9, 10 and 16)
 
@@ -258,6 +260,24 @@ behind the best price once a trade is up 1.5R, winners held up to four days, up 
 stop-out while the trend still holds, and only entries with a score of 60 and a clear trend. Every setup it replaced is in [`setups/`](../setups/README.md) with
 its settings, dates and results, and can be run again on GitHub.
 
+Two settings at the top of `perps:` say what runs:
+
+- `setup` is the name of these settings. The bot remembers since when it has traded under that name, and the hourly
+  text opens with it. A new name starts a new count; a restart or new code under the same name does not:
+
+  ```text
+  Setup 06 · Two speeds
+  Since Sun Dec 27 11:20 PST · version 1a2b3c4
+  All books so far -$41.20 · today +$12.75 · 1 of 3 days up
+  ```
+
+  "So far" is what the accounts of the Telegram books made together since the setup started, open trades counted
+  and added paper money left out. A day is up when they ended it higher than they began it.
+- `open_books` lists the books that may open trades. It is not set, so every book may. With
+  `open_books: [swing, swing1h]` only the long holds open new ones: the other books finish the trades they still
+  hold, with the same stops and exits, and the hourly text and the picture put the long holds first. `[]` pauses
+  every book that way.
+
 ## The long-hold books
 
 Two books are built to hold a trade for days to months: `swing` on 4-hour candles and `swing1h` on 1-hour
@@ -284,12 +304,13 @@ US releases, a liquidation cascade, a stop too wide even for 1x (about 20% away)
 coin in that book, and a full book. A signal refused for the feed, the history, the release pause or a cascade
 is tried again every minute for five minutes after the candle's close; one refused for another reason is dropped.
 
-In Telegram their trades read like the others, with the book named and long holds in days:
+In Telegram their trades read like the others, with the book's title (`Long holds` is `swing`, `Long holds 1h` is
+`swing1h`) and long holds in days:
 
 ```text
-🟢 LONG SOL 2x · swing · entry 150.03 · stop 137.59 (-$16.86) · liq 76.94
-✅ CLOSED SOL long · swing · +$52.27 (+3.1R) · trailing stop · held 12d 4h
-🟢 LONG ETH 4x · swing1h · entry 3,400.80 · stop 3,262.10 (-$17.52) · liq 2,570.00
+🟢 LONG SOL 2x · Long holds · entry 150.03 · stop 137.59 (-$16.86) · liq 76.94
+✅ CLOSED SOL long · Long holds · +$52.27 (+3.1R) · trailing stop · held 12d 4h
+🟢 LONG ETH 4x · Long holds 1h · entry 3,400.80 · stop 3,262.10 (-$17.52) · liq 2,570.00
 ```
 
 and the hourly text has a block for each:
@@ -312,8 +333,9 @@ the profit from a few long runs. The studies behind the rules, with their number
 - **Heartbeat**: fresh when the engine wrote its health within 45 s and says `paper: true`. STALE means
   the service is stopped, crashed or still seeding. `disabled` means `perps.enabled: false`: the service
   idles and beats instead of exiting, so it does not restart in a loop.
+- **Setup**: the name in `perps.setup` and since when it has traded.
 - **Books**: equity, open positions and risk, today's net, trades, and the risk gate's pause line (daily
-  loss, losing streak, cooldown).
+  loss, losing streak, cooldown). `off: opens nothing new` marks a book left out of `open_books`.
 - **Market**: price, 1h and 24h change, funding per 8 h, regime, and `waits for:` the readiness items a
   symbol still lacks (for example `1w trend 98/105 bars`). A symbol that waits takes no entries.
 - **Feeds**: one row per source, kind and symbol with its age and the reason a row is not ok.

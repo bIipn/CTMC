@@ -458,11 +458,20 @@ def paper_topups(nets, start: float, below: float | None, amount: float) -> floa
     """Paper money added to a book so far: after each close, one `amount` at a time until start + top-ups +
     realized is back at `below` or more. Worked out from the closed results alone (oldest first), so a
     restart finds the same figure and nothing extra is stored. `below` None = never."""
-    total, realized = 0.0, 0.0
-    for net in nets:
+    return math.fsum(usd for _, usd in paper_refills(((0.0, net) for net in nets), start, below, amount))
+
+
+def paper_refills(closed, start: float, below: float | None, amount: float) -> list[tuple[float, float]]:
+    """The same money by when it came: (time, dollars) of each top-up, from (time, net) of the closed results,
+    oldest first."""
+    total, realized, out = 0.0, 0.0, []
+    for ts, net in closed:
         realized += net
-        total += _topup(start + total + realized, below, amount)
-    return total
+        added = _topup(start + total + realized, below, amount)
+        if added:
+            total += added
+            out.append((ts, added))
+    return out
 
 
 def _topup(cash: float, below: float | None, amount: float) -> float:

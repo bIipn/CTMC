@@ -79,6 +79,18 @@ jobs:
             "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_CHAT_ID" "$TELEGRAM_OWNER_ID" \
             | ssh "$VM" "umask 077 && cat > /opt/ctmc/ctmc.env"
 
+      # Every deploy makes the perps container anew, so its creation time is when the setup it runs went live.
+      - name: Note since when the running setup has traded
+        id: replaced
+        continue-on-error: true                  # no container yet, or no answer: the deploy goes on without it
+        timeout-minutes: 2
+        env:
+          VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
+        run: |
+          since=$(ssh "$VM" 'cd /opt/ctmc && docker inspect -f "{{.Created}}" "$(docker compose ps -a -q perps)"' | cut -c1-19)
+          printf '%s' "$since" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+          echo "since=${since}Z" >> "$GITHUB_OUTPUT"
+
       - name: Copy compose file and restart the bot
         env:
           VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
@@ -90,3 +102,27 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | ssh "$VM" "docker login ghcr.io -u '$GH_USER' --password-stdin"
           ssh "$VM" "cd /opt/ctmc && docker compose pull && docker compose up -d --remove-orphans \
             && docker logout ghcr.io && docker image prune -f && docker compose ps"
+
+      # Paper results only, for the scoreboard in setups/README.md: this log is public. Asked of the check-in
+      # container, so that the report does not count against the memory limit of the running engine.
+      - name: Print the VM's paper results
+        continue-on-error: true                  # the bot is already running: a failed report changes nothing
+        timeout-minutes: 8
+        env:
+          VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
+          SINCE: ${{ steps.replaced.outputs.since }}
+        run: |
+          until=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          perps() { ssh "$VM" "cd /opt/ctmc && docker compose exec -T checkin python -m ctmc perps $*" || true; }
+          sleep 90                               # the new engine has loaded its history and beats by then
+          echo "::group::What runs now"
+          perps status | sed '/^Market/,$d'
+          echo "::endgroup::"
+          if [ -n "$SINCE" ]; then
+            echo "::group::The replaced setup, from its deploy to this one"
+            perps report --start "$SINCE" --end "$until"
+            echo "::endgroup::"
+          fi
+          echo "::group::The last 30 days"
+          perps report
+          echo "::endgroup::"

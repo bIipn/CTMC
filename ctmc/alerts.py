@@ -30,7 +30,7 @@ import httpx
 
 from ctmc.perps.config import PERPS_DEFAULTS
 from ctmc.perps.feeds.base import clean_text, num
-from ctmc.perps.models import MAJORS, SCRATCH_R, SYMBOLS, ClosedTrade, Position
+from ctmc.perps.models import BOOK_TITLES, MAJORS, SCRATCH_R, SYMBOLS, ClosedTrade, Position
 
 log = logging.getLogger(__name__)
 
@@ -556,7 +556,7 @@ def trade_alert(kind: str, book: str, item: Position | ClosedTrade, *, explain: 
         raise ValueError("trade_alert kind must be 'open' or 'close'")
     symbol = _symbol(getattr(item, "symbol", None)) or "n/a"
     side = _plain(getattr(item, "side", None), 12).lower()
-    book_name = _plain(book, BOOK_MAX) or "n/a"
+    book_name = BOOK_TITLES.get(book) or _plain(book, BOOK_MAX) or "n/a"
     head = _open_text(item, symbol, side, book_name) if kind == "open" else _close_text(item, symbol, side, book_name)
     return head + _explain_text(explain, TG_MAX_TEXT - 96 - len(head))
 

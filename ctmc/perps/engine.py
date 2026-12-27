@@ -205,6 +205,7 @@ class PerpsEngine:
         self.symbols: tuple[str, ...] = tuple(pcfg.get("symbols") or ())
         self.version = str(env.get("CTMC_VERSION") or "")[:40]
         self.started_at: float | None = None
+        self.setup_since: float | None = None                   # when this setup first ran (_record_setup)
         self.venue: str | None = None
         self.books: list[Book] = []
         self.shadow: ShadowBook | None = None
@@ -292,6 +293,7 @@ class PerpsEngine:
         self.journal.track()
         self.started_at = float(now)
         self._record_start(now)
+        self.setup_since = self._record_setup(now)
         venue = await self._choose_venue()
         self.venue = venue
         self._last_bar = self._load_last_bar()
@@ -351,6 +353,24 @@ class PerpsEngine:
         starts = [s for s in starts if _finite(s) or isinstance(s, Mapping)]
         starts.append(float(now))
         self.store.put("perps_starts", starts[-STARTS_KEPT:])
+
+    def _record_setup(self, now: float) -> float:
+        """kv perps_setups: which settings ran on which code from when, oldest first, the last 50; one row each
+        time perps.setup or the version changes. Returns when the setup of now first ran: new code under the
+        same name does not start it over, and settings without a name start over with each version."""
+        mine = (self.pcfg["setup"], self.version)
+        rows = self.store.get("perps_setups", [])
+        rows = [dict(r) for r in rows if isinstance(r, Mapping) and _finite(r.get("since"))] \
+            if isinstance(rows, list) else []
+        if not rows or (rows[-1].get("name"), rows[-1].get("version")) != mine:
+            rows.append({"name": mine[0], "version": mine[1], "since": float(now)})
+            self.store.put("perps_setups", rows[-STARTS_KEPT:])
+        since = rows[-1]["since"]
+        for row in reversed(rows):
+            if row.get("name") != mine[0] or (not mine[0] and row.get("version") != mine[1]):
+                break
+            since = row["since"]
+        return float(since)
 
     async def _choose_venue(self) -> str:
         if self.hub is None:
@@ -1444,7 +1464,7 @@ class PerpsEngine:
                 paused = f"status unknown ({type(exc).__name__})"
             out[b.name] = {"equity": _num_or_none(equity), "open": len(br.positions),
                            "open_risk": _num_or_none(br.open_risk()), "day_net": _num_or_none(br.day_net(now, tz)),
-                           "paused": paused, "trades": len(getattr(br, "_finished", ()))}
+                           "paused": paused, "trades": len(getattr(br, "_finished", ())), "opens": b.opens}
         return out
 
     def _intel(self, now: float) -> dict:
@@ -1544,6 +1564,7 @@ class PerpsEngine:
         notes = [f["detail"] for f in feeds if "page 2 failed" in f["detail"]]
         h: dict[str, Any] = {
             "ts": float(now), "version": self.version, "started_at": self.started_at, "paper": True,
+            "setup": self.pcfg["setup"], "setup_since": self.setup_since,
             "disabled": False, "venue": self.venue,
             "books": self._books_health(now) if self._started else {},
             "market": self._market(now) if self.bars is not None else {},

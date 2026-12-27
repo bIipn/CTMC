@@ -14,7 +14,7 @@ from ctmc.perps.bars import BarStore
 from ctmc.perps.config import perps_config, perps_section_config, variants
 from ctmc.perps.features import build_snapshot, exit_inputs
 from ctmc.perps.models import Bar
-from ctmc.perps.paper import PerpsPaperBroker, paper_topups
+from ctmc.perps.paper import PerpsPaperBroker, paper_refills, paper_topups
 from ctmc.perps.signals import passes_variant
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -181,6 +181,13 @@ def test_paper_topups_refill_only_under_the_floor():
     assert paper_topups([-100.0, -50.01], 1000.0, 850.0, 1000.0) == 1000.0
     assert paper_topups([-100.0, -50.01, -900.0, -100.0], 1000.0, 850.0, 1000.0) == 2000.0
     assert paper_topups([-900.0], 1000.0, None, 1000.0) == 0.0
+
+
+def test_paper_refills_say_when_the_money_was_added():
+    closed = [(10.0, -100.0), (20.0, -50.01), (30.0, 40.0), (40.0, -940.0), (50.0, -100.0)]
+    assert paper_refills(closed, 1000.0, 850.0, 1000.0) == [(20.0, 1000.0), (50.0, 1000.0)]
+    assert paper_refills([(10.0, -2500.0)], 1000.0, 850.0, 1000.0) == [(10.0, 3000.0)]    # as many as it takes
+    assert paper_refills(closed, 1000.0, None, 1000.0) == [] == paper_refills([], 1000.0, 850.0, 1000.0)
 
 
 def test_a_refill_is_equity_but_never_profit_and_survives_a_restart():

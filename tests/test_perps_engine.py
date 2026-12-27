@@ -605,7 +605,7 @@ def test_health_has_the_spec_keys_units_and_nulls(tmp_path):
     assert 0 <= clock() - h["ts"] <= 45                        # fresh for the desk
     assert h["started_at"] == NOW and h["version"] == "test123"
     assert set(h["books"]) == {"base", "loose"}
-    assert set(h["books"]["base"]) == {"equity", "open", "open_risk", "day_net", "paused", "trades"}
+    assert set(h["books"]["base"]) == {"equity", "open", "open_risk", "day_net", "paused", "trades", "opens"}
     row = h["market"]["BTC"]
     assert set(row) >= {"price", "chg_1h", "chg_24h", "trends", "funding_8h", "oi_chg_1h", "buy_ratio_1h",
                         "volume_z", "regime", "liq_1h", "readiness", "skew_s"}
@@ -636,6 +636,39 @@ def test_perps_starts_keeps_the_last_50(tmp_path):
     run(eng.start(clock()))
     starts = store.get("perps_starts")
     assert len(starts) == 50 and starts[-1] == float(NOW) and starts[0] == 11.0
+
+
+def test_the_heartbeat_names_the_setup_since_when_it_runs_and_which_books_open_trades(tmp_path):
+    eng, clock, hub, store = started(tmp_path, setup="07 Long holds only", open_books=["loose"])
+    h = store.get("perps_health")
+    assert (h["setup"], h["setup_since"]) == ("07 Long holds only", NOW)
+    assert {name: row["opens"] for name, row in h["books"].items()} == {"base": False, "loose": True}
+
+
+def test_a_setup_keeps_its_start_through_restarts_and_new_code_until_its_name_changes(tmp_path):
+    store = PerpsStore(tmp_path / "perps.sqlite")
+
+    def start(at, version, setup):
+        eng, clock, _, _ = make(tmp_path, store=store, clock=Clock(at), env={"CTMC_VERSION": version}, setup=setup)
+        run(eng.start(clock()))
+        return eng.health(clock())["setup_since"]
+
+    assert start(NOW, "aaa", "07 Long holds only") == NOW
+    assert start(NOW + 600, "aaa", "07 Long holds only") == NOW              # a restart
+    assert start(NOW + 1200, "bbb", "07 Long holds only") == NOW             # new code, the same settings
+    assert start(NOW + 1800, "ccc", "08 Something else") == NOW + 1800
+    assert store.get("perps_setups") == [{"name": "07 Long holds only", "version": "aaa", "since": NOW},
+                                         {"name": "07 Long holds only", "version": "bbb", "since": NOW + 1200},
+                                         {"name": "08 Something else", "version": "ccc", "since": NOW + 1800}]
+
+
+def test_a_setup_without_a_name_starts_over_with_each_version(tmp_path):
+    store = PerpsStore(tmp_path / "perps.sqlite")
+    store.put("perps_setups", "not a list")                                 # a corrupt row starts a new record
+    for at, version, since in ((NOW, "aaa", NOW), (NOW + 600, "aaa", NOW), (NOW + 1200, "bbb", NOW + 1200)):
+        eng, clock, _, _ = make(tmp_path, store=store, clock=Clock(at), env={"CTMC_VERSION": version})
+        run(eng.start(clock()))
+        assert eng.health(clock())["setup_since"] == since
 
 
 # --------------------------------------------------------------------------------------------- alerts

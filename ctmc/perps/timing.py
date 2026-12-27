@@ -628,8 +628,9 @@ class Sequencer:
             self._decided.add(symbol)
             rep.skipped.append((b, symbol))
             for book in self.books:
-                d = book.note_skip(symbol, b, "replayed", REPLAYED)
-                self._emit(rep, (book.name, symbol, "decision", d))
+                if book.opens:                             # a book that opens no trades missed no decision
+                    d = book.note_skip(symbol, b, "replayed", REPLAYED)
+                    self._emit(rep, (book.name, symbol, "decision", d))
         self._settle(rep)
 
     def _boundary_batch(self, b: int, rep: Report) -> None:

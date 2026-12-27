@@ -676,6 +676,16 @@ def test_a_backtest_never_runs_past_the_data_it_was_given(tmp_path):
     assert bt.end == START + 1200
 
 
+def test_a_whole_desk_run_follows_open_books_and_a_book_asked_for_by_name_trades_anyway(tmp_path, scripted):
+    write_history(tmp_path, symbols=("BTC",))
+    data = load_data(tmp_path, ("BTC",), START, END, WARMUP)
+    pcfg = perps_section_config({"symbols": ["BTC"], "open_books": ["loose"]})
+    desk = Backtester(pcfg, data).run()                          # the desk as it would run live
+    assert desk.trades["loose"] and [b for b, rows in desk.trades.items() if rows] == ["loose"]
+    alone = Backtester(pcfg, data, books=["base"]).run()         # research into a book the desk leaves off
+    assert [t.opened_at for t in alone.trades["base"]] == [t.opened_at for t in desk.trades["loose"]]
+
+
 def test_a_missing_first_1m_file_of_a_listed_symbol_is_a_gap_not_a_listing(tmp_path):
     """BTC has years of seeded history, so its absent 1m file of the seam day is missing data, not "not
     listed yet": the report must list it as a gap and never claim BTC's history starts after it."""

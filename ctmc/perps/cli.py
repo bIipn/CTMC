@@ -371,14 +371,18 @@ def status_lines(store, pcfg: Mapping, now: float) -> list[str]:
         lines.append(f"Heartbeat: {_ago(age)} ago, {state}")
         lines.append(f"  version {_clean(h.get('version') or 'n/a', 40)} · up {_ago(up)} · "
                      f"bar venue {_clean(h.get('venue') or 'n/a', 20)} · paper {h.get('paper') is True}")
+        if h.get("setup"):
+            lines.append(f"  setup {_clean(h['setup'], 40)}, running since {_when(h.get('setup_since'), tz)}")
         books = h.get("books") or {}
         if isinstance(books, dict) and books:
             rows = []
             for name, b in books.items():
                 if isinstance(b, dict):
+                    held_back = ["off: opens nothing new"] if b.get("opens") is False else []
+                    held_back += [str(b["paused"])] if b.get("paused") else []
                     rows.append([_clean(name, 20), _usd(b.get("equity")), str(b.get("open", "n/a")),
                                  _usd(b.get("open_risk")), _money(b.get("day_net")), str(b.get("trades", "n/a")),
-                                 _clean(b.get("paused") or "-", 60)])
+                                 _clean("; ".join(held_back) or "-", 84)])
             lines += ["", "Books", *("  " + x for x in _table(rows, ["book", "equity", "open", "open risk",
                                                                       "day net", "trades", "paused"]))]
         market = h.get("market") or {}
@@ -657,6 +661,38 @@ def probe_lines(rows: list[dict], pcfg: Mapping) -> list[str]:
 # --------------------------------------------------------------------------------------------- #
 # perps report
 
+def _day_lines(store, pcfg: Mapping, book: str, trades: list, since: float, end: float | None) -> list[str]:
+    """One book's window day by day in the owner's time zone; [] when nothing closed and nothing was sampled."""
+    from ctmc.perps.config import variant_config
+    from ctmc.perps.paper import paper_refills
+    from ctmc.perps.stats import by_day, equity_at
+    risk, tz = variant_config(dict(pcfg), book)["risk"], pcfg.get("timezone") or "UTC"
+    history = [t for t in store.trades(variant=book, until=end)
+               if _fin(t.closed_at) is not None and _fin(t.net) is not None]
+    added = paper_refills(sorted(((t.closed_at, t.net) for t in history), key=lambda row: row[0]),
+                          float(risk["starting_equity"]), risk["refill_below_usd"], float(risk["refill_usd"]))
+    equity = [row for row in store.equity_series(book, since - 7 * DAY) if end is None or row[0] < end]
+    rows = by_day(trades, tz, equity, added, equity_at(since, equity, history, float(risk["starting_equity"]), added))
+    if not rows:
+        return []
+    cell = lambda r: [r["day"].strftime("%a %b %d") if r["day"] else "all", str(r["closed"]),     # noqa: E731
+                      str(r["wins"]), _money(r["net"]), _usd(r["equity"]), _money(r["change"])]
+    known = [r for r in rows if r["change"] is not None]
+    total = {"day": None, "closed": sum(r["closed"] for r in rows), "wins": sum(r["wins"] for r in rows),
+             "net": math.fsum(r["net"] for r in rows), "equity": known[-1]["equity"] if known else None,
+             "change": math.fsum(r["change"] for r in known) if known else None}
+    closed = [r for r in rows if r["closed"]]
+    lines = ["", f"{book} day by day ({tz}; closed trades after costs, the account at the end of the day)",
+             *("  " + x for x in _table([cell(r) for r in [*rows, total]],
+                                        ["day", "closed", "won", "net", "account", "change"])),
+             f"  Days up: {sum(r['net'] > 0 for r in closed)} of {len(closed)} by closed trades, "
+             f"{sum(r['change'] > 0 for r in known)} of {len(known)} by the account (open trades counted)."]
+    new = [f"{_usd(usd)} on {_when(ts, _zone(tz))}" for ts, usd in added if ts >= since]
+    if new:
+        lines.append("  Paper money added, not a result: " + ", ".join(new) + ".")
+    return lines
+
+
 def report_lines(store, pcfg: Mapping, now: float, days: float, *, start: float | None = None,
                  end: float | None = None) -> list[str]:
     """Each book's results for the last `days` days, or for closes in [start, end) (one setup's live record)."""
@@ -697,6 +733,12 @@ def report_lines(store, pcfg: Mapping, now: float, days: float, *, start: float 
                      _clean(s.get("verdict"), 40)])
     lines += _table(rows, ["book", "positions", "W/L", "win", "exp R", "95% interval", "net", "max DD", "liq",
                            "verdict"])
+    for name in pcfg["variants"]:
+        if name == "base" or name in pcfg["alerts"]["trade_books"]:         # the books of the Telegram report
+            try:
+                lines += _day_lines(store, pcfg, name, trades[name], since, end)
+            except Exception:
+                lines += ["", f"{name} day by day: not readable"]
     try:
         open_pos = store.positions()
     except Exception:

@@ -425,8 +425,10 @@ def load_data(dir: Path, symbols, start: float, end: float, warmup_days: int) ->
 
 class Backtester:
     """Replays BacktestData through the Sequencer in backtest mode (6.11b, 6.18). `books` names the books
-    to run (None: every configured book); `calendar` is the static release calendar (events.load_calendar
-    rows), else the fixed windows apply; `check` asserts the no-look-ahead rule at every decision."""
+    to run, and each of them opens trades whatever open_books says (None: every configured book, as the desk
+    runs them, so a book left out of open_books opens nothing); `calendar` is the static release calendar
+    (events.load_calendar rows), else the fixed windows apply; `check` asserts the no-look-ahead rule at
+    every decision."""
 
     def __init__(self, pcfg: dict, data: dict[str, BacktestData], books: list[str] | None = None,
                  start: float | None = None, end: float | None = None, calendar: list[dict] | None = None,
@@ -434,7 +436,7 @@ class Backtester:
         symbols = [sym for sym in pcfg["symbols"] if sym in data]
         if not symbols:
             raise ValueError("the backtest has no data for any configured symbol")
-        self.pcfg = dict(pcfg, symbols=symbols)
+        self.pcfg = dict(pcfg, symbols=symbols, open_books=None if books is not None else pcfg.get("open_books"))
         self.data = data
         self.symbols = tuple(symbols)
         names = list(books) if books is not None else list(pcfg["variants"])

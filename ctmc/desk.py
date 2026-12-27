@@ -34,12 +34,12 @@ from ctmc.forward import report as jupiter_report
 from ctmc.perps.charts import desk_chart, price_label
 from ctmc.perps.config import PERPS_DEFAULTS, perps_config, variant_config
 from ctmc.perps.events import load_calendar
-from ctmc.perps.models import EXIT_REASONS, STOP_REASONS, SYMBOLS, TF_SECONDS
+from ctmc.perps.models import BOOK_TITLES, EXIT_REASONS, STOP_REASONS, SYMBOLS, TF_SECONDS
 from ctmc.perps.news import NewsMonitor
-from ctmc.perps.paper import paper_topups
+from ctmc.perps.paper import paper_refills
 from ctmc.perps.polymarket import PolymarketWatch
 from ctmc.perps.risk import RiskGate, open_risk
-from ctmc.perps.stats import attribution, positions_from_pieces, summarize
+from ctmc.perps.stats import attribution, by_day, equity_at, positions_from_pieces, summarize
 from ctmc.perps.store import PerpsStore
 
 log = logging.getLogger(__name__)
@@ -67,8 +67,6 @@ _API = "https://api.telegram.org/bot{token}/{method}"
 _TOKEN_SHAPE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 _PARTS = (("📈 Perps", "Perps", "_perps_part"), ("🌐 Market", "Market", "_market_part"),
           ("🐸 Memes", "Memes", "_memes_part"), ("🩺 Health", "Health", "_health_part"))
-# What a book is called in the hourly text; the others go by their name.
-_BOOK_TITLES = {"swing": "Long holds", "swing1h": "Long holds 1h"}
 _STOP_KIND = {"stop_initial": "initial", "stop_breakeven": "breakeven", "stop_trail": "trailing",
               "trend_flip": "trend flip"}
 _EXIT_LONG = {"stop_initial": "initial stop", "stop_breakeven": "breakeven stop", "stop_trail": "trailing stop",
@@ -525,12 +523,16 @@ def _starting_equity(ctx: SimpleNamespace, book: str) -> float:
             return float(PERPS_DEFAULTS["risk"]["starting_equity"])
 
 
-def _topups(ctx: SimpleNamespace, book: str) -> float:
-    """Paper money added to the book so far, worked out as the engine does (paper.paper_topups)."""
+def _refills(ctx: SimpleNamespace, book: str) -> list[tuple[float, float]]:
+    """(time, dollars) of the paper money added to the book so far, worked out as the engine does."""
     risk = variant_config(ctx.pcfg, book)["risk"]
-    rows = sorted(_by_book(ctx).get(book, []), key=lambda t: _num(t.closed_at) or 0.0)
-    return paper_topups([net for t in rows if (net := _num(t.net)) is not None], float(risk["starting_equity"]),
-                        risk.get("refill_below_usd"), float(risk.get("refill_usd", 1000.0)))
+    rows = [(_num(t.closed_at) or 0.0, net) for t in _by_book(ctx).get(book, []) if (net := _num(t.net)) is not None]
+    return paper_refills(sorted(rows, key=lambda row: row[0]), float(risk["starting_equity"]),
+                         risk.get("refill_below_usd"), float(risk.get("refill_usd", 1000.0)))
+
+
+def _topups(ctx: SimpleNamespace, book: str) -> float:
+    return math.fsum(usd for _, usd in _refills(ctx, book))
 
 
 def _summary(ctx: SimpleNamespace, book: str) -> dict:
@@ -678,6 +680,60 @@ def _header(ctx: SimpleNamespace) -> str:
     return f"<b>{TITLE}</b>\n{when}"
 
 
+def _opens(ctx: SimpleNamespace, book: str) -> bool:
+    """Whether the book may open trades (perps.open_books)."""
+    listed = ctx.pcfg.get("open_books")
+    return listed is None or book in listed
+
+
+def _trading_books(ctx: SimpleNamespace) -> list[str]:
+    """The books of the hourly report that may open trades: base first, then the others as listed."""
+    return [book for book in ["base", *_sent_books(ctx)] if _opens(ctx, book)]
+
+
+def _chart_books(ctx: SimpleNamespace) -> list[str]:
+    """The books whose trades the picture shows: base, or the others while base opens nothing new."""
+    trading = _trading_books(ctx)
+    return ["base"] if "base" in trading or not trading else trading
+
+
+def _beat(ctx: SimpleNamespace, key: str) -> Any:
+    return ctx.health.get(key) if isinstance(ctx.health, Mapping) else None
+
+
+def _setup_days(ctx: SimpleNamespace, since: float) -> dict:
+    """What the books that may open trades made together on each day since the setup started: their accounts
+    with open trades counted, paper money added left out (stats.by_day)."""
+    def make() -> dict:
+        days: dict = {}
+        for book in _trading_books(ctx):
+            trades, added, live = _by_book(ctx).get(book, []), _refills(ctx, book), _equity(ctx, book)
+            samples = ctx.store.equity_series(book, since - 7 * 86400)
+            if live is not None:
+                samples.append((ctx.now, live))
+            start = equity_at(since, samples, trades, _starting_equity(ctx, book), added)
+            for row in by_day([], ctx.tz_name, samples, added, start):
+                days[row["day"]] = days.get(row["day"], 0.0) + row["change"]
+        return days
+    return _cached(ctx, "setup_days", make)
+
+
+def _so_far(ctx: SimpleNamespace) -> str:
+    """so far +$70.00 · today +$50.00 · 1 of 2 days up: the running setup since it started, today not yet
+    counted as a day; '' while that is unknown."""
+    since = _num(_beat(ctx, "setup_since"))
+    days = _setup_days(ctx, since) if since is not None else {}
+    if not days:
+        return ""
+    today = _local(ctx.now, ctx.zone).date()
+    over = [made for day, made in days.items() if day < today]
+    text = f"so far {_smoney(math.fsum(days.values()))}"
+    if over:
+        text += (f" · today {_smoney(days.get(today, 0.0))} · {sum(made > 0 for made in over)} of {len(over)} "
+                 f"day{'s' if len(over) != 1 else ''} up")
+    return f"all books {text}" if _chart_books(ctx) != _trading_books(ctx) else text
+
+
 def _caption(ctx: SimpleNamespace) -> str:
     dt = _local(ctx.now, ctx.zone)
     lines = [f"<b>{TITLE}</b> · " + (f"{dt:%a %b} {dt.day} {dt:%H:%M %Z}" if dt else "time unknown")]
@@ -688,18 +744,26 @@ def _caption(ctx: SimpleNamespace) -> str:
             prices.append(f"{_esc(sym, 8)} {price_label(sym, px)}")
     if prices:
         lines.append(" · ".join(prices))
+    drawn = "base"
     try:
         if ctx.store is not None and ctx.pcfg is not None and not ctx.disabled:
-            pieces = _by_book(ctx).get("base", [])
-            midnight = _midnight(ctx.now, ctx.zone)
-            today = math.fsum(_num(p.net) or 0.0 for p in pieces if _between(p.closed_at, midnight, ctx.now))
-            lines.append(f"Base equity {_money(_equity(ctx))} · today {_smoney(today)}")
+            books = _chart_books(ctx)
+            if books == ["base"]:
+                pieces = _by_book(ctx).get("base", [])
+                midnight = _midnight(ctx.now, ctx.zone)
+                today = math.fsum(_num(p.net) or 0.0 for p in pieces if _between(p.closed_at, midnight, ctx.now))
+                lines.append(f"Base equity {_money(_equity(ctx))} · today {_smoney(today)}")
+            else:
+                drawn = "long-hold" if set(books) <= set(BOOK_TITLES) else ", ".join(_esc(b, 24) for b in books)
+                name, so_far = _esc(_beat(ctx, "setup"), 40), _so_far(ctx)
+                lines.append(" · ".join(x for x in (f"Setup {name}" if name else "", so_far) if x) or "Setup n/a")
     except Exception:
         pass
     rep = (ctx.pcfg or {}).get("report") or {}
     tf, hours = rep.get("chart_tf"), _num(rep.get("chart_hours"))
     if tf in TF_SECONDS and hours:
-        lines.append(f"<i>{tf} candles, last {hours:g}h · base entries and exits · 7-day equity by book</i>")
+        window = f"{hours / 24:g} days" if hours >= 48 and hours % 24 == 0 else f"{hours:g}h"
+        lines.append(f"<i>{tf} candles, last {window} · {drawn} entries and exits · 7-day equity by book</i>")
     text = "\n".join(lines)
     while len(text) > CAPTION_LIMIT and len(lines) > 1:
         lines.pop()
@@ -708,12 +772,15 @@ def _caption(ctx: SimpleNamespace) -> str:
 
 
 def _chart_symbols(ctx: SimpleNamespace) -> list[str]:
-    """Up to six symbols for the phone chart: open base positions first, then the configured order."""
+    """Up to six symbols for the phone chart: the coins its books hold, the newest trade first, then the
+    configured order."""
     ordered = _symbols(ctx)
     held: list[str] = []
-    if ctx.store is not None:
+    if ctx.store is not None and ctx.pcfg is not None:
         try:
-            held = [p.symbol for p in ctx.store.positions("base") if isinstance(getattr(p, "symbol", None), str)]
+            books = _chart_books(ctx)
+            open_now = sorted((p for p in _all_positions(ctx) if p.variant in books), key=lambda p: -p.opened_at)
+            held = [p.symbol for p in open_now if isinstance(p.symbol, str)]
         except Exception:
             held = []
     picked: list[str] = []
@@ -726,17 +793,23 @@ def _chart_symbols(ctx: SimpleNamespace) -> list[str]:
 
 
 def _short_blocks(ctx: SimpleNamespace) -> list[str]:
-    """The hourly Telegram text: book, positions, last hour, one line per perp, and a stale warning."""
+    """The hourly Telegram text: the running setup, its books, one line per perp, and a stale warning. Base
+    leads with its open trades and the hour's closes; while it opens nothing new, the other books do."""
     if ctx.perps_error:
         return [f"Perps unavailable: {_esc(ctx.perps_error, 200)}"]
     if ctx.disabled:
         return ["Perps disabled in config.yaml: no paper trading and no chart."]
     if ctx.store is None:
         return [f"Perps unavailable: {_esc(ctx.store_error, 200)}"]
-    blocks = [_guard("Book", _short_book, ctx), _guard("Open", _short_open, ctx),
-              _guard("Last hour", _short_closed, ctx)]
-    for book in _sent_books(ctx):
-        blocks.append(_guard(_book_title(book), lambda c, b=book: _short_other(c, b), ctx))
+    blocks = [_guard("Setup", _short_setup, ctx)]
+    others = [_guard(_book_title(book), lambda c, b=book: _short_other(c, b), ctx) for book in _sent_books(ctx)]
+    if _opens(ctx, "base"):
+        blocks += [_guard("Book", _short_book, ctx), _guard("Open", _short_open, ctx),
+                   _guard("Last hour", _short_closed, ctx), *others]
+    else:
+        blocks += [*others, _guard("Short-term trades", _short_off, ctx)]
+        closed = _guard("Last hour", _short_closed, ctx)
+        blocks += [closed] if "\n" in closed else []
     blocks.append(_guard("Market", _short_market, ctx))
     if not ctx.perps_healthy:
         blocks.append(_esc(_perps_beat(ctx), 160))
@@ -744,6 +817,21 @@ def _short_blocks(ctx: SimpleNamespace) -> list[str]:
     if event:
         blocks.append(event)
     return blocks
+
+
+def _short_setup(ctx: SimpleNamespace) -> str:
+    """Which settings trade, since when, on which code and what they have made: what the engine's heartbeat
+    says of itself, so the owner never has to guess which version the machine runs."""
+    name, version, since = _esc(_beat(ctx, "setup"), 40), _ascii(_beat(ctx, "version"), 7), _num(_beat(ctx, "setup_since"))
+    facts = [f"since {_stamp(since, ctx.zone)}"] if since is not None else []
+    facts += [f"version {html.escape(version)}"] if version else []
+    lines = [text[0].upper() + text[1:] for text in (" · ".join(facts), _so_far(ctx)) if text]
+    return "\n".join([f"<b>Setup {name}</b>", *lines] if name else lines)
+
+
+def _short_off(ctx: SimpleNamespace) -> str:
+    """The base book while it opens nothing new: one line, and the trades it still holds until they close."""
+    return "\n".join(["<b>Short-term trades</b> · off, no new ones", *_short_open(ctx).split("\n")[1:]])
 
 
 def _short_book(ctx: SimpleNamespace) -> str:
@@ -791,14 +879,15 @@ def _sent_books(ctx: SimpleNamespace) -> list[str]:
 
 
 def _book_title(book: str) -> str:
-    return _BOOK_TITLES.get(book) or _clean(book, 24).capitalize()
+    return BOOK_TITLES.get(book) or _clean(book, 24).capitalize()
 
 
 def _short_other(ctx: SimpleNamespace, book: str) -> str:
     """Long holds · equity $1,085.00 · 2 open · closed so far +$12.40, then one line per open trade with
     how long it has been open: the trades of this book run for days, so the hour's closes say little."""
     positions = [p for p in _all_positions(ctx) if p.variant == book]
-    lines = [f"<b>{_esc(_book_title(book), 24)}</b> · equity {_money(_equity(ctx, book))} · "
+    off = "" if _opens(ctx, book) else "off, no new ones · "
+    lines = [f"<b>{_esc(_book_title(book), 24)}</b> · {off}equity {_money(_equity(ctx, book))} · "
              f"{len(positions) or 'none'} open · closed so far {_smoney(ctx.store.realized(book))}"]
     for p in positions[:8]:
         side = p.side if p.side in ("long", "short") else "?"
@@ -881,8 +970,9 @@ def _short_event(ctx: SimpleNamespace) -> str:
 
 
 def _chart(ctx: SimpleNamespace) -> bytes | None:
-    """The picture per 6.17: chart_tf bars of every symbol, the base book's trades and positions, and
-    7 days of every book's equity. None when charts are off, perps are off or nothing could be drawn."""
+    """The picture per 6.17: chart_tf bars, the base book's trades and positions, and 7 days of every book's
+    equity; while base opens nothing new, the same for the books that do. None when charts are off, perps are
+    off or nothing could be drawn."""
     if ctx.pcfg is None or ctx.disabled or ctx.store is None:
         return None
     rep = ctx.pcfg.get("report") or {}
@@ -895,13 +985,14 @@ def _chart(ctx: SimpleNamespace) -> bytes | None:
     since = ctx.now - 3600.0 * hours - 250 * TF_SECONDS[tf]
     try:
         bars = {sym: ctx.store.bars(sym, tf, since=since) for sym in _chart_symbols(ctx)}
-        trades = ctx.store.trades("base", since=since)
-        positions = ctx.store.positions("base")
+        books = _chart_books(ctx)
+        trades = [t for book in books for t in ctx.store.trades(book, since=since)]
+        positions = [p for p in _all_positions(ctx) if p.variant in books]
         equity = {}
-        for book in _book_names(ctx):
+        for book in _book_names(ctx) if books == ["base"] else books:
             series = ctx.store.equity_series(book, since=ctx.now - 7 * 86400)
             if series:
-                equity[book] = series
+                equity[BOOK_TITLES.get(book, book)] = series
         # the chart stamps the Pacific time in its own corner, so the title does not say it twice
         png = desk_chart(bars, trades, positions, equity, ctx.now, ctx.tz_name, TITLE, hours=hours)
     except Exception as exc:

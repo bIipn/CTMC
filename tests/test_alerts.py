@@ -588,6 +588,14 @@ def test_trade_alert_close_matches_the_spec_example():
         "✅ CLOSED SOL long +$18.40 (+1.9R) · trailing stop · held 2h10m"
 
 
+@pytest.mark.parametrize("book, title", [("swing", "Long holds"), ("swing1h", "Long holds 1h")])
+def test_a_ping_calls_the_long_hold_books_what_the_hourly_text_calls_them(book, title):
+    assert trade_alert("open", book, position()) == \
+        f"🟢 LONG SOL 10x · {title} · entry 187.42 · stop 184.90 (-$9.80) · liq 170.10"
+    assert trade_alert("close", book, closed()) == \
+        f"✅ CLOSED SOL long · {title} · +$18.40 (+1.9R) · trailing stop · held 2h10m"
+
+
 def test_trade_alert_prices_follow_the_desk_rules():
     btc = position(symbol="BTC", side="short", entry=97_250.4, stop=97_775.0, liq_price=101_830.6, leverage=20,
                    r_usd=15.0)

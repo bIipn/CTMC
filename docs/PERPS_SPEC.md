@@ -285,6 +285,30 @@ swing1h` (`setups/README.md`).
 PUMP. Before, a backtest that reached into 2025 seeded PUMP's daily and 4h history with another token's bars.
 Nothing changes for the live engine, which never reads these files, or for backtests that start in 2026.
 
+**Revision 2.12** (December 2026) lets the desk say which settings run and what they have made. No default changes
+how it trades.
+- `setup` (`""`) names the settings of config.yaml, as `setups/README.md` does. The engine keeps kv `perps_setups`
+  (6.21) and its heartbeat carries `setup` and `setup_since`: when these settings first ran, across restarts and new
+  code under the same name; settings without a name start over with each version.
+- `open_books` (`null` = every book) lists the books that may open trades. A book left out decides nothing
+  (`Book.opens` is False: `decide_all` passes it over, without a journal row, a re-entry or a replayed skip) and
+  finishes the trades it holds as before: stops, trails, time limits and funding go on. `[]` pauses every book. A
+  backtest follows it too, except for books it is asked for by name.
+- `stats.by_day` and `equity_at` (6.13) and `paper.paper_refills` give a book day by day: positions closed, won and
+  their net, the account at the end of the day, and what it moved, open trades counted and added paper money left
+  out. `perps report` prints it for base and the books of `alerts.trade_books`, with the days up and each refill of
+  the window; `perps status` prints the setup's line and marks a book that opens nothing new.
+- The hourly text (6.20) opens with the setup: its name, since when and on which version it runs, and what the
+  books it reports made together so far, today, and on how many of the full days before. While base is left out of
+  `open_books`, the other books come first, base is one line ("Short-term trades · off, no new ones") with the
+  trades it still holds, the hour's closes show only when there are some, and the caption and the picture show the
+  books that do trade.
+- `models.BOOK_TITLES` calls `swing` "Long holds" and `swing1h` "Long holds 1h" in pings, text and picture alike.
+- The picture (6.17) writes open positions on each panel's title row instead of over the candles, its panels are
+  taller, and its price scale never crowds.
+- The deploy workflow prints the VM's paper results after each deploy: what runs now, the replaced setup from its
+  deploy to this one (the perps container's creation time), and the last 30 days.
+
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
 feeds, news, polymarket, history (amend), charts (built). Phases 0 and 1 are done and verified
@@ -418,7 +442,9 @@ Validation also rejects:
   a two-item list with `2 <= fast < slow`;
 - list settings (`kinds`, `allowed_regimes`, `ignore_blockers`, `sources`) that hold anything but
   distinct names from their fixed list (a nested list or mapping is refused with the same `ValueError`,
-  never a crash), and an `alerts.trade_books` entry that is not a book name;
+  never a crash), and an `alerts.trade_books` or `open_books` entry that is not a book name (for `open_books`,
+  also a book the configuration removed);
+- a `setup` that is not one line of at most 40 printable characters without spaces around it;
 - a `risk.risk_by_score` that is not a list of `[min score, loss cap]` rows ascending by score;
 - `regime.chop_er >= regime.trend_er` (one efficiency ratio would read as chop and as trend) and
   `regime.range_adx > regime.trend_adx`;
@@ -1812,7 +1838,8 @@ order and timing of the calls.
 - `decide_all(books, setups, snaps, now, symbols)`: per book, sort the boundary's setups by (score
   descending, `room_r` for the book's basis descending, index in `symbols`, long before short, kind
   order breakout > pullback > reclaim > donchian, then the symbol and the trigger id) and call `consider`
-  in that order, so the best setups get the slots and pending entries count against the limits. A score
+  in that order, so the best setups get the slots and pending entries count against the limits. A book left out
+  of `open_books` (`Book.opens` False) is passed over: no entry, no re-entry, no journal row. A score
   that is not a finite number, or a `room_r` that is None or NaN, sorts last (as minus infinity); open sky
   (`room_r` = `inf`) sorts first. The order never depends on which symbol's data arrived first. A setup
   whose symbol has no snapshot in `snaps` is journaled with `note_skip(symbol, now, "price_unknown",
@@ -2238,11 +2265,22 @@ def attribution(outcomes: Sequence[ShadowOutcome]) -> dict
 def compare(book: Sequence[ClosedTrade], base: Sequence[ClosedTrade], level: float = 0.95) -> dict
 def verdict(summary: dict) -> str            # "too early to tell" | "judged"
 def equity_curve(trades: Sequence[ClosedTrade], starting_equity: float) -> list[tuple[float, float]]
+def equity_at(ts: float, equity_series: Sequence[tuple[float, float]] | None, trades: Sequence[ClosedTrade],
+              starting_equity: float, added: Sequence[tuple[float, float]] = ()) -> tuple[float, float]
+def by_day(trades: Sequence[ClosedTrade], tz: str, equity_series: Sequence[tuple[float, float]] | None = None,
+           added: Sequence[tuple[float, float]] = (), start: tuple[float, float] | None = None) -> list[dict]
 def slippage_stress(trades: Sequence[ClosedTrade], costs: dict,
                     mults: Sequence[float] = (1.5, 2.0)) -> dict[float, float]   # mult -> net
 EXIT_BOOKS = frozenset({"stop5m", "retest", "no_be", "quick", "ride", "scale", "flat_events"})
 ```
 
+- `by_day`: one row per local day (midnight to midnight in `tz`) on which a position closed or the equity was
+  sampled, oldest first: `day` (a date), `closed`, `wins` and `net` (finished positions by their closing time, after
+  costs), `equity` (the day's last sample) and `change` (what it moved since the last sample before that day, so open
+  trades count, less the paper money in `added`: `(time, dollars)` from `paper.paper_refills`). The first day moves
+  from `start`, a `(time, equity)` that `equity_at` works out: the last sample up to a time, else the starting equity
+  plus the results closed and the paper money added by then. `equity` and `change` are None on a day without a
+  sample.
 - `slippage_stress`: the net if slippage were `mult` times the model, `net - (mult - 1) x slip_usd`.
   The entry part counts once per position, on the whole position: `notional x entry_slippage_bps / 1e4`
   with the planned notional the broker keeps in `meta["notional"]` (the whole quantity times the entry
@@ -2817,21 +2855,25 @@ when drawing raises (logged); the caller then sends its text without a picture.
   or a time after `now`, is dropped; `h` and `l` are widened to cover `o` and `c`; one bar is kept per open
   time. The candle width is the median spacing of the last 60 bars (60 s to 1 day). A panel without a bar in
   the window says "SOL: no bars in the last 24 h (n/a)".
-- Panel title: `SOL 15m · 187.42 · +1.25% 24h` (last close, change from the window's first open, hours
-  shown). The last close also sits in a tag right of the plot, green when the last bar closed up, red when
-  it closed down.
+- Panels are laid out in pixels: `TITLE_GAP_PX` (56) between two candle panels, room for one title row, and
+  `PANEL_GAP_PX` (105) under the last one for its times and the equity panel's title; candle panels share what is
+  left with the equity panel 3 to 2. Six panels are about 148 px tall each.
+- Panel title: `SOL 15m · 187.42 · +1.25% 24h` (last close, change from the window's first open, and the hours
+  shown, in days from two days on: `7d`). The last close also sits in a tag right of the plot, green when the last
+  bar closed up, red when it closed down; the price range widens just enough (`TAG_HALF_PX`) to keep the tag beside
+  its own panel.
 - `marks()`: entries (▲ long / ▼ short) of the trades and open positions opened inside the window, once per
   position however many pieces repeat it; exits (✕) of the trades closed inside the window, green when
   `net >= 0`, red when below, grey when `net` is not a number; and, for each open position of the symbol,
-  dashed lines at its entry and stop. Their labels (`long entry 187.42`, `stop 184.90`) sit in opaque boxes
-  flush with the panel's left edge, each on the far side of its line from the other line (with no stop:
-  above the entry of a long, below the entry of a short). When the panel is more than three label heights
-  tall, its price range widens just enough to keep the labels inside it.
-- Price scale, on the right: three to five levels, none within 12 px of a panel edge, preferring levels
-  60 px apart, then a round step (1, 2, 2.5 or 5 x 10^k) over a finer one (1.5, 3, 4, 6 or 8), then four
-  labels; never closer than 40 px unless nothing else fits; matplotlib's own three steps when no step
-  fits. A level within 24 pt of the last-price tag has no label (its gridline stays): the tag shows that
-  price.
+  dashed lines at its entry and stop.
+- No text stands on a candle: an open position is written at the right end of its panel's title row, level with
+  the title and ending under the date (`PAGE_RIGHT`), each part in its line's color: `long 187.42 · stop 184.90`. A
+  second book's position in the coin follows it; a third is counted, `+1`.
+- Price scale, on the right: three to five levels at least 40 px apart, none within 12 px of a panel edge,
+  preferring levels 60 px apart, then a round step (1, 2, 2.5 or 5 x 10^k) over a finer one (1.5, 3, 4, 6 or 8),
+  then four labels. A panel too short for three such levels gets two or one, never a crowd; matplotlib's own three
+  steps when no step fits. A level within 24 pt of the last-price tag has no label (its gridline stays): the tag
+  shows that price.
 - Legend at the top: EMA20, EMA50, long entry, short entry, exit win, exit loss, open entry, stop. The
   title, cleaned and at most 60 characters, at the top left; the time of `now` at the top right as
   `Fri Dec 18 10:00 PST`.
@@ -2850,7 +2892,10 @@ when drawing raises (logged); the caller then sends its text without a picture.
 - The desk passes `hours = report.chart_hours`, the title `CTMC Desk · Paper` (the corner already gives the
   time), the `base` book's stored pieces (`store.trades("base", since)`) and its open positions, the
   `chart_tf` bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]` (the extra bars warm the
-  EMAs), and every configured book's equity samples of the last 7 days.
+  EMAs), and every configured book's equity samples of the last 7 days, each under its title
+  (`models.BOOK_TITLES`). While base is left out of `open_books`, the reported books that may open trades take its
+  place, and the equity panel shows those alone. Coins with an open trade come first, the newest trade's coin
+  before the others.
 
 ### 6.18 backtest.py
 
@@ -3171,7 +3216,7 @@ _sleep = time.sleep      # the one retry_after wait in deliver_text; tests repla
   liq 170.10` (🔴 for a short). A close, from the combined ClosedTrade row (piece 0): `✅ CLOSED SOL long
   +$18.40 (+1.9R) · trailing stop · held 2h10m`; a book other than `base` is named, `✅ CLOSED SOL long ·
   ride · +$18.40 (+1.9R) · trailing stop · held 2h10m`, so a second book's closes are never taken for the
-  main book's. A row with `partial` true reads `✂️ PARTIAL`, never `CLOSED`. The icon follows
+  main book's; a book with a title in `models.BOOK_TITLES` goes by it, `🟢 LONG SOL 2x · Long holds · ...`. A row with `partial` true reads `✂️ PARTIAL`, never `CLOSED`. The icon follows
   `ClosedTrade.outcome`: ⚪ scratch, ✅ win, ❌ loss. Exit words: `stop_initial` stop loss, `stop_breakeven`
   breakeven stop, `stop_trail` trailing stop, `trend_flip` trend-flip stop, `take_profit` take profit,
   `partial` partial target, `time` time stop, `event` flattened before news, `liquidation` liquidated,
@@ -3228,12 +3273,14 @@ _sleep = time.sleep      # deliver's 1.1 s spacing and its retry_after wait; tes
 - Chart: section 6.17, drawn only when `report.chart` is true, from `store.bars(chart_tf)` (the engine
   saves every closed bar), with `hours = report.chart_hours`, the `base` book's stored pieces and open
   positions, the bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]`, and every configured
-  book's equity of the last 7 days. Without a picture, the Perps part ends with an italic note such as
+  book's equity of the last 7 days (6.17 says what changes while base is left out of `open_books`). Without a picture, the Perps part ends with an italic note such as
   `Chart unavailable: nothing to draw yet, or matplotlib is missing.`
 - Caption: `<b>CTMC Desk · Paper</b> · Fri Dec 18 10:00 PST`, the last heartbeat's prices (`BTC 98,530 ·
   ETH 3,372.00 · SOL 195.62`), `Base equity $1,012.40 · today +$12.40`, and `<i>15m candles, last 24h ·
   base entries and exits · 7-day equity by book</i>`; lines are dropped from the end until it fits 1000
-  characters.
+  characters. A window of two or more whole days is written in days. While base is left out of `open_books`, the
+  equity line is the setup's (`Setup <name> · so far +$70.00 · today +$50.00 · 1 of 2 days up`) and
+  the last line names the long-hold entries and exits.
 - A watchlist coin is a **mover** when `|h1| >= report.mover_h1_pct` or `|h24| >= report.mover_h24_pct`
   (percent, inclusive).
 - Message layout. Each part starts a new message. Blocks inside a part are separated by a blank line and
@@ -3619,7 +3666,8 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
 
 ```json
 {"ts": 0, "version": "abc1234", "started_at": 0, "paper": true, "disabled": false, "venue": "hyperliquid",
- "books": {"base": {"equity": 0, "open": 0, "open_risk": 0, "day_net": 0, "paused": "", "trades": 0}},
+ "setup": "06 · Two speeds", "setup_since": 0,
+ "books": {"base": {"equity": 0, "open": 0, "open_risk": 0, "day_net": 0, "paused": "", "trades": 0, "opens": true}},
  "market": {"BTC": {"price": 0, "chg_1h": 0, "chg_24h": 0,
                     "trends": {"1w": 1, "1d": 1, "4h": 0, "1h": -1, "15m": null},
                     "funding_8h": 0, "oi_chg_1h": 0, "buy_ratio_1h": 0, "volume_z": 0, "regime": "trend",
@@ -3653,6 +3701,9 @@ stops for the size of the step. `loop_lag_ms` is null until the loop has measure
   `funding_8h` is the settled rate, else the rate accruing now); no keys are fixed for them yet, and the
   desk shows none of them.
 - **What the desk and the alerts need from the engine** (6.19, 6.20), besides the heartbeat:
+  - kv `perps_setups`: a JSON list of `{"name", "version", "since"}`, oldest first, the last 50: a row is added at a
+    start when `setup` or the version differs from the last row's. `setup_since` in the heartbeat is worked out
+    from it, and the desk reads only the heartbeat.
   - kv `perps_starts`: a JSON list of start times in epoch seconds, oldest first; each start appends one
     and the list keeps the last 50 (the desk also reads `{"ts": ...}` items). While fewer than 50 are
     kept, the desk takes the oldest as the first start ever, not a restart.

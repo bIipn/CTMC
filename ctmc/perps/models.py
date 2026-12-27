@@ -75,6 +75,8 @@ SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "
 # The long-hold kinds and the bars each one reads: its window, its ATR and its one stop basis. A kind's
 # settings are strategy.<kind>_lookback and strategy.<kind>_stop_atr.
 SWING_TFS: dict[str, str] = {"swing": "4h", "swing1h": "1h"}
+# What Telegram calls a book, in the hourly text, in a trade's ping and in the picture; the others go by name.
+BOOK_TITLES: dict[str, str] = {"swing": "Long holds", "swing1h": "Long holds 1h"}
 # What a stop rests on. A setup carries a stop for each basis its kind has: 15m and 5m structure for the
 # intraday kinds, a multiple of ATR(4h) for swing and of ATR(1h) for swing1h.
 STOP_BASES: tuple[str, ...] = ("15m", "5m", "4h", "1h")

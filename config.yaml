@@ -361,6 +361,11 @@ monitor:
 # Secrets never go here: the Telegram settings come from ctmc.env / .env.
 perps:
   enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
+  setup: "06 · Two speeds"     # the name Telegram and the reports give these settings (setups/README.md)
+  # Every book may open trades. To let only some of them, name those here, for example the long holds alone:
+  #   open_books: [swing, swing1h]
+  # The others then open nothing new, and a trade one of them still holds keeps its stop and its exits until it
+  # closes. [] pauses every book the same way.
   decision_tf: 1m              # look for a long or short every time a 1-minute candle closes
   risk:
     # Every trade puts down $100 of paper margin. The desk then picks the highest leverage the venue

@@ -7,6 +7,7 @@ not only that some PNG came out.
 from __future__ import annotations
 
 import ast
+import itertools
 import math
 import os
 import re
@@ -263,57 +264,116 @@ def test_the_price_scale_does_not_count_the_level_under_the_last_price_tag():
     assert len(shown) >= 3 and len(ticks) - len(shown) <= 1
 
 
-@pytest.mark.parametrize("side, entry, stop", [("short", 3300.0, 3307.0), ("long", 3300.0, 3293.0),
-                                               ("short", 3325.0, 3360.0), ("long", 3275.0, 3240.0)])
-def test_position_labels_sit_outside_their_lines_inside_the_panel_and_never_overlap(side, entry, stop):
-    fig = figure({"ETH": candles(3300.0, 120)}, [], [position("ETH", side, NOW - 3600, entry, stop)], {}, NOW, TZ,
+def position_texts(ax) -> list:
+    return [t for t in ax.texts if t.get_gid() == "position:text"]
+
+
+def shown_texts(fig) -> dict[str, object]:
+    """Every text a reader sees, by where it stands: its box in pixels (tick labels outside the view left out)."""
+    from matplotlib.text import Text
+    renderer = fig.canvas.get_renderer()
+    out = {}
+    hidden = set()
+    for ax in fig.axes:
+        for axis, (lo, hi), k in ((ax.xaxis, ax.get_xlim(), 0), (ax.yaxis, ax.get_ylim(), 1)):
+            for lab in axis.get_majorticklabels() + axis.get_minorticklabels():
+                if not lab.get_visible() or not lo - 1e-9 <= lab.get_position()[k] <= hi + 1e-9:
+                    hidden.add(id(lab))
+    for n, t in enumerate(fig.findobj(Text)):
+        if t.get_visible() and t.get_text().strip() and id(t) not in hidden:
+            out[f"{n}: {t.get_text()}"] = t.get_window_extent(renderer)
+    return out
+
+
+def test_an_open_position_is_named_on_its_panels_title_row_in_its_lines_colors():
+    """Entry and stop used to be printed inside the panel, over the oldest candles and, in a short panel, over the
+    coin's own title. They stand right of the title now, so no text covers a candle."""
+    fig = figure({"ETH": candles(3300.0, 120)}, [], [position("ETH", "short", NOW - 3600, 3300.0, 3341.0)], {}, NOW,
+                 TZ, "Desk")
+    ax = panel(fig, "panel:ETH")
+    renderer = fig.canvas.get_renderer()
+    entry, stop = sorted(position_texts(ax), key=lambda t: t.get_window_extent(renderer).x0)
+    assert (entry.get_text().strip(" ·"), stop.get_text().strip(" ·")) == ("short 3,300.00", "stop 3,341.00")
+    assert (entry.get_color(), stop.get_color()) == (charts.ENTRY_LINE, charts.STOP_LINE)
+    frame, title = ax.get_window_extent(renderer), ax._left_title.get_window_extent(renderer)
+    a, b = entry.get_window_extent(renderer), stop.get_window_extent(renderer)
+    assert title.x1 + 12 <= a.x0 and a.x1 <= b.x0 + 1
+    assert all(frame.y1 <= box.y0 and box.y1 <= title.y1 + 2 for box in (a, b))      # beside the title, not under it
+    (stamp,) = [t for t in fig.texts if "PST" in t.get_text()]
+    assert b.x1 == pytest.approx(stamp.get_window_extent(renderer).x1, abs=2)        # flush with the date above
+
+
+def test_an_entry_without_a_usable_stop_is_named_without_one():
+    """A damaged stop (0) draws no stop line and prints no stop."""
+    fig = figure({"ETH": candles(3300.0, 120)}, [], [position("ETH", "long", NOW - 3600, 3300.0, 0.0)], {}, NOW, TZ,
                  "Desk")
     ax = panel(fig, "panel:ETH")
+    assert not drawn(ax, "position:stop")
+    assert [t.get_text() for t in position_texts(ax)] == ["long 3,300.00"]
+
+
+def test_a_coin_held_more_than_twice_names_two_positions_and_counts_the_rest():
+    held = [position("ETH", "long", NOW - 3600 * k, 3300.0 + k, 3240.0 + k) for k in (3, 2, 1)]
+    ax = panel(figure({"ETH": candles(3300.0, 120)}, [], held, {}, NOW, TZ, "Desk"), "panel:ETH")
+    texts = " ".join(t.get_text() for t in position_texts(ax))
+    assert "3,303.00" in texts and "3,302.00" in texts and "3,301.00" not in texts and "+1" in texts
+    assert len(drawn(ax, "position:entry")) == 3                             # every line is still drawn
+
+
+def week_of_two_books():
+    """Six coins over a week of 1h candles, each held by both long-hold books, with the longest labels there are."""
+    bases = {"FARTCOIN": 0.31234, "kPEPE": 0.012345, "TRUMP": 0.7507, "HYPE": 69.518, "BTC": 105324.0, "ETH": 3300.0}
+    bars = {sym: candles(px, 240, tf=3600) for sym, px in bases.items()}
+    held = [position(sym, "short", NOW - k * 7200, px * (1 + 0.002 * k), px * (1.05 + 0.002 * k))
+            for sym, px in bases.items() for k in (1, 2)]
+    books = {"Long holds": equity()["base"], "Long holds 1h": equity()["strict"]}
+    return bars, [], held, books
+
+
+@pytest.mark.parametrize("font", ["DejaVu Sans", None])                      # the image's font, and this machine's
+def test_no_text_covers_another_with_six_coins_held_by_two_books(font):
+    import matplotlib
+    with matplotlib.rc_context({"font.family": [font]} if font else {}):
+        fig = figure(*week_of_two_books(), NOW, TZ, "CTMC Desk · Paper", hours=168)
+        boxes = shown_texts(fig)
+    assert sum("stop 0.0" in text for text in boxes) == 2                    # both kPEPE stops are in the picture
+    clashes = [(a, b) for (a, x), (b, y) in itertools.combinations(boxes.items(), 2)
+               if x.padded(-1).overlaps(y.padded(-1))]                       # pieces of one row may touch
+    assert not clashes
+    assert all(0 <= box.x0 and box.x1 <= 1280 and 0 <= box.y0 and box.y1 <= 1600 for box in boxes.values())
+
+
+def test_six_panels_use_the_page_for_candles_not_for_gaps():
+    fig = figure(*week_of_two_books(), NOW, TZ, "Desk", hours=168)
     renderer = fig.canvas.get_renderer()
-    (entry_tag,) = [t for t in ax.texts if " entry " in t.get_text()]
-    (stop_tag,) = [t for t in ax.texts if t.get_text().startswith("stop ")]
-    a, b = (t.get_bbox_patch().get_window_extent(renderer) for t in (entry_tag, stop_tag))
-    assert not a.overlaps(b)
-    y = lambda v: ax.transData.transform((0, v))[1]                       # noqa: E731
-    if stop > entry:                         # each label on the far side of its line from the other line
-        assert b.y0 >= y(stop) - 1 and a.y1 <= y(entry) + 1
-    else:
-        assert a.y0 >= y(entry) - 1 and b.y1 <= y(stop) + 1
-    frame = ax.get_window_extent(renderer)
-    assert frame.y0 <= min(a.y0, b.y0) and max(a.y1, b.y1) <= frame.y1     # never over the title or the times
-    assert all(abs(box.x0 - frame.x0) <= 2 for box in (a, b))      # flush left: no EMA peeks out beside a label
-    assert entry_tag.get_bbox_patch().get_alpha() in (None, 1)               # opaque: no line shows through
+    frames = [ax.get_window_extent(renderer) for ax in fig.axes]
+    assert len(frames) == 7 and all(frame.height >= 140 for frame in frames[:6])     # was 107 px with 105 px gaps
+    for ax in fig.axes[:6]:
+        ys = sorted(label.get_window_extent(renderer).y0 for label in price_labels(ax))
+        assert ys and all(b - a >= charts.SCALE_MIN_PX for a, b in zip(ys, ys[1:])), ax.get_gid()
 
 
-@pytest.mark.parametrize("side, entry, stop", [("short", 3300.0, 3420.0), ("long", 3300.0, 3180.0)])
-def test_a_stop_beyond_every_candle_keeps_its_label_inside_a_short_panel(side, entry, stop):
-    """Three symbols leave short panels whose own margin is smaller than a label: the range widens so the
-    stop's label, drawn beyond its line, stays off the times and the next panel's title."""
-    bars = {"BTC": candles(97000.0, 120), "ETH": candles(3300.0, 120), "SOL": candles(187.0, 120)}
-    fig = figure(bars, [], [position("ETH", side, NOW - 3600, entry, stop)], equity(), NOW, TZ, "Desk")
-    ax = panel(fig, "panel:ETH")
+@pytest.mark.parametrize("last", [1.03, 0.97])
+def test_the_last_price_tag_stays_beside_its_own_panel(last):
+    """A close at the week's high or low used to push its tag out of the panel, into the title row's height."""
+    bars = week_of_two_books()[0]
+    for sym, series in bars.items():
+        px = series[-1].c * last
+        series[-1] = Bar(series[-1].t, series[-1].o, max(series[-1].o, px), min(series[-1].o, px), px, 100.0, 40.0, 10)
+    fig = figure(bars, [], [], {}, NOW, TZ, "Desk", hours=168)
     renderer = fig.canvas.get_renderer()
-    frame = ax.get_window_extent(renderer)
-    tags = [t for t in ax.texts if " entry " in t.get_text() or t.get_text().startswith("stop ")]
-    boxes = [t.get_bbox_patch().get_window_extent(renderer) for t in tags]
-    assert len(boxes) == 2 and not boxes[0].overlaps(boxes[1])
-    assert all(frame.y0 <= box.y0 and box.y1 <= frame.y1 for box in boxes)
+    for sym in bars:
+        ax = panel(fig, f"panel:{sym}")
+        (tag,) = [t for t in ax.texts if t.get_gid() == "last-price"]
+        box, frame = tag.get_bbox_patch().get_window_extent(renderer), ax.get_window_extent(renderer)
+        assert frame.y0 - 1 <= box.y0 and box.y1 <= frame.y1 + 1, sym
 
 
-@pytest.mark.parametrize("side", ["long", "short"])
-def test_an_entry_without_a_usable_stop_is_labelled_on_its_profit_side(side):
-    """A damaged stop (0) draws no stop line or label; the entry's label goes where the trade wants price."""
-    fig = figure({"ETH": candles(3300.0, 120)}, [], [position("ETH", side, NOW - 3600, 3300.0, 0.0)], {}, NOW, TZ,
-                 "Desk")
-    ax = panel(fig, "panel:ETH")
-    renderer = fig.canvas.get_renderer()
-    assert not drawn(ax, "position:stop") and not [t for t in ax.texts if t.get_text().startswith("stop ")]
-    (tag,) = [t for t in ax.texts if " entry " in t.get_text()]
-    box = tag.get_bbox_patch().get_window_extent(renderer)
-    y = ax.transData.transform((0, 3300.0))[1]
-    assert box.y0 >= y - 1 if side == "long" else box.y1 <= y + 1
-    frame = ax.get_window_extent(renderer)
-    assert frame.y0 <= box.y0 and box.y1 <= frame.y1
+@pytest.mark.parametrize("hours, tf, says", [(8, 300, "8h"), (24, 900, "24h"), (168, 3600, "7d"), (60, 3600, "2.5d")])
+def test_the_title_says_the_window_in_days_from_two_days_on(hours, tf, says):
+    fig = figure({"BTC": candles(97000.0, 700, tf=tf)}, [], [], {}, NOW, TZ, "Desk", hours=hours)
+    assert re.fullmatch(r"BTC \d+[mh] · [\d,]+ · [+-]\d+\.\d\d% " + re.escape(says),
+                        panel(fig, "panel:BTC").get_title(loc="left"))
 
 
 def test_a_symbol_without_recent_bars_gets_a_note_not_a_blank():
