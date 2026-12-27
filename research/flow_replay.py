@@ -4,11 +4,15 @@ ctmc/perps/flow_desk.py runs here as it runs on the VM: the same ranking, sizes,
 account. Only the world around it is replaced. The venue answers with the prices, volumes and funding of a moment
 of the past, the daily files end where they ended that morning, and the clock jumps from hour to hour.
 
-    python research/flow_replay.py --data ~/flow-history --out out [--hyperliquid DIR] [--gross 1 2 3]
+    python research/flow_replay.py --data ~/flow-history --out out [--hyperliquid DIR] [--older] [--gross 1 2 3]
 
-replays two worlds: every perp Binance ever listed, the dead ones included, since 2021; and, with DIR (the files
-of research/hl_history.py), what the bot trades: Hyperliquid's own list as it stood each day since August 2023,
-with its own volumes, leverage and funding.
+replays up to three worlds:
+  - every perp Binance ever listed, the dead ones included, since 2021;
+  - with DIR (the files of research/hl_history.py) what the bot trades: Hyperliquid's own list as it stood each day
+    since August 2023, with its own volumes, leverage and funding;
+  - with --older the years before there were perps enough to rank: Binance's spot coins from 2018 to 2020. They pay no
+    funding, so the ranking goes by their buyers alone, and nobody could have sold most of them short. The rules were
+    found on the years after 2020; these say whether they hold where nobody looked.
 
 The data is Binance's public archive (hourly candles with the dollars aggressive buyers spent, and the funding
 charged), read once and kept under --data. How it differs from the live account:
@@ -40,8 +44,9 @@ import tempfile
 import time
 import urllib.parse
 import zipfile
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -624,7 +629,8 @@ def save(out: Path, title: str, r: Replayed, note: str = "") -> None:
 # --- Binance's public archive ----------------------------------------------------------------------------------------
 
 BUCKET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"     # its storage, whose contents can be listed
-FILES = "data/futures/um"
+PERPS, SPOT = "data/futures/um", "data/spot"
+OLDER = ("2018-01-01", "2020-12-31")
 HOUR_MS = 3_600_000
 
 
@@ -646,15 +652,31 @@ def _ask(client: httpx.Client) -> Callable:
 
 
 class Archive:
-    """Every USDT perp's hourly candles and funding up to and including `last_day`, kept under `folder`."""
+    """A market's hourly candles, and the perps' funding, up to and including `last_day`, kept under `folder`."""
 
-    def __init__(self, folder: Path, last_day: int, get: Callable) -> None:
-        self.folder, self.last_day, self.get = Path(folder) / iso(last_day), last_day, get
+    def __init__(self, folder: Path, last_day: int, get: Callable, market: str = PERPS) -> None:
+        self.folder, self.last_day, self.get, self.market = Path(folder) / iso(last_day), last_day, get, market
         self.folder.mkdir(parents=True, exist_ok=True)
 
-    def names(self) -> list[str]:
-        found = self._list(f"{FILES}/monthly/klines/", delimiter="/")
-        return [m[1] for name in found if (m := re.fullmatch(r"([0-9A-Z]+)USDT", name.rstrip("/").rsplit("/", 1)[-1]))]
+    def names(self, quote: str = "USDT") -> list[str]:
+        """The coins with a contract or pair in `quote`."""
+        found = self._list(f"{self.market}/monthly/klines/", delimiter="/")
+        return [m[1] for name in found
+                if (m := re.fullmatch(rf"([0-9A-Z]+){quote}", name.rstrip("/").rsplit("/", 1)[-1]))]
+
+    def candles(self, ticker: str) -> list[tuple]:
+        """(hour, open, high, low, close, money traded, money aggressive buyers spent)."""
+        end = (self.last_day + 1) * 24
+        rows = [(int(r[0]) // HOUR_MS, *(float(r[i]) for i in (1, 2, 3, 4, 7, 10)))
+                for r in self._both("klines", ticker, "/1h")]
+        return [r for r in rows if r[0] < end]
+
+    def pair(self, ticker: str) -> list[list[float]]:
+        """The candles of a spot pair."""
+        kept = self.folder / f"{ticker}.npy"
+        if not kept.exists():
+            np.save(kept, np.array(self.candles(ticker), dtype=float).reshape(-1, 7))
+        return np.load(kept, allow_pickle=False).tolist()
 
     def coin(self, name: str) -> Coin | None:
         kept = self.folder / f"{name}.npz"
@@ -667,10 +689,7 @@ class Archive:
         return coin(rows.tolist(), funding) if len(rows) else None
 
     def _read(self, ticker: str) -> tuple[list, dict[int, float]]:
-        end = (self.last_day + 1) * 24
-        rows = [(int(r[0]) // HOUR_MS, *(float(r[i]) for i in (1, 2, 3, 4, 7, 10)))
-                for r in self._both("klines", ticker, "/1h")]
-        rows = [r for r in rows if r[0] < end]
+        rows, end = self.candles(ticker), (self.last_day + 1) * 24
         # calc_time is stamped a few milliseconds late
         paid = [(round(int(r[0]) / HOUR_MS), float(r[2])) for r in self._months("fundingRate", ticker, "")[0]]
         funding = {h: rate for h, rate in paid if h < end}
@@ -693,12 +712,13 @@ class Archive:
         return rows
 
     def _months(self, kind: str, ticker: str, tf: str) -> tuple[list[list[str]], str | None]:
-        names = self._list(f"{FILES}/monthly/{kind}/{ticker}{tf}/")
+        names = [name for name in self._list(f"{self.market}/monthly/{kind}/{ticker}{tf}/")
+                 if name[-11:-4] <= iso(self.last_day)[:7]]
         return [row for name in names for row in self._rows(name)], names[-1][-11:-4] if names else None
 
     def _days(self, kind: str, ticker: str, tf: str, after: str) -> list[list[str]]:
         """The daily files of the days after `after`."""
-        folder = f"{FILES}/daily/{kind}/{ticker}{tf}/"
+        folder = f"{self.market}/daily/{kind}/{ticker}{tf}/"
         names = self._list(folder, marker=f"{folder}{ticker}{tf.replace('/', '-')}-{after}.zip.CHECKSUM")
         return [row for name in names if name[-14:-4] <= iso(self.last_day) for row in self._rows(name)]
 
@@ -722,16 +742,59 @@ class Archive:
             return [row for row in csv.reader(io.TextIOWrapper(f, "utf-8")) if row and row[0][:1].isdigit()]
 
 
-def fetch(folder: Path, last_day: int, only: Collection[str] | None = None) -> dict[str, Coin]:
-    """Every coin of the archive that is crypto (not_crypto.txt names the others), or `only` some."""
+def not_crypto() -> set[str]:
     lines = Path(__file__).with_name("not_crypto.txt").read_text(encoding="utf-8").splitlines()
-    skip = {name for line in lines if not line.startswith("#") for name in line.split()}
-    with httpx.Client(timeout=40, limits=httpx.Limits(max_connections=32, max_keepalive_connections=32)) as client:
-        archive = Archive(folder, last_day, _ask(client))
-        names = [name for name in archive.names() if name not in skip and (only is None or name in only)]
-        with ThreadPoolExecutor(32) as pool:
-            found = dict(zip(names, pool.map(archive.coin, names)))
-    return {name: c for name, c in found.items() if c is not None and c.days}
+    return {name for line in lines if not line.startswith("#") for name in line.split()}
+
+
+def fetch(folder: Path, last_day: int, get: Callable, each: Callable = map,
+          only: Collection[str] | None = None) -> dict[str, Coin]:
+    """Every perp of the archive that is crypto (not_crypto.txt names the others), or `only` some."""
+    archive, skip = Archive(folder, last_day, get), not_crypto()
+    names = [name for name in archive.names() if name not in skip and (only is None or name in only)]
+    return {name: c for name, c in zip(names, each(archive.coin, names)) if c is not None and c.days}
+
+
+def older(folder: Path, get: Callable, each: Callable = map) -> dict[str, Coin]:
+    """The coins of the years in OLDER, each from its spot pairs with USDT and with bitcoin."""
+    archive, skip = Archive(Path(folder) / "spot", day_of(OLDER[1]), get, SPOT), not_crypto()
+    listed = [set(archive.names(quote)) for quote in ("USDT", "BTC")]
+    names = sorted(name for name in listed[0] | listed[1]
+                   if name not in skip and not re.search("(UP|DOWN|BULL|BEAR)$", name))       # leveraged tokens
+    bitcoin = archive.pair("BTCUSDT")
+
+    def one(name: str) -> Coin | None:
+        usdt, btc = (archive.pair(name + quote) if name in known else []
+                     for quote, known in zip(("USDT", "BTC"), listed))
+        rows = in_dollars(usdt, btc, bitcoin)
+        return coin(rows) if rows else None
+
+    return {name: c for name, c in zip(names, each(one, names)) if c is not None and c.days}
+
+
+def in_dollars(usdt: Iterable[Sequence], btc: Iterable[Sequence], bitcoin: Iterable[Sequence]) -> list[tuple]:
+    """A coin's candles in dollars from those of its pairs with USDT and with bitcoin. The price is that of the pair
+    with the longer past, the other's where that one has none; the dollars are those of both."""
+    worth = {row[0]: (row[1], row[4]) for row in bitcoin}
+    ours, theirs = {row[0]: tuple(row[1:]) for row in usdt}, {}
+    for hour, opened, high, low, close, traded, bought in btc:
+        if hour in worth:
+            a, b = worth[hour]
+            theirs[hour] = (opened * a, high * max(a, b), low * min(a, b), close * b, traded * b, bought * b)
+    first, second = (theirs, ours) if len(theirs) >= len(ours) else (ours, theirs)
+    out = []
+    for hour in sorted(first.keys() | second.keys()):
+        known = [pair[hour] for pair in (first, second) if hour in pair]
+        out.append((hour, *known[0][:4], *(sum(row[i] for row in known) for i in (4, 5))))
+    return out
+
+
+@contextmanager
+def _online() -> Iterator[tuple[Callable, Callable]]:
+    """(what asks the archive, what does so for many coins at once)."""
+    with (httpx.Client(timeout=40, limits=httpx.Limits(max_connections=32, max_keepalive_connections=32)) as client,
+          ThreadPoolExecutor(32) as pool):
+        yield _ask(client), pool.map
 
 
 def main() -> None:
@@ -740,6 +803,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--last", default=(datetime.now(timezone.utc) - timedelta(days=2)).date().isoformat())
     ap.add_argument("--hyperliquid", type=Path, help="a folder of research/hl_history.py: replay its coins too")
+    ap.add_argument("--older", action="store_true", help="replay Binance's spot coins from 2018 to 2020 too")
     ap.add_argument("--gross", type=float, nargs="+", default=[PERPS_DEFAULTS["flow"]["gross"]],
                     help="dollars held per dollar of the account, one replay for each (default: what the bot holds)")
     ap.add_argument("--first", help="first day of trading (default 2021-01-01, on Hyperliquid's coins 2023-08-01)")
@@ -747,28 +811,42 @@ def main() -> None:
     a = ap.parse_args()
     begun, last = time.monotonic(), day_of(a.last)
     say = lambda text: print(f"{time.monotonic() - begun:6.0f} s  {text}", file=sys.stderr, flush=True)     # noqa: E731
-    coins = fetch(a.data, last, a.coins and set(a.coins.split(",")))
-    say(f"{len(coins)} coins read")
+    with _online() as (get, each):
+        coins = fetch(a.data, last, get, each, a.coins and set(a.coins.split(",")))
+        before = older(a.data, get, each) if a.older else {}
+    say(f"{len(coins)} coins read" + (f", and {len(before)} of the years before" if a.older else ""))
     fee = PERPS_DEFAULTS["costs"]["taker_fee"]
     slip = side_costs(coins, fee)
 
-    def one(own: bool, gross: float) -> None:
-        listings = hyperliquid(a.hyperliquid) if own else None
-        names = {name: found[0].removesuffix("USDT") for name in listings or coins if (found := flow.contract(name))}
-        venue = Past(coins, slip=lambda name, day: slip(names[name] if own else name, day), hyperliquid=listings)
+    def world(which: str) -> tuple[Past, int, int, str, str]:
+        """(the venue, the first and the last day, whose coins, a note for the report)."""
+        if which == "older":
+            note = ("Spot prices and volumes: no funding, a ranking by the buyers alone, and shorts that nobody could "
+                    "have opened then.")
+            return Past(before, slip=side_costs(before, fee)), *map(day_of, OLDER), "Binance's older coins", note
+        if which == "binance":
+            note = "Every perp it ever listed, the dead ones included."
+            return Past(coins, slip=slip), day_of(a.first or "2021-01-01"), last, "Binance's coins", note
+        listings = hyperliquid(a.hyperliquid)
+        names = {name: found[0].removesuffix("USDT") for name in listings if (found := flow.contract(name))}
+        past = Past(coins, slip=lambda name, day: slip(names[name], day), hyperliquid=listings)
+        note = (f"Its list as it stood each day. Funding: its own on {past.own_funding():.0%} of its coins' days, "
+                f"Binance's on the rest.")
+        return past, day_of(a.first or "2023-08-01"), last, "Hyperliquid's coins", note
+
+    def one(which: str, gross: float) -> None:
+        venue, first_day, last_day, whose, note = world(which)
         pcfg = copy.deepcopy(PERPS_DEFAULTS)
         pcfg["flow"] |= {"enabled": True, "gross": gross}
-        title = f"Follow the buyers on {'Hyperliquid' if own else 'Binance'}'s coins, {gross:g}x"
-        note = (f"Its list as it stood each day. Funding: its own on {venue.own_funding():.0%} of its coins' days, "
-                f"Binance's on the rest." if own else "Every perp it ever listed, the dead ones included.")
-        r = asyncio.run(replay(venue, pcfg, day_of(a.first or ("2023-08-01" if own else "2021-01-01")), last,
+        title = f"Follow the buyers on {whose}, {gross:g}x"
+        r = asyncio.run(replay(venue, pcfg, first_day, last_day,
                                lambda day, worth: day % 180 or say(f"{title}: {iso(day)} ${worth:,.0f}")))
-        save(a.out / f"{'hyperliquid' if own else 'binance'}-{gross:g}x", title, r, note)
+        save(a.out / f"{which}-{gross:g}x", title, r, note)
         print(report(title, r, note), flush=True)
 
     fork = multiprocessing.get_context("fork")                       # the coins are shared, not copied
-    runs = [fork.Process(target=one, args=(own, gross)) for own in ((True, False) if a.hyperliquid else (False,))
-            for gross in a.gross]
+    worlds = ["hyperliquid"] * bool(a.hyperliquid) + ["binance"] + ["older"] * a.older
+    runs = [fork.Process(target=one, args=(which, gross)) for which in worlds for gross in a.gross]
     for run in runs:
         run.start()
     for run in runs:

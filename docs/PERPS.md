@@ -380,8 +380,14 @@ Next trades Sat Dec 19 07:00 PST
 ```
 
 The settings are in `perps.flow` (defaults in `ctmc/perps/config.py`). `gross` is the one that decides how hard it
-trades: the dollars held, longs and shorts together, for each dollar in the account. At 2 the tests' largest falls
-were 42% to 46%; at 1 they were about half of that, and at 3 about 60%.
+trades: the dollars held, longs and shorts together, for each dollar in the account. The largest falls of the
+tests, on Hyperliquid's coins since August 2023 and in the older years 2018 to 2020:
+
+| `gross` | since August 2023 | 2018 to 2020 |
+|---|---|---|
+| 1 | 18% | 36% |
+| 2 (as set) | 34% | 63% |
+| 3 | 48% | 84% |
 
 If the numbers stop coming for four days it closes everything and waits. If the account, open trades counted, is
 worth less than $1,000, it gets another $2,500 of paper money, listed as a refill and never as profit.
@@ -391,6 +397,7 @@ To replay the account over the past with the bot's own code (Binance's public ar
 
 ```sh
 python research/flow_replay.py --data ~/flow-history --out out --gross 2
+python research/flow_replay.py --data ~/flow-history --out out --gross 2 --older     # and 2018 to 2020, on spot coins
 ```
 
 ## Reading the desk report and `perps status`

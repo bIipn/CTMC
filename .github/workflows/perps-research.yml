@@ -75,11 +75,18 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Read the request
         id: req
-        run: echo "last=$(jq -r .replay.last research/perps-request.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "last=$(jq -r .replay.last research/perps-request.json)" >> "$GITHUB_OUTPUT"
+          echo "older=$(jq -r .replay.older research/perps-request.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/flow-history
           key: flow-history-${{ steps.req.outputs.last }}
+      - uses: actions/cache@v4             # the years before the perps, whose files no longer change
+        if: steps.req.outputs.older == 'true'
+        with:
+          path: ~/flow-history/spot
+          key: flow-history-older
       - name: Fetch Hyperliquid's own files
         run: |
           folder="runs/$(jq -r .replay.hyperliquid_run research/perps-request.json)/hl-history"
@@ -92,7 +99,8 @@ jobs:
         run: |
           python research/flow_replay.py --data ~/flow-history --out out --hyperliquid ~/hyperliquid \
             --last "$(jq -r .replay.last research/perps-request.json)" \
-            --gross $(jq -r '.replay.gross | join(" ")' research/perps-request.json)
+            --gross $(jq -r '.replay.gross | join(" ")' research/perps-request.json) \
+            ${{ steps.req.outputs.older == 'true' && '--older' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: flow-replay, path: out/}

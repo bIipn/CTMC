@@ -438,3 +438,42 @@ def test_the_archive_reads_whole_months_then_the_days_after_them(tmp_path):
     asked = len(bucket.asked)
     again = fr.Archive(tmp_path, fr.day_of("2026-12-02"), get=bucket).coin("AAA")         # kept on disk
     assert len(bucket.asked) == asked and again.days == c.days and again.funding == c.funding
+
+
+def test_a_coin_in_dollars_is_made_of_its_pairs_with_dollars_and_with_bitcoin():
+    bitcoin = [(h, 10_000.0, 10_100.0, 9_900.0, 10_050.0, 5e6, 2e6) for h in range(5)]
+    with_bitcoin = [(h, 0.001, 0.0012, 0.0009, 0.0011, 3.0, 1.0) for h in (0, 1, 2, 7)]
+    with_dollars = [(h, 10.4, 12.5, 9.5, 11.2, 1000.0, 600.0) for h in (2, 3)]
+    out = fr.in_dollars(with_dollars, with_bitcoin, bitcoin)
+    assert [row[0] for row in out] == [0, 1, 2, 3]                    # at 7 nobody knows what a bitcoin cost
+    assert out[0] == pytest.approx((0, 10.0, 12.06, 9.0, 11.055, 30_150.0, 10_050.0))
+    assert out[2] == pytest.approx((2, 10.0, 12.06, 9.0, 11.055, 31_150.0, 10_650.0))     # the longer pair's price
+    assert out[3] == pytest.approx((3, 10.4, 12.5, 9.5, 11.2, 1000.0, 600.0))
+    assert fr.in_dollars(with_dollars, [], bitcoin) == with_dollars
+
+
+def test_the_years_before_the_perps_come_from_the_spot_pairs(tmp_path):
+    k = "data/spot/monthly/klines/"
+    old = ("AAABTC", "AAAUSDT", "AAAUPUSDT", "BBBBTC", "BTCUSDT", "USDCUSDT")            # UP: a leveraged token
+    files = {f"{k}{pair}/1h/{pair}-1h-{m}.zip": _zip("a.csv", _candles(f"{m}-01", n))
+             for pair in (*old, "CCCUSDT") for m, n in (("2020-11", 30), ("2020-12", 31), ("2021-01", 31))
+             if pair in old or m == "2021-01"}
+    bucket = Bucket(files)
+    coins = fr.older(tmp_path, bucket)
+    assert sorted(coins) == ["AAA", "BBB", "BTC"]
+    assert not any("2021-01" in name or "UP" in name or "USDC" in name for name in bucket.asked)
+    last, dollars = coins["AAA"].days[-1], sum(100 + 30 * 24 + i for i in range(24))      # of the month's last day
+    assert (fr.iso(coins["AAA"].days[0].day), fr.iso(last.day)) == ("2020-11-01", "2020-12-31")
+    assert last.usd == pytest.approx(dollars * (1 + 10.5)) and coins["AAA"].funding == {}
+    assert coins["BBB"].days[-1].close == pytest.approx(10.5 * 10.5) and coins["BTC"].days[-1].close == 10.5
+    asked = len(bucket.asked)
+    assert fr.older(tmp_path, bucket)["AAA"].days == coins["AAA"].days and len(bucket.asked) == asked   # kept on disk
+
+
+def test_the_workflow_replays_the_years_before_the_perps_when_the_request_asks():
+    text = (ROOT / ".github" / "workflows" / "perps-research.yml").read_text(encoding="utf-8")
+    assert 'echo "older=$(jq -r .replay.older research/perps-request.json)" >> "$GITHUB_OUTPUT"' in text
+    assert "${{ steps.req.outputs.older == 'true' && '--older' || '' }}" in text
+    assert "path: ~/flow-history/spot" in text                                   # these files never change: kept apart
+    request = json.loads((ROOT / "research" / "perps-request.json").read_text(encoding="utf-8"))
+    assert isinstance(request["replay"]["older"], bool)
