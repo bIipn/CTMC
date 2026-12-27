@@ -41,6 +41,9 @@ The last step, *Print the VM's paper results*, shows in the workflow's log what 
 made from its deploy to this one, day by day, and the last 30 days. It reads the bot's own record and changes
 nothing; if it fails, the deploy still stands. The log is public, like the repository, and holds paper results only.
 
+The bot trades from then on. The workflow stays yellow a little longer: its last job looks in every five minutes until
+the "follow the buyers" account holds trades, about 20 minutes after its first start, and prints them.
+
 ## Day to day
 
 ```sh

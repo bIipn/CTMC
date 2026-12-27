@@ -23,11 +23,12 @@ STEPS = WORKFLOW["jobs"]["deploy"]["steps"]
 NAMES = [step.get("name", "") for step in STEPS]
 NOTE, RESTART, PRINT = ("Note since when the running setup has traded", "Copy compose file and restart the bot",
                         "Print the VM's paper results")
+SSH, LOOK = "Set up SSH to the VM", "See whether the buyers' account trades"
 CREATED = "2026-12-23T16:32:14.123456789Z"
 
 
-def step(name: str) -> dict:
-    return STEPS[NAMES.index(name)]
+def step(name: str, job: str = "deploy") -> dict:
+    return next(step for step in WORKFLOW["jobs"][job]["steps"] if step.get("name") == name)
 
 
 def test_a_push_runs_the_tests_and_only_the_run_workflow_button_deploys():
@@ -63,7 +64,7 @@ def vm(tmp_path):
     store.close()
     scripts = {
         "ssh": f'#!/bin/bash\nshift\nexec bash -c "${{*//\\/opt\\/ctmc/{tmp_path}}}"\n',
-        "sleep": "#!/bin/bash\n",
+        "sleep": f'#!/bin/bash\necho "sleep $*" >> {tmp_path}/calls\n[ ! -x {bin_}/meanwhile ] || meanwhile\n',
         "docker": f"""#!/bin/bash
 echo "docker $*" >> {tmp_path}/calls
 case "$*" in
@@ -71,6 +72,9 @@ case "$*" in
   "inspect -f {{{{.Created}}}} f00dcafe") [ -n "$NO_CONTAINER" ] && exit 1; echo {CREATED} ;;
   "compose exec -T checkin python -m ctmc perps "*)
     shift 7; cd {REPO} && exec {sys.executable} -m ctmc "$@" --data-dir {data} ;;
+  "compose logs --no-log-prefix --since 3h perps")
+    echo "2026-12-28 00:31:07 WARNING ctmc.perps.flow_desk: follow the buyers: only 12 coins are known, too few to rank"
+    echo "2026-12-28 00:31:09 WARNING ctmc.perps.engine: a line about something else" ;;
   *) echo "unexpected: docker $*" >&2; exit 64 ;;
 esac
 """}
@@ -78,9 +82,9 @@ esac
         (bin_ / name).write_text(text)
         (bin_ / name).chmod(0o755)
 
-    def run(name: str, **env: str) -> subprocess.CompletedProcess:
+    def run(name: str, job: str = "deploy", **env: str) -> subprocess.CompletedProcess:
         script = tmp_path / "step.sh"
-        script.write_text(step(name)["run"])
+        script.write_text(step(name, job)["run"])
         return subprocess.run(["bash", "-e", str(script)], capture_output=True, text=True, timeout=120,
                               env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "VM": "user@vm",
                                    "GITHUB_OUTPUT": str(tmp_path / "output"), **env})
@@ -119,3 +123,45 @@ def test_an_unknown_start_still_prints_the_rest(vm):
     done = vm(PRINT, SINCE="")
     assert done.returncode == 0
     assert re.findall(r"^::group::(.+)$", done.stdout, re.M) == ["What runs now", "The last 30 days"]
+
+
+# --- after the deploy: the buyers' account ------------------------------------------------------------
+
+def test_its_first_trades_are_waited_for_in_a_job_that_holds_nothing_up():
+    job = WORKFLOW["jobs"]["first-trades"]
+    assert job["needs"] == "deploy" and "if" not in job                        # skipped with the deploy on a push
+    assert job["continue-on-error"] is True and job["timeout-minutes"] <= 60
+    assert "concurrency" not in job                                            # the next deploy need not wait for it
+    assert job["steps"][0] == step(SSH) and [s["name"] for s in job["steps"]] == [SSH, LOOK]
+    assert set(re.findall(r"secrets\.(\w+)", str(step(LOOK, "first-trades")))) == {"AZURE_VM_USER", "AZURE_VM_HOST"}
+
+
+def test_its_first_trades_are_printed_as_soon_as_there_are_any(vm):
+    opened = vm.root / "bin" / "meanwhile"
+    opened.write_text(f"""#!{sys.executable}
+import sys; sys.path.insert(0, {str(REPO)!r})
+from ctmc.perps.models import Position
+from ctmc.perps.store import PerpsStore
+if open({str(vm.root / "calls")!r}).read().count("sleep") == 2:
+    store = PerpsStore({str(vm.root / "data" / "perps.sqlite")!r})
+    pos = Position(id="p1", variant="flow", symbol="HYPE", side="long", opened_at=1_798_419_600.0, entry=69.5, qty=3.6,
+                   leverage=2.5, margin=100.0, stop=None, initial_stop=None, liq_price=None, r_usd=None, r_dist=None)
+    store.open_position(pos, {{"id": "p1:0", "ts": pos.opened_at, "variant": "flow", "symbol": "HYPE", "side": "long",
+                               "kind": "entry", "px": 69.5, "qty": 3.6, "fee": 0.1, "reason": "flow"}})
+    store.close()
+""")
+    opened.chmod(0o755)
+    done = vm(LOOK, job="first-trades")
+    assert done.returncode == 0 and done.stderr == ""
+    assert "Heartbeat" in done.stdout and "Market" not in done.stdout and "::warning::" not in done.stdout
+    assert "  flow HYPE long entry 69.5 no stop" in done.stdout
+    calls = (vm.root / "calls").read_text()
+    assert calls.count("sleep 300") == 2 and "exec -T perps" not in calls      # looked three times, then stopped
+
+
+def test_without_trades_the_log_says_so_and_what_the_account_says_itself(vm):
+    done = vm(LOOK, job="first-trades")
+    assert done.returncode == 0 and "::warning::" in done.stdout
+    assert "only 12 coins are known, too few to rank" in done.stdout
+    assert "something else" not in done.stdout                                 # the workflow's log is public
+    assert 6 <= (vm.root / "calls").read_text().count("sleep 300") <= 9

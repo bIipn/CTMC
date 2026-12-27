@@ -126,3 +126,49 @@ jobs:
           echo "::group::The last 30 days"
           perps report
           echo "::endgroup::"
+
+  # The "follow the buyers" account needs about a quarter of an hour for its first ranking. The deploy is done by then
+  # and waits for nothing here: this job looks in every five minutes until the account holds trades and prints them,
+  # or after forty minutes what it says about itself in the engine's log. It only reads.
+  first-trades:
+    name: Wait for the buyers' account to trade (the deploy is done)
+    needs: deploy
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 55
+    steps:
+      - name: Set up SSH to the VM
+        env:
+          SSH_KEY: ${{ secrets.AZURE_VM_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.AZURE_VM_KNOWN_HOSTS }}
+          VM_HOST: ${{ secrets.AZURE_VM_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            # No pinned host key yet: trust the key the VM shows now (first deploy only).
+            ssh-keyscan -t ed25519 "$VM_HOST" > ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+
+      - name: See whether the buyers' account trades
+        env:
+          VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
+        run: |
+          perps() { ssh "$VM" "cd /opt/ctmc && docker compose exec -T checkin python -m ctmc perps $*" || true; }
+          for look in 1 2 3 4 5 6 7 8 9; do
+            [ "$look" = 1 ] || sleep 300
+            now=$(perps status)
+            held=$(grep '^  flow ' <<< "$now" || true)
+            [ -z "$held" ] || break
+          done
+          sed '/^Market/,$d' <<< "$now"
+          if [ -n "$held" ]; then
+            printf 'It holds:\n%s\n' "$held"
+          else
+            echo "::warning::The buyers' account holds nothing yet. What it says in the engine's log:"
+            ssh "$VM" "cd /opt/ctmc && docker compose logs --no-log-prefix --since 3h perps" 2>&1 \
+              | grep -i "follow the buyers" | tail -n 30 || true
+          fi
