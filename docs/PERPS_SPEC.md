@@ -2836,8 +2836,8 @@ def read_funding(paths) -> ReadResult                         # of (ts to the se
 
 ```python
 def desk_chart(bars: dict[str, list[Bar]], trades: Sequence[ClosedTrade], positions: Sequence[Position],
-               equity: dict[str, list[tuple[float, float]]], now: float, tz: str, title: str, *,
-               hours: float | None = None, equity_days: float = 7.0) -> bytes | None
+               profit: dict[str, list[tuple[float, float]]], now: float, tz: str, title: str, *,
+               hours: float | None = None, profit_days: float = 7.0) -> bytes | None
 def equity_chart(series: dict[str, list[tuple[float, float]]], title: str, tz: str) -> bytes | None
 def price_label(symbol: str, value) -> str          # the desk's price text; desk.py uses it too
 def marks(symbol: str, trades: Iterable[ClosedTrade], positions: Iterable[Position], start: float,
@@ -2845,19 +2845,20 @@ def marks(symbol: str, trades: Iterable[ClosedTrade], positions: Iterable[Positi
 ```
 
 matplotlib `Figure` + Agg canvas only, never pyplot, imported lazily. Both renderers return None when
-matplotlib is missing, when there is nothing to draw (no bar inside the window and no equity point), or
+matplotlib is missing, when there is nothing to draw (no bar and no result inside the window), or
 when drawing raises (logged); the caller then sends its text without a picture.
 
 - **Desk chart**: dark, large type, portrait 1280 x 1600 px. One candle panel per key of `bars` (at most
-  6), then the equity panel. A panel shows the last `hours` of the bars passed (`report.chart_hours`'s
+  6), then the profit panel. A panel shows the last `hours` of the bars passed (`report.chart_hours`'s
   default when `hours` is None or not positive). EMA20/EMA50 use closed bars only, settled on at most 250
   bars before the window. Bars are cleaned first: a bar with a missing, non-finite or non-positive price,
   or a time after `now`, is dropped; `h` and `l` are widened to cover `o` and `c`; one bar is kept per open
   time. The candle width is the median spacing of the last 60 bars (60 s to 1 day). A panel without a bar in
   the window says "SOL: no bars in the last 24 h (n/a)".
 - Panels are laid out in pixels: `TITLE_GAP_PX` (56) between two candle panels, room for one title row, and
-  `PANEL_GAP_PX` (105) under the last one for its times and the equity panel's title; candle panels share what is
-  left with the equity panel 3 to 2. Six panels are about 148 px tall each.
+  `PANEL_GAP_PX` (105) under the last one for its times and the profit panel's title, plus 18 pt per row of
+  account names; candle panels share what is left with the profit panel 3 to 2. Six panels are about 140 px tall
+  each.
 - Panel title: `SOL 15m · 187.42 · +1.25% 24h` (last close, change from the window's first open, and the hours
   shown, in days from two days on: `7d`). The last close also sits in a tag right of the plot, green when the last
   bar closed up, red when it closed down; the price range widens just enough (`TAG_HALF_PX`) to keep the tag beside
@@ -2880,11 +2881,13 @@ when drawing raises (logged); the caller then sends its text without a picture.
 - Times in `tz` (an unknown name falls back to UTC); the axis label names the zone, `time (PST)`. Up to 24
   hours shown: ticks on whole hours, `14:00`; up to 72 hours: `Thu 14:00`; longer: one tick per day, `Fri
   Dec 18`. The hour step is the smallest of 1, 2, 3, 4, 6 and 12 that gives at most 9 ticks.
-- Equity panel, "Paper equity by book · last 7 days": every book's curve over the last `equity_days`,
-  `base` first, each legend entry the book and its latest equity; one tick per day, `Fri Dec 18`; a curve
-  is thinned to about 1,500 points that keep each stretch's low and high.
-- `equity_chart`: 1280 x 800 px, the same curves over their whole range, with matplotlib's concise date
-  labels.
+- Profit panel, "Paper profit by book · last 7 days": what each account passed in `profit` made over the last
+  `profit_days`, in dollars, over a line at $0. The names, each with its latest amount (`Long holds  +$94`), stand
+  in rows of four between the panel's title and its frame, never on a line; one tick per day, `Fri Dec 18`; a curve
+  is thinned to about 1,500 points that keep each stretch's low and high. Line colors of neighbouring names stay
+  apart for color-blind eyes.
+- `equity_chart` (backtests): 1280 x 800 px, every book's equity over its whole range, with matplotlib's concise
+  date labels.
 - `price_label`: thousands separators; BTC 0 decimals, ETH and SOL 2; any other symbol by size (0 decimals
   from 1,000, 2 from 1, four significant digits below 1); "n/a" when it is not a finite number.
 - Text on the chart is cleaned: control characters and emoji are dropped (the font has no emoji), and `$`
@@ -2892,10 +2895,11 @@ when drawing raises (logged); the caller then sends its text without a picture.
 - The desk passes `hours = report.chart_hours`, the title `CTMC Desk · Paper` (the corner already gives the
   time), the `base` book's stored pieces (`store.trades("base", since)`) and its open positions, the
   `chart_tf` bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]` (the extra bars warm the
-  EMAs), and every configured book's equity samples of the last 7 days, each under its title
-  (`models.BOOK_TITLES`). While base is left out of `open_books`, the reported books that may open trades take its
-  place, and the equity panel shows those alone. Coins with an open trade come first, the newest trade's coin
-  before the others.
+  EMAs), and what each account of the hourly text made over the last 7 days, under its name there: base and the
+  books of `alerts.trade_books` that may open trades, then the "follow the buyers" account while it is on. A line
+  counts from the account's equity 7 days ago (or from where the account starts) and leaves out the paper money
+  added since. While base is left out of `open_books`, the other reported books take its place in the candle panels
+  too. Coins with an open trade come first, the newest trade's coin before the others.
 
 ### 6.18 backtest.py
 
@@ -3272,15 +3276,16 @@ _sleep = time.sleep      # deliver's 1.1 s spacing and its retry_after wait; tes
   the Market part says `No market snapshot: perps are disabled in config.yaml.`
 - Chart: section 6.17, drawn only when `report.chart` is true, from `store.bars(chart_tf)` (the engine
   saves every closed bar), with `hours = report.chart_hours`, the `base` book's stored pieces and open
-  positions, the bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]`, and every configured
-  book's equity of the last 7 days (6.17 says what changes while base is left out of `open_books`). Without a picture, the Perps part ends with an italic note such as
+  positions, the bars since `now - 3600 x chart_hours - 250 x TF_SECONDS[chart_tf]`, and what every reported
+  account made over the last 7 days (6.17 says what changes while base is left out of `open_books`). Without a
+  picture, the Perps part ends with an italic note such as
   `Chart unavailable: nothing to draw yet, or matplotlib is missing.`
 - Caption: `<b>CTMC Desk · Paper</b> · Fri Dec 18 10:00 PST`, the last heartbeat's prices (`BTC 98,530 ·
-  ETH 3,372.00 · SOL 195.62`), `Base equity $1,012.40 · today +$12.40`, and `<i>15m candles, last 24h ·
-  base entries and exits · 7-day equity by book</i>`; lines are dropped from the end until it fits 1000
+  ETH 3,372.00 · SOL 195.62`), what the running setup has made (`Setup <name> · all books so far +$70.00 · today
+  +$50.00 · 1 of 2 days up`; while that is unknown, `Base equity $1,012.40 · today +$12.40`), and `<i>15m candles,
+  last 24h · base entries and exits · 7-day profit by book</i>`; lines are dropped from the end until it fits 1000
   characters. A window of two or more whole days is written in days. While base is left out of `open_books`, the
-  equity line is the setup's (`Setup <name> · so far +$70.00 · today +$50.00 · 1 of 2 days up`) and
-  the last line names the long-hold entries and exits.
+  last line names the long-hold entries and exits.
 - A watchlist coin is a **mover** when `|h1| >= report.mover_h1_pct` or `|h24| >= report.mover_h24_pct`
   (percent, inclusive).
 - Message layout. Each part starts a new message. Blocks inside a part are separated by a blank line and

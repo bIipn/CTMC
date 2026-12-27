@@ -251,6 +251,8 @@ def build_engine(pcfg: dict, data_dir: Path, *, alerts_on: bool, env: Mapping = 
 
     from ctmc.perps.engine import PerpsEngine
     from ctmc.perps.feeds.hub import FeedHub
+    from ctmc.perps.feeds.hyperliquid import HyperliquidSource
+    from ctmc.perps.flow_desk import FlowDesk
     from ctmc.perps.news import NewsMonitor
     from ctmc.perps.polymarket import PolymarketWatch
     from ctmc.perps.store import PerpsStore
@@ -275,7 +277,8 @@ def build_engine(pcfg: dict, data_dir: Path, *, alerts_on: bool, env: Mapping = 
                 return alerts.deliver_text(text, tg)
             wl = pcfg["report"]["meme_watchlist"]
             movers = (lambda: alerts.fetch_movers(tg, wl)) if wl else None
-        engine = PerpsEngine(pcfg, store, hub, news, poly, notify=notify, movers=movers, env=env)
+        flow = FlowDesk(pcfg, store, HyperliquidSource(http), http) if pcfg["flow"]["enabled"] else None
+        engine = PerpsEngine(pcfg, store, hub, news, poly, notify=notify, movers=movers, env=env, flow=flow)
     except BaseException:
         store.close()
         tg.close()
@@ -385,6 +388,12 @@ def status_lines(store, pcfg: Mapping, now: float) -> list[str]:
                                  _clean("; ".join(held_back) or "-", 84)])
             lines += ["", "Books", *("  " + x for x in _table(rows, ["book", "equity", "open", "open risk",
                                                                       "day net", "trades", "paused"]))]
+        flow = h.get("flow")
+        if isinstance(flow, dict):
+            plan = ("today's trades are LATE, waiting for Binance's numbers" if flow.get("late")
+                    else f"next trades {_when(flow.get('next'), tz)}")
+            lines += ["", f"Follow the buyers: equity {_usd(flow.get('equity'))} · made {_money(flow.get('made'))} · "
+                          f"{flow.get('open', 'n/a')} open · {plan}"]
         market = h.get("market") or {}
         if isinstance(market, dict) and market:
             from ctmc.perps.charts import price_label
@@ -455,9 +464,10 @@ def status_lines(store, pcfg: Mapping, now: float) -> list[str]:
     if positions:
         lines += ["", "Open positions"]
         for p in positions:
+            stop = "no stop" if p.stop is None else f"stop {_num(p.stop, ',.4g')} ({_clean(p.stop_reason, 20)})"
             lines.append(f"  {_clean(p.variant, 20)} {_clean(p.symbol, 8)} {_clean(p.side, 6)} entry "
-                         f"{_num(p.entry, ',.4g')} stop {_num(p.stop, ',.4g')} ({_clean(p.stop_reason, 20)}) · "
-                         f"{_num(p.leverage, '.0f')}x · opened {_when(p.opened_at, tz)}")
+                         f"{_num(p.entry, ',.4g')} {stop} · {_num(p.leverage, '.0f')}x · opened "
+                         f"{_when(p.opened_at, tz)}")
     return lines
 
 
@@ -661,12 +671,18 @@ def probe_lines(rows: list[dict], pcfg: Mapping) -> list[str]:
 # --------------------------------------------------------------------------------------------- #
 # perps report
 
+def _account(pcfg: Mapping, book: str) -> Mapping:
+    """What a book's paper account starts with and when it is topped up."""
+    from ctmc.perps.config import variant_config
+    from ctmc.perps.flow import BOOK
+    return pcfg["flow"] if book == BOOK else variant_config(dict(pcfg), book)["risk"]
+
+
 def _day_lines(store, pcfg: Mapping, book: str, trades: list, since: float, end: float | None) -> list[str]:
     """One book's window day by day in the owner's time zone; [] when nothing closed and nothing was sampled."""
-    from ctmc.perps.config import variant_config
     from ctmc.perps.paper import paper_refills
     from ctmc.perps.stats import by_day, equity_at
-    risk, tz = variant_config(dict(pcfg), book)["risk"], pcfg.get("timezone") or "UTC"
+    risk, tz = _account(pcfg, book), pcfg.get("timezone") or "UTC"
     history = [t for t in store.trades(variant=book, until=end)
                if _fin(t.closed_at) is not None and _fin(t.net) is not None]
     added = paper_refills(sorted(((t.closed_at, t.net) for t in history), key=lambda row: row[0]),
@@ -693,12 +709,30 @@ def _day_lines(store, pcfg: Mapping, book: str, trades: list, since: float, end:
     return lines
 
 
+def _trade_lines(store, tz: ZoneInfo, book: str, closed: list) -> list[str]:
+    """A book's trades one by one, closed in the window and open now, so that each can be checked against its rules."""
+    size = lambda t: _usd(t.qty * t.entry)                                                       # noqa: E731
+    lines = []
+    if closed:
+        rows = [[_clean(t.symbol, 12), t.side, _when(t.opened_at, tz), _when(t.closed_at, tz), _num(t.entry, ".6g"),
+                 _num(t.exit, ".6g"), size(t), _money(t.net), _clean(t.reason, 16)] for t in closed]
+        lines += ["", f"{book} trades closed", *("  " + x for x in _table(rows, [
+            "coin", "side", "opened", "closed", "entry", "exit", "size", "net", "why"]))]
+    held = store.positions(book)
+    if held:
+        rows = [[_clean(p.symbol, 12), p.side, _when(p.opened_at, tz), _num(p.entry, ".6g"), size(p),
+                 _usd(p.fees_paid + p.funding_paid)] for p in held]
+        lines += ["", f"{book} trades open", *("  " + x for x in _table(rows, [
+            "coin", "side", "opened", "entry", "size", "fees and funding"]))]
+    return lines
+
+
 def report_lines(store, pcfg: Mapping, now: float, days: float, *, start: float | None = None,
                  end: float | None = None) -> list[str]:
     """Each book's results for the last `days` days, or for closes in [start, end) (one setup's live record)."""
     from ctmc.perps import stats
     from ctmc.perps.backtest import format_losers, losers_by_exit
-    from ctmc.perps.config import variant_config
+    from ctmc.perps.flow import BOOK as FLOW
     tz_name = pcfg.get("timezone") or "UTC"
     since = now - days * DAY if start is None else start
     period = f"the last {days:g} days"
@@ -710,13 +744,16 @@ def report_lines(store, pcfg: Mapping, now: float, days: float, *, start: float 
              "100 positions and 30 losses.", ""]
     trades: dict[str, list] = {}
     rows = []
-    for name in pcfg["variants"]:
+    books = list(pcfg["variants"])
+    if any(end is None or ts < end for ts, _ in store.equity_series(FLOW, since)):       # it ran in this window
+        books.append(FLOW)
+    for name in books:
         try:
             got = store.trades(variant=name, since=since, until=end)
         except Exception:
             got = []
         trades[name] = got
-        start = float(variant_config(dict(pcfg), name)["risk"]["starting_equity"])
+        start = float(_account(pcfg, name)["starting_equity"])
         try:
             eq = store.equity_series(name, since)
             if end is not None:
@@ -733,10 +770,12 @@ def report_lines(store, pcfg: Mapping, now: float, days: float, *, start: float 
                      _clean(s.get("verdict"), 40)])
     lines += _table(rows, ["book", "positions", "W/L", "win", "exp R", "95% interval", "net", "max DD", "liq",
                            "verdict"])
-    for name in pcfg["variants"]:
-        if name == "base" or name in pcfg["alerts"]["trade_books"]:         # the books of the Telegram report
+    for name in books:
+        if name in ("base", FLOW) or name in pcfg["alerts"]["trade_books"]:         # the books of the Telegram report
             try:
                 lines += _day_lines(store, pcfg, name, trades[name], since, end)
+                if name == FLOW:
+                    lines += _trade_lines(store, _zone(tz_name), name, trades[name])
             except Exception:
                 lines += ["", f"{name} day by day: not readable"]
     try:

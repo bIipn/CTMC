@@ -649,6 +649,33 @@ def _check_sections(risk: dict, strategy: dict, exits: dict, pcfg: dict, where: 
     _int(exits["event_exit_min"], f"{where}exits.event_exit_min", 0)
 
 
+def _check_flow(cfg: dict) -> None:
+    """The "follow the buyers" account (flow.py)."""
+    if not isinstance(cfg["enabled"], bool):
+        raise ValueError("perps setting flow.enabled must be true or false")
+    for key in ("starting_equity", "refill_usd", "min_trade_usd"):
+        _num(cfg[key], f"flow.{key}", 0, strict_lo=True)
+    _num(cfg["refill_below_usd"], "flow.refill_below_usd", 0)
+    if cfg["refill_below_usd"] >= cfg["starting_equity"]:
+        raise ValueError("perps setting flow.refill_below_usd must be below flow.starting_equity, or a new account "
+                         "would be topped up before its first trade")
+    _num(cfg["gross"], "flow.gross", 0, 5, strict_lo=True)
+    for key in ("longs", "shorts"):
+        _int(cfg[key], f"flow.{key}", 1, 50)
+    _int(cfg["top"], "flow.top", 30, 500)
+    _num(cfg["leave"], "flow.leave", 0, 0.5)
+    _num(cfg["enter"], "flow.enter", 0, 0.5, strict_lo=True)
+    if cfg["enter"] == 0.5 or cfg["enter"] > cfg["leave"]:
+        raise ValueError("perps setting flow.leave must not be below flow.enter, which must be below 0.5: a coin "
+                         "would leave the account as it enters, or stand on both sides of it")
+    _num(cfg["size_range"], "flow.size_range", 1, 10)
+    _num(cfg["cut_back"], "flow.cut_back", 1, 10, strict_lo=True)
+    _int(cfg["min_age_days"], "flow.min_age_days", 30, 60)      # flow_data.py keeps no more days than that takes
+    _num(cfg["min_day_usd"], "flow.min_day_usd", 0)
+    _int(cfg["hour_utc"], "flow.hour_utc", 12, 23)              # Binance's files of a day are out by 11:03 UTC
+    _int(cfg["stale_days"], "flow.stale_days", 2, 30)
+
+
 def validate(pcfg: dict) -> None:
     """Raise ValueError naming the first bad setting. Called by perps_section_config()."""
     if not isinstance(pcfg["enabled"], bool):
@@ -756,6 +783,7 @@ def validate(pcfg: dict) -> None:
         raise ValueError("perps.variants must keep the base book (every other book is compared with it)")
     if pcfg["open_books"] is not None:
         _subset(pcfg["open_books"], "open_books", pcfg["variants"])
+    _check_flow(pcfg["flow"])
     alerts = pcfg["alerts"]
     if not isinstance(alerts["enabled"], bool):
         raise ValueError("perps setting alerts.enabled must be true or false")

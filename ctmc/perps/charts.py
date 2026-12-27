@@ -7,7 +7,7 @@ and the desk report goes out as text.
 
 The desk chart is made for a phone: portrait 1280 x 1600 px, dark, large type, one candle panel
 per symbol (EMA20/EMA50, entry and exit markers, open positions' entry and stop as dashed lines)
-and every book's equity at the bottom, with times in the owner's timezone. Every number drawn is
+and what each account made at the bottom, with times in the owner's timezone. Every number drawn is
 checked first (finite, positive where a price must be) and every text is cleaned, because a chart
 must never be the thing that breaks the hourly report.
 """
@@ -28,14 +28,15 @@ log = logging.getLogger(__name__)
 
 WIDTH_IN, HEIGHT_IN, DPI = 12.8, 16.0, 100       # 1280 x 1600 px
 EQUITY_SIZE_IN = (12.8, 8.0)                      # 1280 x 800 px
-EQUITY_DAYS = 7.0
+PROFIT_DAYS = 7.0
 DAY_S = 86400.0
 EMA_FAST, EMA_SLOW = 20, 50
 EMA_WARMUP_BARS = 250            # bars before the window that settle the EMAs (bounded work)
-MAX_LINE_POINTS = 1500           # an equity curve is thinned to about this many points
+MAX_LINE_POINTS = 1500           # an account's curve is thinned to about this many points
 MAX_PANELS = 6                   # candle panels that still read on a phone; config allows 3 symbols
 TITLE_GAP_PX = 56                # room between two candle panels: the next one's title row
-PANEL_GAP_PX = 105               # room under the last one: its times, "time (PST)" and the equity title
+PANEL_GAP_PX = 105               # room under the last one: its times, "time (PST)" and the profit panel's title
+NAMES_A_ROW, NAME_ROW_PT = 4, 18 # the accounts' names between that title and the profit panel
 LEFT, RIGHT, TOP, BOTTOM = 0.045, 0.885, 0.885, 0.045      # the right margin holds the price scale
 SCALE_GAP_PX = 60                # comfortable room between two price-scale labels (a label is ~20 px tall)
 SCALE_MIN_PX = 40                # never closer than this (a label's height of air)
@@ -55,27 +56,29 @@ BG, PANEL, BORDER, TEXT, MUTED = "#0d1117", "#161b22", "#30363d", "#e6edf3", "#8
 UP, DOWN = "#3fb950", "#f85149"
 EMA_FAST_COLOR, EMA_SLOW_COLOR = "#58a6ff", "#d29922"
 ENTRY_LINE, STOP_LINE = "#8b949e", "#f0883e"
-BOOK_COLORS = ("#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ff7b72", "#39c5cf", "#e3b341", "#f778ba")
+# neighbours stay apart for color-blind eyes too (checked against PANEL)
+BOOK_COLORS = ("#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263")
 DECIMALS = {"BTC": 0, "ETH": 2, "SOL": 2, "DOGE": 5, "kPEPE": 6, "WIF": 5, "FARTCOIN": 5, "TRUMP": 4,
             "HYPE": 3, "ZEC": 2, "XRP": 4, "NEAR": 4, "PUMP": 6, "ENA": 5, "ONDO": 5, "WLD": 5}
 TF_NAMES = {60: "1m", 300: "5m", 600: "10m", 900: "15m", 1800: "30m", 3600: "1h", 14400: "4h", 86400: "1d"}
 
 
 def desk_chart(bars: dict[str, list[Bar]], trades: Sequence[ClosedTrade], positions: Sequence[Position],
-               equity: dict[str, list[tuple[float, float]]], now: float, tz: str, title: str, *,
-               hours: float | None = None, equity_days: float = EQUITY_DAYS) -> bytes | None:
+               profit: dict[str, list[tuple[float, float]]], now: float, tz: str, title: str, *,
+               hours: float | None = None, profit_days: float = PROFIT_DAYS) -> bytes | None:
     """The hourly desk chart as PNG bytes, or None without matplotlib or with nothing to draw.
 
     One candle panel per key of `bars` (the caller passes report.chart_tf bars; the last `hours`
     are shown, report.chart_hours by default), with EMA20/EMA50, entries (^ long, v short) and
     exits (x: green net >= 0, red loss, grey unknown) of the trades given, and the given open
-    positions' entry and stop. The bottom panel is every book's equity over `equity_days`."""
+    positions' entry and stop. The bottom panel is what each account made over `profit_days`:
+    name -> [(ts, dollars since those days began)]."""
     mpl = _matplotlib()
     if mpl is None:
         return None
     try:
-        fig = _desk_figure(bars, trades, positions, equity, now, tz, title, hours=hours,
-                           equity_days=equity_days, mpl=mpl)
+        fig = _desk_figure(bars, trades, positions, profit, now, tz, title, hours=hours,
+                           profit_days=profit_days, mpl=mpl)
         return None if fig is None else _png(fig, mpl)
     except Exception:
         log.warning("the desk chart could not be drawn; the report goes out without it", exc_info=True)
@@ -156,7 +159,7 @@ def marks(symbol: str, trades: Iterable[ClosedTrade], positions: Iterable[Positi
 
 # --- figures ----------------------------------------------------------------------------------
 
-def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None, equity_days=EQUITY_DAYS,
+def _desk_figure(bars, trades, positions, profit, now, tz, title, *, hours=None, profit_days=PROFIT_DAYS,
                  mpl: SimpleNamespace | None = None):
     """The desk chart as an unrendered Figure, or None when there is nothing to draw. Split from
     desk_chart so the tests can look at what is drawn."""
@@ -167,9 +170,9 @@ def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None,
     span_h = _num(hours)
     if span_h is None or span_h <= 0:
         span_h = float(PERPS_DEFAULTS["report"]["chart_hours"])
-    days = _num(equity_days)
+    days = _num(profit_days)
     if days is None or days <= 0:
-        days = EQUITY_DAYS
+        days = PROFIT_DAYS
     start = end - span_h * 3600.0
     trades, positions = list(trades or ()), list(positions or ())
     items = list((bars or {}).items())
@@ -177,7 +180,7 @@ def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None,
         log.warning("the desk chart shows the first %d of %d symbols", MAX_PANELS, len(items))
         items = items[:MAX_PANELS]
     panels = [_panel(str(symbol), series, trades, positions, start, end) for symbol, series in items]
-    curves = _curves(equity, end - days * DAY_S, end)
+    curves = _curves(profit, end - days * DAY_S, end)
     if not curves and not any(p.rows for p in panels):
         return None
 
@@ -185,9 +188,10 @@ def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None,
     x_of = _x_of(mpl)
     fig = mpl.Figure(figsize=(WIDTH_IN, HEIGHT_IN), dpi=DPI, facecolor=BG)
     n = len(panels)
-    gaps = [TITLE_GAP_PX] * (n - 1) + [PANEL_GAP_PX] * bool(n)          # in pixels, for any number of panels
+    names_px = math.ceil(len(curves) / NAMES_A_ROW) * NAME_ROW_PT * DPI / 72
+    gaps = [TITLE_GAP_PX] * (n - 1) + [PANEL_GAP_PX + names_px] * bool(n)      # in pixels, for any number of panels
     unit = ((TOP - BOTTOM) * HEIGHT_IN * DPI - sum(gaps)) / (3 * n + 2)
-    rows = [px for gap in gaps for px in (3 * unit, gap)] + [2 * unit]  # panel, gap, panel, gap, ..., equity
+    rows = [px for gap in gaps for px in (3 * unit, gap)] + [2 * unit]         # panel, gap, panel, gap, ..., profit
     grid = fig.add_gridspec(len(rows), 1, height_ratios=rows, left=LEFT, right=RIGHT, top=TOP, bottom=BOTTOM,
                             hspace=0)
     first = last = None
@@ -213,13 +217,13 @@ def _desk_figure(bars, trades, positions, equity, now, tz, title, *, hours=None,
                    frameon=False, labelcolor=TEXT, handlelength=2.2, columnspacing=1.8, borderaxespad=0,
                    borderpad=0.3, labelspacing=0.45)
 
-    eq = fig.add_subplot(grid[2 * n, 0])
-    _style(eq)
-    eq.set_gid("panel:equity")
-    _draw_equity(eq, curves, mpl, x_of, f"Paper equity by book · last {days:g} days")
-    eq.set_xlim(x_of(end - days * DAY_S), x_of(end))
-    eq.xaxis.set_major_locator(mpl.dates.DayLocator(tz=zone))
-    eq.xaxis.set_major_formatter(_day_formatter(mpl, zone))
+    ax = fig.add_subplot(grid[2 * n, 0])
+    _style(ax)
+    ax.set_gid("panel:profit")
+    _draw_profit(ax, curves, mpl, x_of, f"Paper profit by book · last {days:g} days")
+    ax.set_xlim(x_of(end - days * DAY_S), x_of(end))
+    ax.xaxis.set_major_locator(mpl.dates.DayLocator(tz=zone))
+    ax.xaxis.set_major_formatter(_day_formatter(mpl, zone))
 
     fig.text(LEFT, 0.99, _plain(title, 60), ha="left", va="top", fontsize=24, fontweight="bold", color=TEXT)
     fig.text(PAGE_RIGHT, 0.988, f"{_day(datetime.fromtimestamp(end, zone))} "
@@ -255,7 +259,7 @@ def _equity_figure(series, title, tz, mpl: SimpleNamespace):
     fig.subplots_adjust(left=LEFT, right=RIGHT, top=0.86, bottom=0.12)
     _style(ax)
     ax.set_gid("panel:equity")
-    _draw_equity(ax, curves, mpl, x_of, None)
+    _draw_equity(ax, curves, mpl, x_of)
     pad = (last_ts - first_ts) * 0.02 or 3600.0
     ax.set_xlim(x_of(first_ts - pad), x_of(last_ts + pad))
     locator = mpl.dates.AutoDateLocator(tz=zone)
@@ -342,15 +346,45 @@ def _draw_panel(ax, p: SimpleNamespace, mpl: SimpleNamespace, x_of: Callable[[fl
     _price_scale(ax, mpl, lambda v: price_label(sym, v), avoid=last_close)
 
 
-def _draw_equity(ax, curves: dict[str, list[tuple[float, float]]], mpl: SimpleNamespace,
-                 x_of: Callable[[float], float], heading: str | None) -> None:
-    if heading:
-        ax.set_title(heading, loc="left", color=TEXT, fontsize=17, fontweight="bold", pad=TITLE_PAD_PT)
+def _draw_profit(ax, curves: dict[str, list[tuple[float, float]]], mpl: SimpleNamespace,
+                 x_of: Callable[[float], float], heading: str) -> None:
+    """One line per account, all from $0, over a line at zero. The names, each with its latest amount, stand in rows
+    between the heading and the frame, so that they never cover a line."""
+    rows = math.ceil(len(curves) / NAMES_A_ROW)
+    ax.set_title(heading, loc="left", color=TEXT, fontsize=17, fontweight="bold",
+                 pad=TITLE_PAD_PT + rows * NAME_ROW_PT)
     if not curves:
-        ax.text(0.5, 0.5, "no equity history in this window yet (n/a)", transform=ax.transAxes,
+        ax.text(0.5, 0.5, "no results in this window yet (n/a)", transform=ax.transAxes,
                 ha="center", va="center", color=MUTED, fontsize=16)
         ax.set_yticks([])
         return
+    ax.axhline(0, color=MUTED, lw=1.4, zorder=2).set_gid("zero")
+    handles, labels = [], []
+    for i, (name, pts) in enumerate(curves.items()):
+        (line,) = ax.plot([x_of(ts) for ts, _ in pts], [made for _, made in pts],
+                          color=BOOK_COLORS[i % len(BOOK_COLORS)], lw=2.4, marker="o" if len(pts) == 1 else None, ms=7,
+                          zorder=3)
+        line.set_gid(f"profit:{name}")
+        handles.append(line)
+        labels.append(f"{_plain(name, 20)}  {_dollars(pts[-1][1])}")
+    ax.legend(handles, labels, loc="lower left", bbox_to_anchor=(0, 1), ncol=NAMES_A_ROW, fontsize=14, frameon=False,
+              labelcolor=TEXT, handlelength=1.4, handletextpad=0.5, columnspacing=1.5, borderpad=0, borderaxespad=0.3,
+              labelspacing=NAME_ROW_PT / 14 - 1.2)
+    values = [0.0, *(made for pts in curves.values() for _, made in pts)]
+    lo, hi = min(values), max(values)
+    pad = (hi - lo) * 0.2 or 1.0                 # enough to label $0 when every account is on the same side of it
+    ax.set_ylim(lo - pad, hi + pad)
+    _price_scale(ax, mpl, _dollars)
+
+
+def _dollars(value: float) -> str:
+    """+$1,012, -$38, $0: whole dollars made, for matplotlib (which reads a bare $ as math)."""
+    whole = round(value)
+    return f"{'+' if whole > 0 else '-' if whole < 0 else ''}\\${abs(whole):,}"
+
+
+def _draw_equity(ax, curves: dict[str, list[tuple[float, float]]], mpl: SimpleNamespace,
+                 x_of: Callable[[float], float]) -> None:
     values = [eq for pts in curves.values() for _, eq in pts]
     lo, hi = min(values), max(values)
     handles, labels = [], []

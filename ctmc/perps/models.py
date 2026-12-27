@@ -76,7 +76,7 @@ SETUP_KINDS: tuple[str, ...] = ("breakout", "pullback", "reclaim", "donchian", "
 # settings are strategy.<kind>_lookback and strategy.<kind>_stop_atr.
 SWING_TFS: dict[str, str] = {"swing": "4h", "swing1h": "1h"}
 # What Telegram calls a book, in the hourly text, in a trade's ping and in the picture; the others go by name.
-BOOK_TITLES: dict[str, str] = {"swing": "Long holds", "swing1h": "Long holds 1h"}
+BOOK_TITLES: dict[str, str] = {"swing": "Long holds", "swing1h": "Long holds 1h", "flow": "Follow the buyers"}
 # What a stop rests on. A setup carries a stop for each basis its kind has: 15m and 5m structure for the
 # intraday kinds, a multiple of ATR(4h) for swing and of ATR(1h) for swing1h.
 STOP_BASES: tuple[str, ...] = ("15m", "5m", "4h", "1h")
@@ -117,6 +117,9 @@ EXIT_REASONS: tuple[str, ...] = (
     "liquidation",      # the price reached the liquidation price
     "manual",           # an owner command
     "risk_off",         # a protection closed it (for example a gap that could not be replayed)
+    "rank_left",        # flow book: the coin left the top or bottom quarter of the ranking
+    "cut_back",         # flow book: a part taken off a trade that had grown past twice its share
+    "delisted",         # flow book: the venue stopped trading the coin
     "end_of_data",      # a backtest ended with the position open
 )
 STOP_REASONS: frozenset[str] = frozenset({"stop_initial", "stop_breakeven", "stop_trail", "trend_flip"})

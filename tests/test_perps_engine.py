@@ -1136,6 +1136,69 @@ def test_a_monitor_task_that_dies_is_started_again(tmp_path):
     assert news.runs >= 2
 
 
+class FlowAccount:
+    """The "follow the buyers" desk as the engine sees it (flow_desk.FlowDesk)."""
+
+    def __init__(self):
+        self.runs = 0
+        self.say = None
+
+    async def run(self):
+        self.runs += 1
+        if self.runs == 1:
+            raise RuntimeError("a bug in the loop")
+        while True:
+            await asyncio.sleep(3600)
+
+    def status(self, now):
+        return {"equity": 2600.0, "open": 20, "asked": now}
+
+
+def test_the_flow_account_runs_beside_the_books_and_is_started_again_when_it_dies(tmp_path):
+    flow, clock = FlowAccount(), Clock()
+    store = PerpsStore(tmp_path / "perps.sqlite")
+
+    async def sleep(s):
+        clock.t += max(s, 0.001)
+        if clock.t > NOW + 200:
+            eng.stop()
+        await asyncio.sleep(0)
+
+    eng = PerpsEngine(pcfg_for(), store, FakeHub(clock), clock=clock, sleep=sleep, env={}, flow=flow)
+    run(eng.run())
+    assert flow.runs == 2
+    beat = store.get("perps_health")
+    assert beat["flow"] == {"equity": 2600.0, "open": 20, "asked": beat["ts"]}
+
+
+def test_the_heartbeat_says_when_there_is_no_flow_account(tmp_path):
+    eng, clock, hub, store = started(tmp_path)
+    assert store.get("perps_health")["flow"] is None
+
+
+@pytest.mark.parametrize("env, sent", [(TELEGRAM, ["Follow the buyers"]), ({}, [])], ids=["telegram", "none"])
+def test_the_flow_accounts_messages_go_out_like_every_other_alert(tmp_path, env, sent):
+    flow, clock, texts = FlowAccount(), Clock(), []
+
+    def notify(text):
+        texts.append(text)
+        return True
+
+    eng = PerpsEngine(pcfg_for(), PerpsStore(tmp_path / "perps.sqlite"), FakeHub(clock), clock=clock, sleep=_no_sleep,
+                      env=dict(env), notify=notify, flow=flow)
+
+    async def go():
+        await eng.start(clock())
+        flow.say("Follow the buyers")
+        for _ in range(3):
+            clock.t += 1.0
+            await eng.step(clock())
+            if eng._alert_task is not None:
+                await eng._alert_task
+    run(go())
+    assert [text for text in texts if "buyers" in text] == sent
+
+
 def test_bars_a_failed_write_could_not_save_are_saved_by_the_next_flush(tmp_path):
     eng, clock, hub, store = started(tmp_path)
     real = store.save_bars

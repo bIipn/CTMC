@@ -22,6 +22,7 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, time as dtime
+from itertools import zip_longest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
@@ -34,6 +35,7 @@ from ctmc.forward import report as jupiter_report
 from ctmc.perps.charts import desk_chart, price_label
 from ctmc.perps.config import PERPS_DEFAULTS, perps_config, variant_config
 from ctmc.perps.events import load_calendar
+from ctmc.perps.flow import BOOK as FLOW
 from ctmc.perps.models import BOOK_TITLES, EXIT_REASONS, STOP_REASONS, SYMBOLS, TF_SECONDS
 from ctmc.perps.news import NewsMonitor
 from ctmc.perps.paper import paper_refills
@@ -72,11 +74,13 @@ _STOP_KIND = {"stop_initial": "initial", "stop_breakeven": "breakeven", "stop_tr
 _EXIT_LONG = {"stop_initial": "initial stop", "stop_breakeven": "breakeven stop", "stop_trail": "trailing stop",
               "trend_flip": "trend-flip stop", "take_profit": "take profit", "partial": "partial take profit",
               "time": "time stop", "event": "event exit", "liquidation": "LIQUIDATED", "manual": "manual close",
-              "risk_off": "risk-off close", "end_of_data": "end of data"}
+              "risk_off": "risk-off close", "rank_left": "left the ranking", "cut_back": "cut back to size",
+              "delisted": "delisted", "end_of_data": "end of data"}
 _EXIT_SHORT = {"stop_initial": "initial stop", "stop_breakeven": "breakeven", "stop_trail": "trailing",
                "trend_flip": "trend flip", "take_profit": "take profit", "partial": "partial TP",
                "time": "time stop", "event": "event exit", "liquidation": "LIQUIDATED", "manual": "manual",
-               "risk_off": "risk-off", "end_of_data": "end of data"}
+               "risk_off": "risk-off", "rank_left": "left ranking", "cut_back": "cut back",
+               "delisted": "delisted", "end_of_data": "end of data"}
 _SOURCES = {"forexfactory": "Forex Factory", "file": "event file", "fixed_windows": "fixed windows"}
 _ARROWS = {1: "↑", 0: "→", -1: "↓"}
 _TRENDS = ("4h", "1h", "15m", "5m", "1m")
@@ -513,9 +517,19 @@ def _book_names(ctx: SimpleNamespace) -> list[str]:
     return [str(name) for name, over in variants.items() if over is not False]
 
 
+def _flow_on(ctx: SimpleNamespace) -> bool:
+    """Whether the "follow the buyers" account trades beside the books."""
+    return ctx.pcfg["flow"]["enabled"]
+
+
+def _account(ctx: SimpleNamespace, book: str) -> Mapping:
+    """The settings of a book's paper account: what it starts with and when it is topped up."""
+    return ctx.pcfg["flow"] if book == FLOW else variant_config(ctx.pcfg, book)["risk"]
+
+
 def _starting_equity(ctx: SimpleNamespace, book: str) -> float:
     try:
-        return float(variant_config(ctx.pcfg, book)["risk"]["starting_equity"])
+        return float(_account(ctx, book)["starting_equity"])
     except Exception:
         try:
             return float(ctx.pcfg["risk"]["starting_equity"])
@@ -525,7 +539,7 @@ def _starting_equity(ctx: SimpleNamespace, book: str) -> float:
 
 def _refills(ctx: SimpleNamespace, book: str) -> list[tuple[float, float]]:
     """(time, dollars) of the paper money added to the book so far, worked out as the engine does."""
-    risk = variant_config(ctx.pcfg, book)["risk"]
+    risk = _account(ctx, book)
     rows = [(_num(t.closed_at) or 0.0, net) for t in _by_book(ctx).get(book, []) if (net := _num(t.net)) is not None]
     return paper_refills(sorted(rows, key=lambda row: row[0]), float(risk["starting_equity"]),
                          risk.get("refill_below_usd"), float(risk.get("refill_usd", 1000.0)))
@@ -701,21 +715,47 @@ def _beat(ctx: SimpleNamespace, key: str) -> Any:
     return ctx.health.get(key) if isinstance(ctx.health, Mapping) else None
 
 
-def _setup_days(ctx: SimpleNamespace, since: float) -> dict:
-    """What the books that may open trades made together on each day since the setup started: their accounts
-    with open trades counted, paper money added left out (stats.by_day)."""
+def _accounts(ctx: SimpleNamespace) -> list[str]:
+    """The paper accounts the hourly report adds up: its books that may open trades, then "follow the buyers"."""
+    return _trading_books(ctx) + [FLOW] * _flow_on(ctx)
+
+
+def _samples(ctx: SimpleNamespace, book: str, since: float) -> tuple[list, list, tuple[float, float]]:
+    """(equity samples with the live value last, paper money added, where the account stood at `since`)."""
+    trades, added, live = _by_book(ctx).get(book, []), _refills(ctx, book), _equity(ctx, book)
+    samples = ctx.store.equity_series(book, since - 7 * 86400)
+    if live is not None:
+        samples.append((ctx.now, live))
+    return samples, added, equity_at(since, samples, trades, _starting_equity(ctx, book), added)
+
+
+def _book_days(ctx: SimpleNamespace, book: str, since: float) -> dict:
+    """What a book's account made on each day since then: open trades counted, paper money added left out
+    (stats.by_day)."""
     def make() -> dict:
-        days: dict = {}
-        for book in _trading_books(ctx):
-            trades, added, live = _by_book(ctx).get(book, []), _refills(ctx, book), _equity(ctx, book)
-            samples = ctx.store.equity_series(book, since - 7 * 86400)
-            if live is not None:
-                samples.append((ctx.now, live))
-            start = equity_at(since, samples, trades, _starting_equity(ctx, book), added)
-            for row in by_day([], ctx.tz_name, samples, added, start):
-                days[row["day"]] = days.get(row["day"], 0.0) + row["change"]
-        return days
-    return _cached(ctx, "setup_days", make)
+        samples, added, start = _samples(ctx, book, since)
+        return {row["day"]: row["change"] for row in by_day([], ctx.tz_name, samples, added, start)}
+    return _cached(ctx, f"days:{book}", make)
+
+
+def _book_profit(ctx: SimpleNamespace, book: str, since: float) -> list[tuple[float, float]]:
+    """[(time, dollars)]: what a book's account had made since then, sample by sample: open trades counted, paper
+    money added left out. The line starts at zero, or where the account does when that is later."""
+    samples, added, (began, first) = _samples(ctx, book, since)
+    line = [(since, 0.0)] if any(ts <= since for ts, _ in samples) else []
+    for ts, equity in samples:
+        if since < ts <= ctx.now and _num(equity) is not None:
+            line.append((ts, equity - first - math.fsum(usd for at, usd in added if began < at <= ts)))
+    return line
+
+
+def _setup_days(ctx: SimpleNamespace, since: float) -> dict:
+    """What every account that trades made together on each day since the setup started."""
+    days: dict = {}
+    for book in _accounts(ctx):
+        for day, made in _book_days(ctx, book, since).items():
+            days[day] = days.get(day, 0.0) + made
+    return days
 
 
 def _so_far(ctx: SimpleNamespace) -> str:
@@ -731,7 +771,7 @@ def _so_far(ctx: SimpleNamespace) -> str:
     if over:
         text += (f" · today {_smoney(days.get(today, 0.0))} · {sum(made > 0 for made in over)} of {len(over)} "
                  f"day{'s' if len(over) != 1 else ''} up")
-    return f"all books {text}" if _chart_books(ctx) != _trading_books(ctx) else text
+    return f"all books {text}" if _flow_on(ctx) or _chart_books(ctx) != _trading_books(ctx) else text
 
 
 def _caption(ctx: SimpleNamespace) -> str:
@@ -748,22 +788,23 @@ def _caption(ctx: SimpleNamespace) -> str:
     try:
         if ctx.store is not None and ctx.pcfg is not None and not ctx.disabled:
             books = _chart_books(ctx)
-            if books == ["base"]:
+            if books != ["base"]:
+                drawn = "long-hold" if set(books) <= set(BOOK_TITLES) else ", ".join(_esc(b, 24) for b in books)
+            name, so_far = _esc(_beat(ctx, "setup"), 40), _so_far(ctx)
+            if so_far or books != ["base"]:
+                lines.append(" · ".join(x for x in (f"Setup {name}" if name else "", so_far) if x) or "Setup n/a")
+            else:
                 pieces = _by_book(ctx).get("base", [])
                 midnight = _midnight(ctx.now, ctx.zone)
                 today = math.fsum(_num(p.net) or 0.0 for p in pieces if _between(p.closed_at, midnight, ctx.now))
                 lines.append(f"Base equity {_money(_equity(ctx))} · today {_smoney(today)}")
-            else:
-                drawn = "long-hold" if set(books) <= set(BOOK_TITLES) else ", ".join(_esc(b, 24) for b in books)
-                name, so_far = _esc(_beat(ctx, "setup"), 40), _so_far(ctx)
-                lines.append(" · ".join(x for x in (f"Setup {name}" if name else "", so_far) if x) or "Setup n/a")
     except Exception:
         pass
     rep = (ctx.pcfg or {}).get("report") or {}
     tf, hours = rep.get("chart_tf"), _num(rep.get("chart_hours"))
     if tf in TF_SECONDS and hours:
         window = f"{hours / 24:g} days" if hours >= 48 and hours % 24 == 0 else f"{hours:g}h"
-        lines.append(f"<i>{tf} candles, last {window} · {drawn} entries and exits · 7-day equity by book</i>")
+        lines.append(f"<i>{tf} candles, last {window} · {drawn} entries and exits · 7-day profit by book</i>")
     text = "\n".join(lines)
     while len(text) > CAPTION_LIMIT and len(lines) > 1:
         lines.pop()
@@ -803,6 +844,8 @@ def _short_blocks(ctx: SimpleNamespace) -> list[str]:
         return [f"Perps unavailable: {_esc(ctx.store_error, 200)}"]
     blocks = [_guard("Setup", _short_setup, ctx)]
     others = [_guard(_book_title(book), lambda c, b=book: _short_other(c, b), ctx) for book in _sent_books(ctx)]
+    if _flow_on(ctx):
+        others.append(_guard(_book_title(FLOW), _short_flow, ctx))
     if _opens(ctx, "base"):
         blocks += [_guard("Book", _short_book, ctx), _guard("Open", _short_open, ctx),
                    _guard("Last hour", _short_closed, ctx), *others]
@@ -907,6 +950,48 @@ def _short_other(ctx: SimpleNamespace, book: str) -> str:
     return "\n".join(lines)
 
 
+def _short_flow(ctx: SimpleNamespace) -> str:
+    """The "follow the buyers" account: what it is worth and has made, then its longs and shorts side by side,
+    the best first, each with what it has made after its fee and funding."""
+    live = _beat(ctx, "flow") if ctx.perps_healthy else None
+    live = live if isinstance(live, Mapping) else {}
+    marks = live.get("marks") if isinstance(live.get("marks"), Mapping) else {}
+    sides: dict[str, list[tuple[str, float | None]]] = {"long": [], "short": []}
+    for pos in _all_positions(ctx):
+        if pos.variant == FLOW and pos.side in sides:
+            mark = _positive(marks.get(pos.symbol))
+            made = None if mark is None else _num(pos.unrealized(mark) - pos.fees_paid - pos.funding_paid)
+            sides[pos.side].append((_ascii(pos.symbol, 9) or "?", made))
+    held = ", ".join(f"{len(rows)} {side}{'s' * (len(rows) != 1)}" for side, rows in sides.items() if rows)
+    lines = [f"<b>{_book_title(FLOW)}</b> · equity {_money(_equity(ctx, FLOW))} · {held or 'none open'}"]
+    if live.get("traded") is not None:
+        since = _num(_beat(ctx, "setup_since"))
+        today = _book_days(ctx, FLOW, since).get(_local(ctx.now, ctx.zone).date()) if since is not None else None
+        lines.append(f"So far {_smoney(live.get('made'))} · today {_smoney(today)}")
+    added = _topups(ctx, FLOW)
+    if added:
+        lines.append(f"Paper refills so far: {_money(added)} (not profit)")
+    if held:
+        columns = [[_flow_cell(f"{side.capitalize()}s", _total([made for _, made in rows])),
+                    *(_flow_cell(*row) for row in sorted(rows, key=lambda row: -(row[1] or 0.0)))]
+                   for side, rows in sides.items()]
+        lines.append(_pre(f"{left:<15}  {right}" for left, right in zip_longest(*columns, fillvalue="")))
+    if live and live.get("traded") is None:
+        lines.append("It is reading its data. The first trades follow right after.")
+    elif live:
+        lines.append("Today's trades are waiting for Binance's numbers" if live.get("late")
+                     else f"Next trades {_stamp(live.get('next'), ctx.zone)}")
+    return "\n".join(lines)
+
+
+def _flow_cell(name: str, made: float | None) -> str:
+    return f"{name:<9}{_tmoney(made, 7):>6}"
+
+
+def _total(values: list[float | None]) -> float | None:
+    return None if None in values else math.fsum(values)
+
+
 def _short_closed(ctx: SimpleNamespace) -> str:
     since = ctx.now - 3600
     closed = [p for p in positions_from_pieces(_by_book(ctx).get("base", []))
@@ -970,9 +1055,9 @@ def _short_event(ctx: SimpleNamespace) -> str:
 
 
 def _chart(ctx: SimpleNamespace) -> bytes | None:
-    """The picture per 6.17: chart_tf bars, the base book's trades and positions, and 7 days of every book's
-    equity; while base opens nothing new, the same for the books that do. None when charts are off, perps are
-    off or nothing could be drawn."""
+    """The picture per 6.17: chart_tf bars, the base book's trades and positions (while base opens nothing new,
+    those of the books that do), and what every reported account made over 7 days. None when charts are off, perps
+    are off or nothing could be drawn."""
     if ctx.pcfg is None or ctx.disabled or ctx.store is None:
         return None
     rep = ctx.pcfg.get("report") or {}
@@ -988,13 +1073,9 @@ def _chart(ctx: SimpleNamespace) -> bytes | None:
         books = _chart_books(ctx)
         trades = [t for book in books for t in ctx.store.trades(book, since=since)]
         positions = [p for p in _all_positions(ctx) if p.variant in books]
-        equity = {}
-        for book in _book_names(ctx) if books == ["base"] else books:
-            series = ctx.store.equity_series(book, since=ctx.now - 7 * 86400)
-            if series:
-                equity[BOOK_TITLES.get(book, book)] = series
+        profit = {_book_title(book): _book_profit(ctx, book, ctx.now - 7 * 86400) for book in _accounts(ctx) or books}
         # the chart stamps the Pacific time in its own corner, so the title does not say it twice
-        png = desk_chart(bars, trades, positions, equity, ctx.now, ctx.tz_name, TITLE, hours=hours)
+        png = desk_chart(bars, trades, positions, profit, ctx.now, ctx.tz_name, TITLE, hours=hours)
     except Exception as exc:
         log.warning("desk: the chart failed (%s)", type(exc).__name__)
         ctx.chart_note = f"<i>Chart unavailable: {_esc(_why(exc, ctx.root), 160)}</i>"
@@ -1099,7 +1180,7 @@ class _BookView:
 def _equity(ctx: SimpleNamespace, book: str = "base") -> float | None:
     """A book's equity (base unless named): the live heartbeat, else a stored sample at most 15 minutes old."""
     if ctx.perps_healthy:
-        books = ctx.health.get("books")
+        books = ctx.health if book == FLOW else ctx.health.get("books")
         row = books.get(book) if isinstance(books, Mapping) else None
         value = _num(row.get("equity")) if isinstance(row, Mapping) else None
         if value is not None:

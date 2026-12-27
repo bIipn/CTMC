@@ -72,13 +72,19 @@ def equity(days: int = 8) -> dict[str, list[tuple[float, float]]]:
             "strict": [(NOW - hours * 3600 + i * 3600, 1000.0 - i * 0.02) for i in range(hours + 1)]}
 
 
+def profit(*names: str) -> dict[str, list[tuple[float, float]]]:
+    """What each account made over the last week, hour by hour: one up, one down, and so on."""
+    return {name: [(NOW - 7 * DAY + i * 3600, (-1) ** k * i * (0.6 + 0.2 * k)) for i in range(7 * 24 + 1)]
+            for k, name in enumerate(names or ("Base", "Long holds"))}
+
+
 def desk_inputs():
     bars = {"BTC": candles(97000.0, 120), "ETH": candles(3300.0, 120), "SOL": candles(187.0, 120)}
     trades = [closed("BTC", "long", NOW - 20 * 3600, NOW - 18 * 3600, 96500.0, 97400.0, 18.4),
               closed("ETH", "short", NOW - 10 * 3600, NOW - 9 * 3600, 3290.0, 3310.0, -9.8),
               closed("SOL", "long", NOW - 40 * 3600, NOW - 5 * 3600, 185.0, 188.0, 4.1)]   # entered before the window
     positions = [position("SOL", "long", NOW - 2 * 3600, 187.4, 184.9)]
-    return bars, trades, positions, equity()
+    return bars, trades, positions, profit()
 
 
 def png_size(data: bytes) -> tuple[int, int]:
@@ -113,9 +119,9 @@ def test_desk_chart_is_a_portrait_png():
 
 def test_desk_chart_with_nothing_to_draw_is_none():
     assert charts.desk_chart({}, [], [], {}, NOW, TZ, "Desk") is None
-    assert charts.desk_chart({"BTC": []}, [], [], {"base": []}, NOW, TZ, "Desk") is None
+    assert charts.desk_chart({"BTC": []}, [], [], {"Base": []}, NOW, TZ, "Desk") is None
     stale = {"BTC": candles(97000.0, 20, end=NOW - 3 * DAY)}             # nothing inside the last 24 hours
-    assert charts.desk_chart(stale, [], [], {"base": [(NOW - 30 * DAY, 1000.0)]}, NOW, TZ, "Desk") is None
+    assert charts.desk_chart(stale, [], [], {"Base": [(NOW - 30 * DAY, 10.0)]}, NOW, TZ, "Desk") is None
     assert charts.desk_chart(*desk_inputs(), float("nan"), TZ, "Desk") is None
 
 
@@ -131,7 +137,7 @@ def test_desk_panels_show_the_window_with_emas_marks_and_position_lines():
     from matplotlib.colors import to_rgba
     bars, trades, positions, eq = desk_inputs()
     fig = figure(bars, trades, positions, eq, NOW, TZ, "Desk")
-    assert [ax.get_gid() for ax in fig.axes] == ["panel:BTC", "panel:ETH", "panel:SOL", "panel:equity"]
+    assert [ax.get_gid() for ax in fig.axes] == ["panel:BTC", "panel:ETH", "panel:SOL", "panel:profit"]
 
     btc = panel(fig, "panel:BTC")
     (bodies,) = drawn(btc, "candles")
@@ -167,17 +173,47 @@ def test_desk_panels_show_the_window_with_emas_marks_and_position_lines():
     assert any("187.40" in t for t in texts) and any("184.90" in t for t in texts)
 
 
-def test_desk_equity_panel_shows_every_book_over_seven_days():
-    bars, trades, positions, eq = desk_inputs()
-    fig = figure(bars, trades, positions, eq, NOW, TZ, "Desk")
-    ax = panel(fig, "panel:equity")
-    lines = {line.get_gid(): line for line in ax.get_lines() if (line.get_gid() or "").startswith("equity:")}
-    assert set(lines) == {"equity:base", "equity:strict"}
-    xs = lines["equity:base"].get_xdata()
+def test_the_bottom_panel_shows_what_every_account_made_over_seven_days():
+    bars, trades, positions, _ = desk_inputs()
+    made = profit() | {"Older": [(NOW - 8 * DAY, 5.0)]}                      # nothing inside the week: no line
+    fig = figure(bars, trades, positions, made, NOW, TZ, "Desk")
+    ax = panel(fig, "panel:profit")
+    assert ax.get_title(loc="left") == "Paper profit by book · last 7 days"
+    lines = {line.get_gid(): line for line in ax.get_lines() if (line.get_gid() or "").startswith("profit:")}
+    assert set(lines) == {"profit:Base", "profit:Long holds"}
+    xs = lines["profit:Base"].get_xdata()
     assert min(xs) >= x(NOW - 7 * DAY) - 1e-9 and max(xs) <= x(NOW) + 1e-9
-    labels = [t.get_text() for t in ax.get_legend().get_texts()]
-    assert labels[0].startswith("base") and labels[1].startswith("strict")
-    assert "1,0" in labels[0]                                # the last value, with a thousands separator
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["Base  +\\$101", "Long holds  -\\$134"]
+    (zero,) = drawn(ax, "zero")
+    assert list(zero.get_ydata()) == [0, 0]                                  # above it a book is up, below it down
+    lo, hi = ax.get_ylim()
+    assert lo < -134.4 and hi > 100.8
+    assert "\\$0" in [t.get_text() for t in price_labels(ax)]
+
+
+@pytest.mark.parametrize("names", [("Base",), ("Base", "Long holds", "Long holds 1h", "Follow the buyers"),
+                                   tuple(f"Book number {i}" for i in range(9))], ids=["one", "four", "nine"])
+def test_the_names_of_the_accounts_stand_over_their_panel_never_on_a_line(names):
+    """The box of names used to cover the panel, and with every book in it ran out of the picture."""
+    fig = figure(*week_of_two_books()[:3], profit(*names), NOW, TZ, "CTMC Desk · Paper", hours=168)
+    ax, renderer = panel(fig, "panel:profit"), fig.canvas.get_renderer()
+    frame, box = ax.get_window_extent(renderer), ax.get_legend().get_window_extent(renderer)
+    title = ax._left_title.get_window_extent(renderer)
+    assert frame.y1 <= box.y0 and box.y1 <= title.y0 + 1 and box.x1 <= 1280
+    assert frame.height >= 80
+    assert len(ax.get_legend().get_texts()) == len(names)
+    boxes = shown_texts(fig)
+    assert not [(a, b) for (a, x), (b, y) in itertools.combinations(boxes.items(), 2)
+                if x.padded(-1).overlaps(y.padded(-1))]
+
+
+@pytest.mark.parametrize("way", [1, -1], ids=["every account up", "every account down"])
+def test_the_zero_line_keeps_its_label_when_every_account_is_on_the_same_side(way):
+    made = {name: [(NOW - 7 * DAY + i * 3600, way * i * (k + 1.0)) for i in range(7 * 24 + 1)]
+            for k, name in enumerate(("Base", "Long holds"))}
+    fig = figure(*week_of_two_books()[:3], made, NOW, TZ, "Desk", hours=168)       # the shortest panel there is
+    fig.canvas.draw()
+    assert "\\$0" in [t.get_text() for t in price_labels(panel(fig, "panel:profit"))]
 
 
 @pytest.mark.parametrize("now, abbrev", [(NOW, "PST"), (SUMMER, "PDT")])
@@ -213,7 +249,7 @@ def test_chart_dates_read_like_the_report_weekday_month_day_in_the_given_timezon
     """One date style everywhere, US order in Pacific time: Wed Jan 15, never 15 Jan or Jan 09."""
     fig = figure(*desk_inputs(), NOW, TZ, "Desk")
     assert "Wed Jan 15 12:00 PST" in [t.get_text() for t in fig.texts]
-    assert x_labels(panel(fig, "panel:equity")) == ["Thu Jan 9", "Fri Jan 10", "Sat Jan 11", "Sun Jan 12",
+    assert x_labels(panel(fig, "panel:profit")) == ["Thu Jan 9", "Fri Jan 10", "Sat Jan 11", "Sun Jan 12",
                                                     "Mon Jan 13", "Tue Jan 14", "Wed Jan 15"]
     week = figure({"BTC": candles(97000.0, 600)}, [], [], {}, NOW, TZ, "Desk", hours=120)
     labels = x_labels(panel(week, "panel:BTC"))
@@ -225,7 +261,7 @@ def test_the_last_price_tag_never_covers_a_price_label():
     for sym, round_px in (("BTC", 96000.0), ("ETH", 3280.0), ("SOL", 186.0)):   # a close right on a scale step
         last = bars[sym][-1]
         bars[sym][-1] = Bar(last.t, round_px * 1.001, round_px * 1.002, round_px * 0.999, round_px, last.v)
-    fig = figure(bars, [], [], equity(), NOW, TZ, "Desk")
+    fig = figure(bars, [], [], profit(), NOW, TZ, "Desk")
     renderer = fig.canvas.get_renderer()
     for sym in bars:
         ax = panel(fig, f"panel:{sym}")
@@ -237,7 +273,7 @@ def test_the_last_price_tag_never_covers_a_price_label():
 
 
 @pytest.mark.parametrize("gid, room", [("panel:BTC", 60), ("panel:ETH", 60), ("panel:SOL", 60),
-                                       ("panel:equity", 40)])     # the short equity panel: round levels first
+                                       ("panel:profit", 40)])     # the short profit panel: round levels first
 def test_price_scales_keep_a_few_well_spaced_labels_for_a_phone(gid, room):
     fig = figure(*desk_inputs(), NOW, TZ, "Desk")
     renderer = fig.canvas.get_renderer()
@@ -326,8 +362,7 @@ def week_of_two_books():
     bars = {sym: candles(px, 240, tf=3600) for sym, px in bases.items()}
     held = [position(sym, "short", NOW - k * 7200, px * (1 + 0.002 * k), px * (1.05 + 0.002 * k))
             for sym, px in bases.items() for k in (1, 2)]
-    books = {"Long holds": equity()["base"], "Long holds 1h": equity()["strict"]}
-    return bars, [], held, books
+    return bars, [], held, profit("Long holds", "Long holds 1h")
 
 
 @pytest.mark.parametrize("font", ["DejaVu Sans", None])                      # the image's font, and this machine's
@@ -381,8 +416,8 @@ def test_a_symbol_without_recent_bars_gets_a_note_not_a_blank():
     sol = panel(fig, "panel:SOL")
     assert any("no" in t.get_text() and "bars" in t.get_text() for t in sol.texts)
     assert not drawn(sol, "candles")
-    eq = panel(fig, "panel:equity")
-    assert any("no equity" in t.get_text() for t in eq.texts)
+    made = panel(fig, "panel:profit")
+    assert any("no results" in t.get_text() for t in made.texts)
 
 
 def test_desk_chart_hours_setting_and_long_histories():

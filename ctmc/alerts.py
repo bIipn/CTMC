@@ -97,6 +97,9 @@ EXIT_WORDS = {
     "liquidation": "liquidated",
     "manual": "manual close",
     "risk_off": "risk-off close",
+    "rank_left": "left the ranking",
+    "cut_back": "cut back to size",
+    "delisted": "delisted",
     "end_of_data": "end of data",
 }
 
@@ -636,6 +639,63 @@ def _reason(code: Any) -> str:
         return EXIT_WORDS[code]
     text = _plain(code.replace("_", " ") if isinstance(code, str) else None, REASON_MAX)
     return _esc(text) if text else "n/a"
+
+
+# ── the "follow the buyers" account ───────────────────────────────────────────
+
+def flow_trades(opened: list[Position], reduced: list[ClosedTrade], equity: float | None, longs: int,
+                shorts: int) -> str:
+    """The day's trades in one message: what was opened, closed and cut back, and what is held now."""
+    whole = [t for t in reduced if not t.partial]
+    groups = [
+        (f"{LONG_ICON} New longs", [_opened(p) for p in opened if p.side == "long"]),
+        (f"{SHORT_ICON} New shorts", [_opened(p) for p in opened if p.side == "short"]),
+        (f"{WIN_ICON} Closed", [_taken(t) for t in whole if t.net > 0]),
+        (f"{LOSS_ICON} Closed", [_taken(t) for t in whole if t.net <= 0]),
+        (f"{PARTIAL_ICON} Cut back", [_taken(t) for t in reduced if t.partial]),
+    ]
+    lines = [DOT.join([head, *items]) for head, items in groups if items]
+    return "\n".join([_flow_head("today's trades" if lines else "nothing to change today"), *lines,
+                      f"{longs} longs, {shorts} shorts{DOT}{_account(equity)}"])
+
+
+def flow_cut(trade: ClosedTrade, left_usd: float) -> str:
+    return (f"{PARTIAL_ICON} " + _flow_head(f"{_esc(_symbol(trade.symbol) or 'n/a')} {trade.side} had grown to twice "
+                                            f"its size, cut back to ${left_usd:,.0f}") + DOT + _money(trade.net))
+
+
+def flow_closed(reason: str, trades: list[ClosedTrade], equity: float | None) -> str:
+    """Trades closed outside the daily round: a liquidation, a coin that is gone, no new ranking for days."""
+    icon, why = {
+        "liquidation": ("\U0001F4A5", "LIQUIDATED: the account no longer covered its margin"),
+        "delisted": ("\U0001F44B", f"{', '.join(_esc(_symbol(t.symbol) or 'n/a') for t in trades)} leaves Hyperliquid"),
+        "risk_off": ("\u26D4", "no new ranking for days, so nothing is held any more"),
+    }[reason]
+    count = f"{len(trades)} trade{'' if len(trades) == 1 else 's'} closed"
+    return f"{icon} {_flow_head(why)}\n{count}, {_money(math.fsum(t.net for t in trades))}{DOT}{_account(equity)}"
+
+
+def flow_late(day: int) -> str:
+    """`day` counts from 1970-01-01, as everywhere in the flow modules."""
+    date = time.gmtime(day * 86400)
+    return "\u23F3 " + _flow_head(f"no trades yet today, Binance's numbers for {time.strftime('%b', date)} "
+                                  f"{date.tm_mday} are late. What it holds stays as it is.")
+
+
+def _flow_head(text: str) -> str:
+    return f"<b>{BOOK_TITLES['flow']}</b>{DOT}{text}"
+
+
+def _opened(pos: Position) -> str:
+    return f"{_esc(_symbol(pos.symbol) or 'n/a')} ${pos.qty * pos.entry:,.0f}"
+
+
+def _taken(trade: ClosedTrade) -> str:
+    return f"{_esc(_symbol(trade.symbol) or 'n/a')} {trade.side} {_money(trade.net)}"
+
+
+def _account(equity: float | None) -> str:
+    return "account n/a" if equity is None else f"account ${equity:,.2f}"
 
 
 # ── deliver_text ──────────────────────────────────────────────────────────────

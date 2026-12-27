@@ -26,7 +26,9 @@ import yaml
 
 import ctmc.env
 from ctmc.perps import cli, history
+from ctmc.perps.config import PERPS_DEFAULTS
 from ctmc.perps.feeds.base import Blocked, FeedError
+from ctmc.perps.flow_book import FlowBook
 from ctmc.perps.models import TF_SECONDS, Bar, ClosedTrade, FeedStatus
 from ctmc.perps.store import PerpsStore
 
@@ -239,6 +241,23 @@ def test_the_real_engine_is_wired_paper_only_and_refuses_ctmc_perps_live(tmp_pat
         cli.build_engine(pcfg, tmp_path, alerts_on=False, env={"CTMC_PERPS_LIVE": "1"})
 
 
+def test_the_flow_account_is_built_only_when_it_is_switched_on(tmp_path):
+    from ctmc.perps.config import perps_section_config
+    for on in (False, True):
+        engine, closers = cli.build_engine(perps_section_config({"flow": {"enabled": on}}), tmp_path / str(on),
+                                           alerts_on=False, env={})
+        try:
+            assert (engine.flow is not None) is on
+            if on:
+                assert engine.flow.store is engine.store and engine.flow.source.name == "hyperliquid"
+                assert engine.flow.source.http is engine.hub.http and engine.flow.book.equity({}) == 2500.0
+        finally:
+            for close in closers:
+                res = close()
+                if asyncio.iscoroutine(res):
+                    asyncio.run(res)
+
+
 # --------------------------------------------------------------------------------------------- #
 # status and report on a store under tmp_path
 
@@ -393,6 +412,81 @@ def test_report_shows_the_books_of_the_telegram_report_day_by_day(tmp_path, caps
 
 # --------------------------------------------------------------------------------------------- #
 # download with a fake HTTP layer
+
+def _buyers_account(path: Path, mid: float) -> None:
+    """Two days of the "follow the buyers" account: four trades opened on the first morning, one closed and one cut
+    back on the second."""
+    st = PerpsStore(path)
+    book = FlowBook(st, PERPS_DEFAULTS["flow"], fee_rate=0.00045)
+    st.record_equity(mid + 6 * 3600, "flow", 2500.0, 0.0, 0.0, 0)
+    for coin, side, usd, px in (("HYPE", "long", 300.0, 60.0), ("ZEC", "long", 260.0, 520.0),
+                                ("WIF", "short", 240.0, 0.30), ("kPEPE", "short", 200.0, 0.01)):
+        book.open(coin, side, usd, px, mid + 7 * 3600, share=0.1, max_leverage=5.0, score=0.95, day=20_809)
+    st.record_equity(mid + 20 * 3600, "flow", 2512.0, 0.0, 12.0, 4)
+    book.close("ZEC", 540.0, mid + 86400 + 7 * 3600, "rank_left")
+    book.cut("WIF", 120.0, 0.24, mid + 86400 + 9 * 3600, "cut_back")
+    st.record_equity(mid + 86400 + 20 * 3600, "flow", 2530.0, 0.0, 30.0, 3)
+    st.close()
+
+
+def test_report_lists_the_buyers_account_day_by_day_and_trade_by_trade(cfg, tmp_path, capsys):
+    """The deploy log is the only look at the VM: with its trades listed they can be checked against the rules."""
+    mid = _utc(2026, 12, 23, 8)                                            # midnight in Los Angeles
+    _buyers_account(tmp_path / "perps.sqlite", mid)
+    where = ("--data-dir", str(tmp_path))
+    assert _main(cfg, "report", "--start", "2026-12-23T08:00", "--end", "2026-12-25T08:00", *where) == 0
+    out = capsys.readouterr().out
+    lines = [x.strip() for x in out.splitlines()]
+    row = next(re.split(r"\s{2,}", x) for x in lines if x.startswith("flow "))
+    assert row[:3] == ["flow", "1", "1/0"] and row[6] == "+$9.76"                           # ZEC: 260 x 20/520 less fees
+    at = next(i for i, x in enumerate(lines) if x.startswith("flow day by day"))
+    assert [re.split(r"\s{2,}", x)[-2:] for x in lines[at + 3:at + 6]] == [
+        ["$2,512.00", "+$12.00"], ["$2,530.00", "+$18.00"], ["$2,530.00", "+$30.00"]]
+    at = lines.index("flow trades closed")
+    assert [re.split(r"\s{2,}", x) for x in (lines[at + 1], *lines[at + 3:at + 5])] == [
+        ["coin", "side", "opened", "closed", "entry", "exit", "size", "net", "why"],
+        ["ZEC", "long", "Wed Dec 23 07:00 PST", "Thu Dec 24 07:00 PST", "520", "540", "$260.00", "+$9.76", "rank_left"],
+        ["WIF", "short", "Wed Dec 23 07:00 PST", "Thu Dec 24 09:00 PST", "0.3", "0.24", "$150.00", "+$29.88",
+         "cut_back"]]
+    at = lines.index("flow trades open")
+    assert [re.split(r"\s{2,}", x) for x in (lines[at + 1], *lines[at + 3:at + 6])] == [
+        ["coin", "side", "opened", "entry", "size", "fees and funding"],
+        ["HYPE", "long", "Wed Dec 23 07:00 PST", "60", "$300.00", "$0.14"],
+        ["WIF", "short", "Wed Dec 23 07:00 PST", "0.3", "$90.00", "$0.04"],
+        ["kPEPE", "short", "Wed Dec 23 07:00 PST", "0.01", "$200.00", "$0.09"]]
+
+
+def test_report_leaves_the_buyers_account_out_of_a_time_it_did_not_run(cfg, tmp_path, capsys):
+    mid = _utc(2026, 12, 23, 8)
+    _buyers_account(tmp_path / "perps.sqlite", mid)
+    assert _main(cfg, "report", "--start", "2026-12-20T08:00", "--end", "2026-12-23T08:00",
+                 "--data-dir", str(tmp_path)) == 0
+    assert "flow" not in capsys.readouterr().out.replace("Open now: flow 3", "")
+
+
+def test_status_shows_the_buyers_account_under_the_books(cfg, tmp_path, capsys):
+    path = tmp_path / "perps.sqlite"
+    _buyers_account(path, NOW - 2 * 86400)
+    st = PerpsStore(path)
+    beat = {"ts": time.time() - 5, "version": "abc1234", "paper": True, "started_at": NOW - 60,
+            "books": {"base": {"equity": 1000.0, "open": 0, "open_risk": 0.0, "day_net": 0.0, "trades": 0}},
+            "market": {"BTC": {"price": 90000.0}},
+            "flow": {"equity": 2612.4, "made": 112.4, "open": 3, "marks": {}, "ranked": 20_813, "traded": 20_813,
+                     "late": False, "next": _utc(2026, 12, 29, 15)}}
+    st.put("perps_health", beat)
+    st.close()
+    where = ("--data-dir", str(tmp_path))
+    assert _main(cfg, "status", *where) == 0
+    out = capsys.readouterr().out
+    line = "Follow the buyers: equity $2,612.40 · made +$112.40 · 3 open · next trades Tue Dec 29 07:00 PST"
+    assert line in out.splitlines() and out.index("Books") < out.index(line) < out.index("Market")
+    assert "flow HYPE long entry 60 no stop · 3x" in out and "n/a ()" not in out
+    st = PerpsStore(path)
+    st.put("perps_health", beat | {"flow": beat["flow"] | {"late": True}})
+    st.close()
+    assert _main(cfg, "status", *where) == 0
+    assert "3 open · today's trades are LATE, waiting for Binance's numbers" in capsys.readouterr().out
+
 
 def test_download_fetches_the_backtest_files_verifies_them_and_lists_the_missing(cfg, tmp_path, monkeypatch,
                                                                                  capsys):
@@ -787,7 +881,7 @@ def test_perps_help_through_python_m_ctmc_imports_no_meme_module():
 
 def test_importing_the_perps_cli_and_the_engine_path_imports_no_meme_module():
     mods = _modules_after("import ctmc.perps.cli, ctmc.perps.engine, ctmc.perps.backtest, ctmc.perps.feeds.hub, "
-                          "ctmc.perps.news, ctmc.perps.polymarket, ctmc.alerts")
+                          "ctmc.perps.news, ctmc.perps.polymarket, ctmc.perps.flow_desk, ctmc.alerts")
     assert "ctmc.perps.engine" in mods and not (mods & MEME), mods & MEME
 
 

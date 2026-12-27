@@ -22,6 +22,7 @@ public trade price. The engine
     (10 s), feed status, ctx samples, intel digests and health snapshots (1 min), equity (5 min), the
     daily prune in batches, mover alerts (a worker thread; a poll is skipped while one still runs) and
     trade alerts for `alerts.trade_books`;
+  * runs the "follow the buyers" account (flow_desk.py) as a task of its own when `flow.enabled` is on;
   * stops on SIGINT or SIGTERM: waiting orders are dropped (entries journaled `shutdown`), positions stay
     open and saved;
   * keeps going unattended: a venue switch that fails is tried again (the hub's venue is followed even when
@@ -62,6 +63,7 @@ from ctmc.perps.timing import Report, Sequencer, on_the_hour
 
 if TYPE_CHECKING:
     from ctmc.perps.feeds.hub import FeedHub
+    from ctmc.perps.flow_desk import FlowDesk
     from ctmc.perps.news import NewsMonitor
     from ctmc.perps.polymarket import PolymarketWatch
     from ctmc.perps.store import PerpsStore
@@ -189,7 +191,8 @@ class PerpsEngine:
                  news: NewsMonitor | None = None, poly: PolymarketWatch | None = None, *,
                  clock: Callable[[], float] = time.time, sleep=asyncio.sleep,
                  notify: Callable[[str], bool] | None = None,
-                 movers: Callable[[], list[dict]] | None = None, env: Mapping = os.environ) -> None:
+                 movers: Callable[[], list[dict]] | None = None, env: Mapping = os.environ,
+                 flow: FlowDesk | None = None) -> None:
         _paper_only(pcfg, env)
         self.pcfg = pcfg
         self.store = store
@@ -201,6 +204,9 @@ class PerpsEngine:
         self.notify = notify
         self.movers = movers
         self.env = env
+        self.flow = flow                                        # the "follow the buyers" account, if it is on
+        if flow is not None:
+            flow.say = self._say
         self.enabled = pcfg.get("enabled", True) is True
         self.symbols: tuple[str, ...] = tuple(pcfg.get("symbols") or ())
         self.version = str(env.get("CTMC_VERSION") or "")[:40]
@@ -249,7 +255,7 @@ class PerpsEngine:
         self._mover_task: asyncio.Future | None = None
         self._prune_task: asyncio.Future | None = None
         self._tasks: list[asyncio.Future] = []
-        self._supervised: dict[str, tuple[Callable[[], Any], asyncio.Future]] = {}   # hub, news, Polymarket
+        self._supervised: dict[str, tuple[Callable[[], Any], asyncio.Future]] = {}   # hub, news, Polymarket, flow
         self._restart_at: dict[str, float] = {}
         self._due = {"health": -math.inf, "minute": -math.inf, "equity": -math.inf, "prune": math.inf,
                      "movers": -math.inf, "feeds": -math.inf}
@@ -671,6 +677,8 @@ class PerpsEngine:
             for name, monitor in (("news", self.news), ("polymarket", self.poly)):
                 if monitor is not None and getattr(monitor, "http", None) is not None:
                     self._supervise(name, monitor.run)
+            if self.flow is not None:
+                self._supervise("flow", self.flow.run)
             while not self._stopping:
                 t0 = self.clock()
                 await self.step(t0)
@@ -1163,6 +1171,11 @@ class PerpsEngine:
         except Exception as exc:
             self._error("trade alert", exc)
 
+    def _say(self, text: str) -> None:
+        """Queue a message for Telegram; without alerts it goes nowhere."""
+        if self.alerts_on:
+            self._alerts.append(text)
+
     async def _send_alerts(self) -> None:
         while self._alerts:
             text = self._alerts.popleft()
@@ -1567,6 +1580,7 @@ class PerpsEngine:
             "setup": self.pcfg["setup"], "setup_since": self.setup_since,
             "disabled": False, "venue": self.venue,
             "books": self._books_health(now) if self._started else {},
+            "flow": self.flow.status(now) if self.flow is not None else None,
             "market": self._market(now) if self.bars is not None else {},
             "intel": self._intel(now),
             "feeds": feeds,

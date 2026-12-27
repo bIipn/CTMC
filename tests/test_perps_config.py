@@ -1169,6 +1169,35 @@ def test_the_settings_check_ignores_mappings_that_set_nothing():
     assert_settings_in_force(raw, perps_section_config(copy.deepcopy(raw)))
 
 
+# --- the "follow the buyers" account ----------------------------------------------------------------
+
+def test_the_flow_account_ships_switched_off():
+    assert perps_section_config(None)["flow"]["enabled"] is False
+    assert perps_section_config({"flow": {"enabled": True}})["flow"]["gross"] == 2.0
+
+
+@pytest.mark.parametrize("key, value", [
+    ("enabled", 1), ("starting_equity", 0), ("refill_below_usd", -1), ("refill_usd", 0), ("gross", 0), ("gross", 6),
+    ("longs", 0), ("longs", 2.5), ("shorts", 51), ("top", 29), ("enter", 0), ("enter", 0.5), ("leave", 0.6),
+    ("size_range", 0.5), ("cut_back", 1.0), ("min_age_days", 29), ("min_age_days", 61), ("min_day_usd", -1),
+    ("min_trade_usd", 0), ("hour_utc", 11), ("hour_utc", 24), ("hour_utc", 15.5), ("stale_days", 1),
+    ("stale_days", 31), ("typo", 1)], ids=str)
+def test_flow_settings_that_make_no_sense_are_refused(key, value):
+    rejected({"flow": {key: value}}, "flow", key)
+
+
+def test_a_coin_must_not_leave_the_flow_account_before_it_may_enter():
+    rejected({"flow": {"enter": 0.2, "leave": 0.1}}, "flow.leave", "flow.enter")
+
+
+def test_the_flow_account_is_topped_up_below_its_start_only():
+    rejected({"flow": {"starting_equity": 2500, "refill_below_usd": 2500}}, "flow.refill_below_usd", "starting_equity")
+
+
+def test_no_book_may_take_the_flow_accounts_name():
+    rejected({"variants": {"flow": {}}}, "flow")
+
+
 def test_the_perps_section_of_config_yaml_loads():
     raw = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     assert "perps" in raw

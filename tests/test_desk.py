@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import html
 import inspect
 import json
@@ -306,9 +307,9 @@ def quiet(monkeypatch):
     """No real chart unless a test asks for one (drawing is slow), no real sleeps, a fixed version."""
     calls = []
 
-    def fake_chart(bars, trades, positions, equity, now, tz, title, *, hours=None, equity_days=7.0):
-        calls.append(SimpleNamespace(bars=bars, trades=list(trades), positions=list(positions), equity=equity,
-                                     now=now, tz=tz, title=title, hours=hours, equity_days=equity_days))
+    def fake_chart(bars, trades, positions, profit, now, tz, title, *, hours=None, profit_days=7.0):
+        calls.append(SimpleNamespace(bars=bars, trades=list(trades), positions=list(positions), profit=profit,
+                                     now=now, tz=tz, title=title, hours=hours, profit_days=profit_days))
         return b"\x89PNG stub"
 
     monkeypatch.setattr(desk, "desk_chart", fake_chart)
@@ -759,10 +760,170 @@ def test_the_picture_and_its_caption_follow_the_long_holds_when_the_short_term_b
     assert list(call.bars)[:3] == ["WIF", "ETH", "BTC"]                      # held coins first, the newest trade first
     assert {t.variant for t in call.trades} == {"swing1h"} and len(call.trades) == 1
     assert {p.variant for p in call.positions} == {"swing", "swing1h"}
-    assert set(call.equity) == {"Long holds", "Long holds 1h"} and call.hours == 168     # named as in the text
+    assert call.hours == 168
+    assert call.profit == {                                                  # named as in the text, from $1,000 each
+        "Long holds": [(SINCE - 300, -10.0), (SINCE + 6 * H, 0.0), (utc(2026, 12, 18, 7, 50), 30.0), (NOW, 85.0)],
+        "Long holds 1h": [(SINCE + 300, -2.0), (SINCE + 6 * H, -15.0), (utc(2026, 12, 18, 7, 50), -20.0),
+                          (NOW, -25.0)]}
     caption = desk._plain(r.caption).splitlines()
     assert caption[2:] == ["Setup 07 · Long holds only · so far +$70.00 · today +$50.00 · 1 of 2 days up",
-                           "1h candles, last 7 days · long-hold entries and exits · 7-day equity by book"]
+                           "1h candles, last 7 days · long-hold entries and exits · 7-day profit by book"]
+
+
+def test_the_picture_and_its_caption_cover_every_reported_account(tmp_path, quiet):
+    """The bottom panel used to draw all 17 books at once, most of them never named anywhere else."""
+    d = flow_desk(tmp_path)                                                  # $2,577.40 last night, $2,612.40 now
+    sampled(d)
+    d.store.record_equity(NOW - 8 * D, "base", 940.0, 0.0, 0.0, 0)           # the last one before these seven days
+    d.store.record_equity(NOW - 6 * D, "base", 935.0, 0.0, 0.0, 0)
+    d.store.record_equity(NOW - H, "loose", 500.0, 0.0, 0.0, 0)
+    d.health(**setup_beat(flow=flow_beat()))
+    d.done()
+    r = build(tmp_path, NOW, buyers(), vm=VM)
+    made = quiet[0].profit
+    assert list(made) == ["Base", "Long holds", "Long holds 1h", "Follow the buyers"]
+    assert made["Base"] == [(NOW - 7 * D, 0.0), (NOW - 6 * D, -5.0), (NOW, pytest.approx(72.4))]
+    assert made["Follow the buyers"] == [(utc(2026, 12, 18, 7, 55), pytest.approx(77.4)), (NOW, pytest.approx(112.4))]
+    assert desk._plain(r.caption).splitlines()[2:] == [
+        "Setup 07 · Long holds only · all books so far +$259.80 · today +$162.40 · 1 of 2 days up",   # base +$77.40
+        "15m candles, last 24h · base entries and exits · 7-day profit by book"]
+
+
+def test_paper_money_added_is_not_drawn_as_profit(tmp_path, quiet):
+    d = Desk(tmp_path)
+    d.store.record_equity(NOW - 2 * H, "swing", 990.0, 0.0, 0.0, 1)
+    d.close(variant="swing", net=-160.0, closed_at=NOW - H, held=D)          # under $850: $1,000 added
+    d.store.record_equity(NOW - H + 60, "swing", 1840.0, 0.0, 0.0, 0)
+    beat = setup_beat()
+    beat["books"]["swing"]["equity"] = 1870.0
+    d.health(**beat)
+    d.done()
+    cfg = long_holds_only()
+    cfg["perps"]["risk"] = {"refill_below_usd": 850.0, "refill_usd": 1000.0}
+    build(tmp_path, NOW, cfg, vm=VM)
+    assert quiet[0].profit["Long holds"] == [(NOW - 2 * H, -10.0), (NOW - H + 60, -160.0), (NOW, -130.0)]
+
+
+def test_the_caption_without_a_named_setup_gives_the_base_books_money(report_):
+    assert desk._plain(report_.caption).splitlines()[2:] == [
+        "Base equity $1,012.40 · today +$3.00", "15m candles, last 24h · base entries and exits · 7-day profit by book"]
+
+
+# --- the "follow the buyers" account ----------------------------------------------------------------
+
+def buyers(cfg=None) -> dict:
+    cfg = also("swing", "swing1h") if cfg is None else cfg
+    cfg["perps"]["flow"] = {"enabled": True}
+    return cfg
+
+
+def flow_beat(**over) -> dict:
+    """The account in the heartbeat, as flow_desk.FlowDesk.status writes it: it traded this morning at 07:00."""
+    return {"equity": 2612.4, "made": 112.4, "open": 3, "marks": {"HYPE": 66.0, "ZEC": 500.0, "WIF": 0.33},
+            "ranked": 20_804, "traded": 20_804, "late": False, "next": utc(2026, 12, 19, 15), **over}
+
+
+def flow_pos(symbol, side, entry, usd, fees=0.12, funding=0.0) -> Position:
+    return dataclasses.replace(
+        make_pos(variant="flow", symbol=symbol, side=side, entry=entry, qty=usd / entry, leverage=2.5, kind="flow"),
+        stop=None, initial_stop=None, stop_reason="", liq_price=None, r_usd=None, r_dist=None, fees_paid=fees,
+        funding_paid=funding, meta={"share": 0.1, "max_leverage": 5.0, "day": 20_804, "pieces": 0})
+
+
+def flow_desk(root: Path) -> Desk:
+    d = Desk(root)
+    for pos in (flow_pos("HYPE", "long", 60.0, 300.0), flow_pos("ZEC", "long", 520.0, 260.0),
+                flow_pos("WIF", "short", 0.30, 240.0, funding=1.5)):
+        d.store.open_position(pos, {"id": f"{pos.id}:0", "ts": pos.opened_at, "variant": "flow", "symbol": pos.symbol,
+                                    "side": pos.side, "kind": "entry", "px": pos.entry, "qty": pos.qty,
+                                    "fee": pos.fees_paid, "reason": "flow"})
+    d.store.record_equity(utc(2026, 12, 18, 7, 55), "flow", 2577.4, 0.0, 0.0, 3)      # 23:55 PST the day before
+    return d
+
+
+def test_the_buyers_account_has_a_neat_block_with_every_trade(tmp_path):
+    d = flow_desk(tmp_path)
+    d.health(**setup_beat(flow=flow_beat()))
+    d.done()
+    r = build(tmp_path, NOW, buyers(), vm=VM)
+    assert section(r.plain, "Follow the buyers").splitlines() == [
+        "Follow the buyers · equity $2,612.40 · 2 longs, 1 short",
+        "So far +$112.40 · today +$35.00",
+        "Longs      +$20  Shorts     -$26",                                  # 30 - 10 less the fees; 24 + fee + funding
+        "HYPE       +$30  WIF        -$26",
+        "ZEC        -$10",
+        "Next trades Sat Dec 19 07:00 PST"]
+    assert "<pre>Longs " in joined(r) and tags_ok(joined(r))
+    assert r.plain.index("Long holds 1h") < r.plain.index("Follow the buyers") < r.plain.index("Market")
+
+
+def test_the_buyers_table_fits_a_phone_with_ten_trades_a_side_and_long_names(tmp_path):
+    d = Desk(tmp_path)
+    marks = {}
+    for i in range(10):
+        for side in ("long", "short"):
+            pos = flow_pos(f"kLONGNAME{i}{side}", side, 1.0, 25_000.0)
+            d.store.open_position(pos, {"id": f"{pos.id}:0", "ts": pos.opened_at, "variant": "flow", "symbol": pos.symbol,
+                                        "side": side, "kind": "entry", "px": 1.0, "qty": pos.qty, "fee": 0.1, "reason": ""})
+            marks[pos.symbol] = 1.0 + i / 7
+    d.health(**setup_beat(flow=flow_beat(marks=marks)))
+    d.done()
+    rows = pre_lines(build(tmp_path, NOW, buyers(), vm=VM))
+    assert len(rows) == 11 and all(len(row) <= 32 for row in rows)
+    assert rows[1].startswith("kLONGNAM") and "+$32K" in rows[1]              # the best trade first
+
+
+def test_the_buyers_account_before_its_first_trades(tmp_path):
+    d = Desk(tmp_path)
+    d.health(**setup_beat(flow=flow_beat(equity=2500.0, made=0.0, open=0, marks={}, ranked=None, traded=None)))
+    d.done()
+    assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines() == [
+        "Follow the buyers · equity $2,500.00 · none open",
+        "It is reading its data. The first trades follow right after."]
+
+
+def test_the_buyers_account_says_when_the_days_trades_are_late(tmp_path):
+    d = flow_desk(tmp_path)
+    d.health(**setup_beat(flow=flow_beat(late=True)))
+    d.done()
+    assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines()[-1] == (
+        "Today's trades are waiting for Binance's numbers")
+
+
+def test_the_buyers_account_while_the_engine_is_down(tmp_path):
+    d = flow_desk(tmp_path)
+    d.health(**setup_beat(flow=flow_beat(), ts=NOW - H))
+    d.done()
+    assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines() == [
+        "Follow the buyers · equity n/a · 2 longs, 1 short",
+        "Longs       n/a  Shorts      n/a", "HYPE        n/a  WIF         n/a", "ZEC         n/a"]
+
+
+def test_the_buyers_accounts_paper_refills_are_never_called_profit(tmp_path):
+    d = Desk(tmp_path)
+    d.close(variant="flow", symbol="HYPE", net=-1600.0, r_usd=1.0, reason="liquidation", closed_at=NOW - D)
+    d.store.record_equity(NOW - D + 60, "flow", 3400.0, 0.0, 0.0, 0)
+    d.health(**setup_beat(flow=flow_beat(equity=3400.0, made=-1600.0, open=0, marks={})))
+    d.done()
+    assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines()[1:] == [
+        "So far -$1,600.00 · today $0.00", "Paper refills so far: $2,500.00 (not profit)",
+        "Next trades Sat Dec 19 07:00 PST"]
+
+
+def test_what_the_setup_has_made_counts_the_buyers_account(tmp_path):
+    d = flow_desk(tmp_path)
+    sampled(d)
+    d.health(**setup_beat(flow=flow_beat()))
+    d.done()
+    got = blocks(build(tmp_path, NOW, buyers(long_holds_only()), vm=VM))
+    assert got[1][2] == "All books so far +$182.40 · today +$85.00 · 1 of 2 days up"    # +$112.40 and +$35.00 more
+
+
+def test_no_buyers_block_while_the_account_is_off(tmp_path):
+    d = flow_desk(tmp_path)
+    d.health(**setup_beat(flow=None))
+    d.done()
+    assert "Follow the buyers" not in build(tmp_path, NOW, also("swing", "swing1h"), vm=VM).plain
 
 
 def test_open_position_mark_is_na_when_the_engine_is_stale_and_nothing_fresh_is_stored(tmp_path):
@@ -906,8 +1067,8 @@ def test_the_chart_uses_stored_chart_tf_bars_and_the_base_book_only(tmp_path, qu
     assert call.positions and {p.variant for p in call.positions} == {"base"}
     assert call.hours == 24 and call.tz == "America/Los_Angeles" and call.now == NOW
     assert call.title == "CTMC Desk · Paper"           # charts.py stamps the time in the corner: no repeat
-    assert {"base", "loose"} <= set(call.equity)
-    assert all(ts >= NOW - 7 * D for ts, _ in call.equity["base"])
+    assert set(call.profit) == {"Base"}                # the other books are not in the report
+    assert call.profit["Base"][0] == (NOW - 7 * D, 0.0) and call.profit["Base"][-1] == (NOW, pytest.approx(0.4))
 
 
 def test_the_real_chart_is_a_png(tmp_path, monkeypatch):
