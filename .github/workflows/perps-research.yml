@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   plan:
-    # research/perps-request.json names the jobs to run (live-smoke, backtest, venues, sweep) and, for
+    # research/perps-request.json names the jobs to run (live-smoke, backtest, venues, sweep, hl-history) and, for
     # backtest, the settings files to run side by side (setups).
     runs-on: ubuntu-latest
     outputs:
@@ -46,6 +46,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: venues, path: out/}
+
+  hl-history:
+    # Hyperliquid's own daily candles and funding of every perp it ever listed: one address, within its rate limit.
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'hl-history')
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the candles, the funding and what a small order costs
+        run: python3 research/hl_history.py --out out --minutes 320
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: hl-history, path: out/}
 
   sweep:
     # Candidate settings (research/candidates.yaml) against the shipped ones, one job per span of days.
@@ -168,7 +182,7 @@ jobs:
 
   publish:
     # Saves both results on a separate branch so they can be read without the Actions UI.
-    needs: [venues, sweep, live-smoke, backtest]
+    needs: [venues, sweep, live-smoke, backtest, hl-history]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -193,7 +207,7 @@ jobs:
           mkdir -p "$dest"
           cp research/perps-request.json "$dest/request.json" 2>/dev/null || git show "${GITHUB_SHA}:research/perps-request.json" > "$dest/request.json"
           cp -r artifacts/* "$dest/" 2>/dev/null || true
-          printf '%s\n' "source commit: ${GITHUB_SHA}" "live-smoke: ${{ needs.live-smoke.result }}" "backtest: ${{ needs.backtest.result }}" "sweep: ${{ needs.sweep.result }}" "venues: ${{ needs.venues.result }}" > "$dest/STATUS.txt"
+          printf '%s\n' "source commit: ${GITHUB_SHA}" "live-smoke: ${{ needs.live-smoke.result }}" "backtest: ${{ needs.backtest.result }}" "sweep: ${{ needs.sweep.result }}" "venues: ${{ needs.venues.result }}" "hl-history: ${{ needs.hl-history.result }}" > "$dest/STATUS.txt"
           git add "$dest"
           git commit -qm "Perps research results for run ${GITHUB_RUN_ID} (${GITHUB_SHA::7})"
           git push origin results:claude/perps-research-results
