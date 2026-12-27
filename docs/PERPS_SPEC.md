@@ -217,6 +217,10 @@ ctmc/perps/
   engine.py        PerpsEngine: the 24/7 loop
   explain.py       plain-English explanations of entries, exits, skips and waiting orders (pure, 6.22)
   journal.py       the explained journal: Journal (collector), day files, backtest stream, reader (6.22)
+  flow.py          the rules of the "follow the buyers" account: ranking, orders, coin names (pure, 6.23)
+  flow_book.py     FlowBook: that account, cross margin, in the shared store (6.23)
+  flow_data.py     DayArchive: every coin's finished days from Binance's public files (6.23)
+  flow_desk.py     FlowDesk: the loop that ranks, trades, pays funding and guards the account (6.23)
   cli.py           `python -m ctmc perps run|status|report|download|backtest|parity|compare|journal`
   data/us_events.csv   static US release calendar (optional; built from official schedules)
 ctmc/alerts.py     DexScreener movers, mover and trade alerts, deliver_text (no matplotlib, no meme imports)
@@ -308,6 +312,15 @@ how it trades.
   taller, and its price scale never crowds.
 - The deploy workflow prints the VM's paper results after each deploy: what runs now, the replaced setup from its
   deploy to this one (the perps container's creation time), and the last 30 days.
+
+**Revision 2.13** (December 2026) adds the "follow the buyers" account (6.23), switched off by default
+(`flow.enabled`). It is no book of the pipeline: it ranks about a hundred coins once a day by who is the aggressive
+side and what funding costs, holds the ten best long and the ten worst short on its own $2,500, and runs as a task
+of its own beside the books, in the same store under the variant `flow`. `EXIT_REASONS` gains `rank_left`,
+`cut_back` and `delisted`; `HyperliquidSource.markets()` gives every perp's price, day's dollars, leverage and
+whether it is delisted; `history.read_dollars` reads the dollars traded and the dollars aggressive buyers spent;
+`history.download` takes `may_be_missing`. Alerts, desk, picture, `perps status` and `perps report` show the account
+while it is on (6.17, 6.19, 6.20), and nothing about it while it is off. With `flow` off no other book changes.
 
 **Build phases.** Phase 0: `models.py`, `config.py` and `feeds/base.py` match this revision and are frozen.
 Phase 1, in parallel: bars, indicators, levels, regime, events, risk, exits, paper, store, stats,
@@ -519,6 +532,12 @@ every setting below is pinned in its registered overrides.
 `swing1h` (revision 2.10) is that table on 1h bars and nothing else changed: `kinds: [swing1h]`, `stop_basis:
 1h`, and the trail `10 x ATR(1h)` behind the best price. Its stop and trail sit about half as far as the 4h
 book's, so it trades about three times as often and holds for days where the 4h book holds for weeks.
+
+`flow` is not a book of `variants`: its settings have a section of their own, `perps.flow` (6.23), checked by
+`config._check_flow`: `refill_below_usd` under `starting_equity`; `gross` above 0 and at most 5; 1 to 50 places a
+side; `top` 30 to 500; `0 < enter <= leave <= 0.5` with `enter` under 0.5, so that no coin stands on both sides or
+leaves as it enters; `min_age_days` 30 to 60, the days the archive keeps; `hour_utc` 12 to 23, after Binance's files
+are out; `stale_days` 2 to 30.
 
 The **shadow run** is not a book: it follows every setup that has a stop (blocked or not, every
 kind, one shadow trade per trigger id) with base exits and no portfolio limits, and records each book's
@@ -3230,6 +3249,10 @@ _sleep = time.sleep      # the one retry_after wait in deliver_text; tests repla
   short explanation of that open or close, 6.22) follows the line on its own lines, each cleaned of control
   characters and HTML-escaped, the whole cut with an ellipsis so the message stays under 4096 characters;
   None or blank adds nothing, so `trade_alert(kind, book, item)` is the bare line.
+- The "follow the buyers" account has texts of its own, each headed `Follow the buyers`: `flow_trades` (one message a
+  day: new longs, new shorts, closed with what each made, cut back, then how many of each side are held and the
+  account's worth; `nothing to change today` when so), `flow_cut` (a squeezed short cut back), `flow_closed`
+  (liquidated, a delisted coin, or no new ranking for days) and `flow_late` (Binance's numbers are late).
 - `deliver_text`: the same owner-only checks as the desk: the token looks like `digits:chars`,
   `TELEGRAM_OWNER_ID` is positive ASCII digits equal to `TELEGRAM_CHAT_ID`, the text is not blank and at
   most 4096 characters, and `getChat` says the chat is private and has that id. One `sendMessage`
@@ -3913,6 +3936,92 @@ def read_journal(folder, now, tz, days=1.0, book=None) -> list[str]
   engine and the backtester wrap it so an error in it is logged and never reaches the trading path. The
   parity, end-to-end, backtest and speed-equivalence tests run unchanged.
 
+### 6.23 flow.py, flow_book.py, flow_data.py, flow_desk.py — the "follow the buyers" account
+
+```python
+# flow.py (pure: no clock, no network, no store)
+class Day(NamedTuple): day: int; usd: float; bought: float; vol: float | None; close: float
+@dataclass(frozen=True)
+class Ranking: day: int; score: dict[str, float]; vol: dict[str, float]; median_vol: float
+@dataclass(frozen=True)
+class Held: side: str; usd: float; share: float
+@dataclass(frozen=True)
+class Order: coin: str; action: str; side: str; usd: float; share: float; reason: str   # action: close | cut | open
+def day_rows(hours, before) -> list[Day]
+def rank(coins, funding, day, allowed, cfg) -> Ranking | None
+def eligible(coins, day, cfg) -> list[str]
+def plan(ranking, held, equity, priced, cfg, keep=frozenset()) -> list[Order]
+def cut(coin, pos, equity, cfg) -> Order | None
+def due_day(now, hour_utc) -> int
+def walk(levels, usd) -> float | None                    # the average price of a market order through a book
+def contract(coin) -> tuple[str, float] | None           # Hyperliquid's coin -> (Binance's contract, units)
+# flow_book.py
+class FlowBook:   # __init__(store, cfg, fee_rate); equity, held, room, lost (marks); open, close, cut, fund
+# flow_data.py
+class DayArchive: # __init__(store, http, folder=None); days(); async update(coins, day, min_age_days) -> late coins
+# flow_desk.py
+class FlowDesk:   # __init__(pcfg, store, source, http, *, clock, sleep, say, archive); run, watch, study, status
+```
+
+The idea: every trade has an aggressive side, the one that pays the other's price to get in now. Coins whose buyers
+have been that side over a week and a month keep doing better than coins whose sellers have, and so do coins whose
+shorts pay the longs. How it was found and tested, with its bad stretches, is in `setups/README.md`.
+
+- **The ranking** (`rank`), once a day from finished UTC days only. A coin takes part when Hyperliquid lists it and
+  its middle day of the last 7 there is `min_day_usd` or more; when it is among the `top` by the middle one of its
+  last 30 days of dollars on Binance (missing days count 0; volume is compared before age, so a young giant takes a
+  place); when its first day is at least `min_age_days` back; and when its volatility is known (the root mean square
+  of the last 30 days' realised volatility, at least 20 days known). Each coin gets four places from 0 to 1: the mean
+  daily share of dollars that aggressive buyers spent over 7 and over 30 days, and minus the mean daily funding over 3
+  and over 7 days, on Hyperliquid. Their mean (rounded to 9 digits, so that ties stay ties; a coin without a number
+  is neutral on it) is ranked again: the score, 0 (sold hardest) to 1 (bought hardest). Under 30 coins the numbers
+  are broken, so there is no ranking.
+- **The orders** (`plan`), exits first. Close a long whose score is under `1 - leave` and a short whose score is
+  over `leave`, or which has no score any more. Cut a position worth more than `cut_back` times its share back to
+  its share. Then fill the free places of each side, strongest score first, with coins at `1 - enter` or more (long)
+  or `enter` or less (short) that have a price. A trade's share of the account is `gross / (longs + shorts)` times
+  `median volatility / the coin's`, held between `1 / size_range` and `size_range`, and at least `min_trade_usd`. It
+  keeps that share for life; `keep` names held coins whose day is not known, which are left alone.
+- **No stop and no target.** Every version tested with one did worse (`setups/README.md`). What bounds a loss is the
+  size, the cut-back (a short is checked every minute, because a squeezed short is what can sink the account) and,
+  for the account as a whole, the liquidation rule below.
+- **The account** (`FlowBook`): one balance pays for every trade (cross margin). Worth: the paper money put in, what
+  closed trades made, and each open trade at Hyperliquid's mark less its fee and funding so far. An opening puts
+  `min_trade_usd` down and borrows the rest, or puts more down where the coin allows less leverage; it is refused
+  when the least margin of the coin is not free. `lost()`: the account no longer covers half the least margin of what
+  it holds, and everything closes as `liquidation`. Closed trades, pieces of a cut, fills, funding and equity samples
+  go to the shared store under the variant `flow`; a trade has no stop, no R and no liquidation price. Every change
+  is one store write made before the account in memory changes. Refills work as in the books (`paper_refills`).
+- **The days** (`DayArchive`): Binance's public hourly candle files, one a coin and a day, plus whole months for the
+  past, need no key and answer from any region. The desk reads the finished day of every coin, and for a coin that
+  has it whatever is missing since the month `min_age_days` back. Rows and the days known to be absent are kept in kv
+  `flow_days:<coin>` for 95 days, so a restart asks for nothing twice. A coin with the day before but not this one is
+  late: its file is not out yet.
+- **The loop** (`FlowDesk.run`), two rounds side by side, an error in either logged and tried again:
+  - `watch`, every minute: `markets()`; the last 24 hours' dollars noted once after midnight UTC; the guard (lost,
+    delisted, a short past its cut-back); the day's trades when they are due; funding once an hour, 30 s after the
+    hour, each hour's rate paid once; an equity sample every 5 minutes.
+  - `study`, every 20 minutes until the finished day is ranked: from 08:00 UTC on it asks for the day's files; once
+    all are there, or from `hour_utc` on with at most 10% missing, it reads the funding of the coins that take part
+    and ranks. A coin whose file is still missing keeps its place if it had one in the last 3 days.
+- **When it trades.** The ranking of day D is due at `hour_utc` (15:00 UTC, 7 AM Pacific) of day D+1. The first
+  ranking after the account is created trades at once. Trades fill at the average price of Hyperliquid's live book for
+  their size and pay `costs.taker_fee`. Before an opening the last price of day D on both venues must agree within
+  10% (`same_coin`): a name can belong to two coins. A coin that cannot be opened (no margin, another coin's price,
+  no book) is left out for the day and the next one takes its place; a close that fails is tried again every minute,
+  and the day counts as traded (kv `flow_state`) only when every order went through. The orders are worked out from
+  what the account holds at that moment, so a restart halfway repeats nothing.
+- **When the numbers stop.** Trades overdue by 3 hours send one message; what is held stays. With no new ranking for
+  `stale_days` days everything closes as `risk_off`; after a start the data gets two hours before that rule applies.
+- **Hyperliquid's limit** is 1,200 weight a minute for an address. The account paces itself at 500; the rest of the
+  desk uses 300 to 400.
+- **Names** (`contract`): Binance's contract is the name plus USDT; `kPEPE` is `1000PEPEUSDT`; `kNEIRO` and `kDOGS`
+  are a thousand of `NEIROUSDT` and `DOGSUSDT`. Gold tokens (PAXG, XAUT) take no part: only crypto was tested.
+- **The replay** (`research/flow_replay.py`) runs these same classes over every hour of the past. Only the venue, the
+  files and the clock are stand-ins, so what it measures is the code that trades. It replays every perp Binance ever
+  listed since 2021, and Hyperliquid's own list as it stood each day since August 2023. Its docstring names the
+  differences from live trading.
+
 ---
 
 ## 7. Evaluation protocol (decided before any result is seen)
@@ -3959,6 +4068,10 @@ def read_journal(folder, now, tz, days=1.0, book=None) -> list[str]
 - `tests/test_perps_<module>.py` per module. pytest only, no network (`httpx.MockTransport`, injected
   WebSocket `connect`, injected clocks and sleeps), `tmp_path` for every file, nothing written under the
   repository's `data/`. Deterministic and fast (the whole perps suite in seconds).
+- The "follow the buyers" account (6.23): `tests/test_perps_flow.py` (rules), `test_perps_flow_book.py`,
+  `test_perps_flow_data.py`, `test_perps_flow_desk.py` (the loop against a made-up venue: due times, late files,
+  restarts halfway, refused coins, squeezes, liquidation, funding once an hour), `test_perps_flow_text.py`, and
+  `tests/test_flow_replay.py` for the replay.
 - Fixtures follow rule 7: recorded payloads only in `tests/fixtures/*.json`, trimmed, with placeholders for
   every address and hash; inline samples in `.py` files use placeholders only.
 - Each module tests its edge cases: None inputs, too little history, gaps (never filled with invented
