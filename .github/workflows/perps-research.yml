@@ -96,28 +96,61 @@ jobs:
         with: {name: "${{ env.name || format('sweep-failed-{0}', strategy.job-index) }}", path: out/}
 
   live-smoke:
+    # The desk as the VM would run it, for a while, on public feeds only. smoke_settings in the request are laid over
+    # config.yaml's perps settings (this machine's copy, thrown away afterwards). With several smoke_minutes the desk
+    # is stopped and started again on the same data, as after a restart of the VM.
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.jobs), 'live-smoke')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12", cache: pip}
       - run: pip install -r requirements.txt
+      - name: Lay the request's settings over config.yaml
+        run: |
+          python - <<'PY'
+          import json, yaml
+          extra = json.load(open("research/perps-request.json")).get("smoke_settings", {})
+          cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+          cfg["perps"] |= extra
+          with open("config.yaml", "w", encoding="utf-8") as out:
+              yaml.safe_dump(cfg, out, allow_unicode=True, sort_keys=False)
+          print("laid over config.yaml:", json.dumps(extra, ensure_ascii=False))
+          PY
       - name: Probe the venues from this runner
         run: |
           mkdir -p out
           python -m ctmc perps status --probe --timeout 20 2>&1 | tee out/probe.txt || true
-      - name: Live paper run (public feeds only, temporary folder, no alerts)
+      - name: Live paper run (public feeds only, no alerts)
         run: |
-          MIN=$(jq -r .smoke_minutes research/perps-request.json)
-          python -m ctmc perps run --minutes "$MIN" --data-dir "$RUNNER_TEMP/perps-smoke" --no-alerts \
-            > out/smoke-run.log 2>&1; echo "exit=$?" >> out/smoke-run.log
+          for MIN in $(jq -r '[.smoke_minutes] | flatten | .[]' research/perps-request.json); do
+            python - python -m ctmc perps run --minutes "$MIN" --no-alerts >> out/smoke-run.log 2>&1 <<'PY' || true
+          import resource, subprocess, sys
+          code = subprocess.call(sys.argv[1:])
+          print(f"exit={code}, peak memory {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024} MB", flush=True)
+          PY
+          done
           tail -n 200 out/smoke-run.log
-          python -m ctmc perps status --data-dir "$RUNNER_TEMP/perps-smoke" 2>&1 | tee out/smoke-status.txt || true
-          python -m ctmc perps journal --days 1 --data-dir "$RUNNER_TEMP/perps-smoke" > out/smoke-journal.txt 2>&1 || true
-          cp -r "$RUNNER_TEMP/perps-smoke/perps-journal" out/ 2>/dev/null || true
+      - name: What it did
+        if: always()
+        run: |
+          python -m ctmc perps status 2>&1 | tee out/smoke-status.txt || true
+          python -m ctmc perps report --days 1 2>&1 | tee out/smoke-report.txt || true
+          python -m ctmc perps journal --days 1 > out/smoke-journal.txt 2>&1 || true
+          python -m ctmc.checkin --preview out/telegram > /dev/null 2> out/telegram.log || true
+          cp -r data/perps-journal out/ 2>/dev/null || true
+          python - <<'PY' > out/follow-the-buyers.json || true
+          import json, sqlite3
+          db = sqlite3.connect("data/perps.sqlite")
+          db.row_factory = sqlite3.Row
+          kept = {row["key"]: json.loads(row["value"]) for row in db.execute(
+              "SELECT key, value FROM kv WHERE key IN ('flow_plan', 'flow_state', 'flow_usd')")}
+          tables = {name: [dict(row) for row in db.execute(f"SELECT * FROM {name} WHERE variant = 'flow'")]
+                    for name in ("positions", "trades", "fills", "funding", "equity")}
+          print(json.dumps(kept | tables))
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: live-smoke, path: out/}
