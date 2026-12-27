@@ -52,6 +52,26 @@ PERPS_DEFAULTS: dict = {
     "setup": "",                                # the name of these settings (setups/README.md), shown in every report
     "open_books": None,                         # the books that may open trades; None = every book. A book left out
                                                 # finishes the trades it holds and opens nothing new
+    # "Follow the buyers" (flow.py): a paper account of its own beside the books, traded once a day.
+    "flow": {
+        "enabled": False,
+        "starting_equity": 2500.0,              # 20 trades of about $250, at least $100 down on each
+        "refill_below_usd": 1000.0,             # paper top-up when start + top-ups + realized falls under this
+        "refill_usd": 2500.0,
+        "gross": 2.0,                           # dollars held, longs and shorts together, per dollar of equity
+        "longs": 10,
+        "shorts": 10,
+        "top": 100,                             # only the most traded coins of the last 30 days take part
+        "enter": 0.10,                          # open in the top or bottom tenth of the ranking ...
+        "leave": 0.25,                          # ... and close once out of the top or bottom quarter
+        "size_range": 2.0,                      # a calm coin gets up to twice the plain share, a wild one down to half
+        "cut_back": 2.0,                        # a trade grown past twice its share is cut back to it
+        "min_age_days": 60,                     # a younger coin takes no part
+        "min_day_usd": 100_000.0,               # dollars a day on Hyperliquid itself (the middle one of 7 days)
+        "min_trade_usd": 100.0,
+        "hour_utc": 15,                         # trade at this hour, on the numbers of the day before
+        "stale_days": 4,                        # no new ranking for this long: close everything
+    },
     "symbols": list(SYMBOLS),
     "timezone": "America/Los_Angeles",        # days, limits, reports and time-of-day studies
     "decision_tf": "5m",                        # setups are checked when a bar of this timeframe closes

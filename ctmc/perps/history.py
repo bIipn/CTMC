@@ -298,16 +298,17 @@ def _month_end(d: date) -> date:
 # --- download ---------------------------------------------------------------------------------
 
 async def download(files: Iterable[tuple[str, str]], dest: Path, http: httpx.AsyncClient,
-                   verify: bool = True) -> DownloadResult:
+                   verify: bool = True, may_be_missing: bool = False) -> DownloadResult:
     """Fetch (url, relative path) pairs into dest/<relative path>, at most MAX_CONCURRENT at once.
 
     Writes are atomic (a temporary file in the same folder, renamed when complete and verified).
     With verify, each file's sha256 must match its .CHECKSUM: a file that fails is deleted and
     listed in `.failed` (run the download again to retry it). A file not published (HTTP 404 for
     its checksum or for the file) is skipped, logged and listed in `.missing`: one not published
-    yet, and every file from before the symbol was listed. Any other HTTP answer or a network
-    failure raises HistoryError; files finished before it stay. Returns a DownloadResult (a list
-    of the paths it has, fetched or already present, in request order)."""
+    yet, and every file from before the symbol was listed. With may_be_missing the caller expects
+    some of those, and they are logged quietly. Any other HTTP answer or a network failure raises
+    HistoryError; files finished before it stay. Returns a DownloadResult (a list of the paths it
+    has, fetched or already present, in request order)."""
     dest = Path(dest)
     jobs: list[tuple[str, str, Path]] = []
     seen: set[str] = set()
@@ -320,12 +321,13 @@ async def download(files: Iterable[tuple[str, str]], dest: Path, http: httpx.Asy
             seen.add(rel)
             jobs.append((url, rel, target))
 
+    missing_level = logging.DEBUG if may_be_missing else logging.WARNING
     status: dict[str, str] = {}
     pending = iter(jobs)                         # shared by the workers; each takes the next job when free
 
     async def worker() -> None:
         for url, rel, target in pending:
-            status[rel] = await _one(http, url, rel, target, verify)
+            status[rel] = await _one(http, url, rel, target, verify, missing_level)
 
     workers = [asyncio.create_task(worker()) for _ in range(min(MAX_CONCURRENT, len(jobs)))]
     try:
@@ -347,8 +349,9 @@ async def download(files: Iterable[tuple[str, str]], dest: Path, http: httpx.Asy
         elif state == FAILED:
             result.failed.append(rel)
     if result.missing or result.failed:
-        log.warning("download: %d file(s) ready, %d not published yet, %d failed their checksum",
-                    len(result), len(result.missing), len(result.failed))
+        log.log(logging.WARNING if result.failed else missing_level,
+                "download: %d file(s) ready, %d not published yet, %d failed their checksum",
+                len(result), len(result.missing), len(result.failed))
     return result
 
 
@@ -365,7 +368,8 @@ def _marker(target: Path) -> Path:
     return target.with_name(target.name + MARKER_SUFFIX)
 
 
-async def _one(http: httpx.AsyncClient, url: str, rel: str, target: Path, verify: bool) -> str:
+async def _one(http: httpx.AsyncClient, url: str, rel: str, target: Path, verify: bool,
+               missing_level: int = logging.WARNING) -> str:
     """Bring one file up to date; returns FETCHED, PRESENT, MISSING or FAILED."""
     marker = _marker(target)
     if target.is_file():
@@ -380,7 +384,7 @@ async def _one(http: httpx.AsyncClient, url: str, rel: str, target: Path, verify
     if verify:
         state, expected = await _checksum(http, url, rel)
         if state == MISSING:
-            log.warning("not published yet (no checksum, HTTP 404), skipped: %s", rel)
+            log.log(missing_level, "not published yet (no checksum, HTTP 404), skipped: %s", rel)
             return MISSING
         if state == FAILED:
             log.warning("unusable checksum for %s (%s); nothing was saved for it", rel, expected)
@@ -396,7 +400,7 @@ async def _one(http: httpx.AsyncClient, url: str, rel: str, target: Path, verify
     if state == FETCHED and expected:
         _write_marker(marker, expected)
     elif state == MISSING:
-        log.warning("not published yet (HTTP 404), skipped: %s", rel)
+        log.log(missing_level, "not published yet (HTTP 404), skipped: %s", rel)
     return state
 
 
@@ -542,6 +546,13 @@ def iter_klines(paths: Iterable[Path | str]) -> Iterator[Bar]:
     return _stream_klines(ordered)
 
 
+def read_dollars(paths: Iterable[Path | str]) -> ReadResult:
+    """(open time, close, dollars traded, dollars aggressive buyers spent) from kline CSVs, checked and sorted as
+    read_klines does it: the quote volume (column 8) and the taker-buy quote volume (column 11). A candle whose
+    dollars are missing or make no sense is malformed, never a guess. Returns a ReadResult."""
+    return _read(paths, lambda path: _kline_rows(path, _dollars, itemgetter(0)), itemgetter(0), "traded dollars")
+
+
 def read_metrics(paths: Iterable[Path | str]) -> ReadResult:
     """(known_at, open interest in base units) from the daily metrics CSVs, sorted, one per time.
 
@@ -562,9 +573,10 @@ def read_funding(paths: Iterable[Path | str]) -> ReadResult:
     return _read(paths, _funding_rows, itemgetter(0), "funding")
 
 
-def _kline_rows(path: Path) -> tuple[list[Bar], int]:
+def _kline_rows(path: Path, parse: Callable | None = None, opens: Callable = _BAR_T) -> tuple[list, int]:
     """One kline file's bars, in file order, and how many of its rows were malformed. Raises one
-    of _READ_ERRORS when the file cannot be read; then none of its rows count.
+    of _READ_ERRORS when the file cannot be read; then none of its rows count. `parse` makes
+    something else than a Bar of a row, and `opens` gives that thing's open time.
 
     In a file named as the site names it, a row that opens outside the file's period is malformed
     (for 3d, 1w and 1mo bars only one at or after its end, since such a bar may open before it).
@@ -574,18 +586,19 @@ def _kline_rows(path: Path) -> tuple[list[Bar], int]:
 
     A file of a ticker the site has used for two coins gives the second coin's bars only
     (REUSED_TICKER_SINCE); the first coin's are left out without counting as malformed."""
+    parse = parse or _kline
     bounds = _period_bounds(path.name)
     if bounds is None:
-        return _parse_file(path, _kline, None)
+        return _parse_file(path, parse, None)
     start, end = bounds
 
-    def in_period(fields: list[str], cols=None) -> Bar | None:
-        bar = _kline(fields, cols)
-        return bar if bar is not None and start <= bar.t < end else None
+    def in_period(fields: list[str], cols=None):
+        row = parse(fields, cols)
+        return row if row is not None and start <= opens(row) < end else None
 
     rows, malformed = _parse_file(path, in_period, None)
     since = REUSED_TICKER_SINCE.get(_series(path.name)[0])
-    return (rows if since is None else [bar for bar in rows if bar.t >= since]), malformed
+    return (rows if since is None else [row for row in rows if opens(row) >= since]), malformed
 
 
 def _metric_rows(path: Path) -> tuple[list, int]:
@@ -855,6 +868,14 @@ def _kline(fields: list[str], _cols=None) -> Bar | None:
     if buy_v is not None and not 0 <= buy_v <= v:
         buy_v = None                             # flow we cannot trust is unknown, not zero
     return Bar(secs - secs % 60, o, h, l, c, v, buy_v, n, True, SRC)
+
+
+def _dollars(fields: list[str], cols=None) -> tuple[int, float, float, float] | None:
+    bar = _kline(fields, cols)
+    usd, bought = (_float(fields[i]) if len(fields) > i else None for i in (7, 10))
+    if bar is None or usd is None or bought is None or not 0 <= bought <= usd:
+        return None
+    return bar.t, bar.c, usd, bought
 
 
 def _index(header: list[str] | None, name: str, default: int) -> int | None:

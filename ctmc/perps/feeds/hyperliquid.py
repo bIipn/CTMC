@@ -16,6 +16,7 @@ import math
 import operator
 import re
 import time
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Sequence
 
@@ -53,6 +54,15 @@ _HELLO = "Websocket connection established."
 _COIN = re.compile(r"[A-Za-z0-9]{1,20}")
 _OPTIONS = frozenset({"ping_s", "sleep"})
 _NO_DETAIL = "the venue reported an error without a readable description"
+
+
+@dataclass(frozen=True)
+class PerpMarket:
+    """One perp of the venue as it stands now."""
+    mark: float                  # the price it values positions at; of a delisted perp, the last one
+    day_usd: float               # dollars traded in the last 24 hours
+    max_leverage: float
+    delisted: bool
 
 
 class HyperliquidSource(BaseSource):
@@ -145,6 +155,22 @@ class HyperliquidSource(BaseSource):
             return None
         bar = Bar(t=t, o=o, h=h, l=l, c=c, v=v, buy_v=None, n=_count(row.get("n")), closed=True, src=self.name)
         return bar if valid_bar(bar) else None
+
+    async def markets(self) -> dict[str, PerpMarket]:
+        """Every perp the venue lists or has listed, by coin name, from one metaAndAssetCtxs call. A row without a
+        usable price, volume or leverage is dropped; of a repeated name the first row counts."""
+        out: dict[str, PerpMarket] = {}
+        for asset, row in _assets(await self._info({"type": "metaAndAssetCtxs"}), self.name):
+            name = asset.get("name") if isinstance(asset, dict) else None
+            if isinstance(name, str) and name in out:
+                continue
+            fields = [pos(row.get("markPx")), nonneg(row.get("dayNtlVlm")), pos(asset.get("maxLeverage"))] \
+                if isinstance(name, str) and _COIN.fullmatch(name) and isinstance(row, dict) else [None]
+            if None in fields:
+                self.drop("markets")
+            else:
+                out[name] = PerpMarket(*fields, delisted=asset.get("isDelisted") is True)
+        return out
 
     async def ctx(self, symbols: Sequence[str]) -> dict[str, MarketCtx]:
         """{symbol: MarketCtx} from one metaAndAssetCtxs call. Symbols the venue does not list are left out.
@@ -497,16 +523,20 @@ def _windows(lo: float, hi: float, step: int) -> list[tuple[int, int]]:
     return out
 
 
-def _universe(reply: Any, source: str) -> dict[str, Any]:
-    """Asset contexts by coin name. The reply is [meta, ctxs] index-aligned with meta["universe"]; when
-    the two lists differ in length no index can be trusted, so the reply is refused. Delisted entries and
-    repeated names are skipped (the first listed one counts)."""
+def _assets(reply: Any, source: str) -> list[tuple[Any, Any]]:
+    """(asset, its context) pairs of a metaAndAssetCtxs reply [meta, ctxs], index-aligned with meta["universe"];
+    when the two lists differ in length no index can be trusted, so the reply is refused."""
     if not (isinstance(reply, list) and len(reply) >= 2 and isinstance(reply[0], dict)
             and isinstance(reply[0].get("universe"), list) and isinstance(reply[1], list)
             and len(reply[0]["universe"]) == len(reply[1])):
         raise FeedError(f"{source}: unexpected metaAndAssetCtxs reply")
+    return list(zip(reply[0]["universe"], reply[1]))
+
+
+def _universe(reply: Any, source: str) -> dict[str, Any]:
+    """Asset contexts by coin name. Delisted entries and repeated names are skipped (the first listed one counts)."""
     rows: dict[str, Any] = {}
-    for asset, row in zip(reply[0]["universe"], reply[1]):
+    for asset, row in _assets(reply, source):
         if not isinstance(asset, dict) or asset.get("isDelisted") is True:
             continue
         name = asset.get("name")

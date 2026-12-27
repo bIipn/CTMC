@@ -25,7 +25,7 @@ import pytest
 
 from ctmc.perps.feeds.base import (KINDS, BaseSource, Blocked, FeedError, RateLimited, Source,
                                    default_connect)
-from ctmc.perps.feeds.hyperliquid import HyperliquidSource, _sig_figs
+from ctmc.perps.feeds.hyperliquid import HyperliquidSource, PerpMarket, _sig_figs
 from ctmc.perps.models import Bar, MarketCtx, Trade
 
 INFO = "https://api.hyperliquid.xyz/info"
@@ -398,6 +398,39 @@ def test_a_network_failure_is_a_feed_error(call):
 
     with pytest.raises(FeedError, match="network"):
         run(CALLS[call](Info(refuse).source()))
+
+
+# --- every perp at once ------------------------------------------------------------------------------
+
+def test_markets_lists_every_perp_with_its_price_volume_and_leverage():
+    meta = {"universe": [{"name": "BTC", "maxLeverage": 40}, {"name": "kPEPE", "maxLeverage": 10},
+                         {"name": "MATIC", "maxLeverage": 20, "isDelisted": True}]}
+    ctxs = [{"markPx": "104251.0", "dayNtlVlm": "2318845123.4417"}, {"markPx": "0.0187", "dayNtlVlm": "0.0"},
+            {"markPx": "0.37621", "dayNtlVlm": "0.0"}]
+    info = Info([meta, ctxs])
+    assert run(info.source().markets()) == {
+        "BTC": PerpMarket(mark=104251.0, day_usd=2318845123.4417, max_leverage=40.0, delisted=False),
+        "kPEPE": PerpMarket(mark=0.0187, day_usd=0.0, max_leverage=10.0, delisted=False),
+        "MATIC": PerpMarket(mark=0.37621, day_usd=0.0, max_leverage=20.0, delisted=True)}     # its last price
+    assert info.bodies == [{"type": "metaAndAssetCtxs"}]
+
+
+def test_markets_leaves_out_what_cannot_be_read_and_counts_it():
+    meta = {"universe": [{"name": "BTC", "maxLeverage": 40}, {"name": "NOPX", "maxLeverage": 5},
+                         {"name": "NOLEV"}, {"name": "a/b", "maxLeverage": 5}, "junk",
+                         {"name": "NOVOL", "maxLeverage": 5}, {"name": "BTC", "maxLeverage": 3}]}
+    ctxs = [{"markPx": "1", "dayNtlVlm": "2"}, {"markPx": "0", "dayNtlVlm": "2"}, {"markPx": "1", "dayNtlVlm": "2"},
+            {"markPx": "1", "dayNtlVlm": "2"}, {"markPx": "1"}, {"markPx": "1", "dayNtlVlm": None},
+            {"markPx": "9", "dayNtlVlm": "2"}]
+    src = Info([meta, ctxs]).source()
+    out = run(src.markets())
+    assert list(out) == ["BTC"] and out["BTC"].mark == 1.0        # the first listing of a name counts
+    assert src.dropped == {"markets": 5}
+
+
+def test_markets_refuses_a_reply_whose_lists_do_not_match():
+    with pytest.raises(FeedError):
+        run(Info([{"universe": [{"name": "BTC", "maxLeverage": 40}]}, []]).source().markets())
 
 
 # --- market context ---------------------------------------------------------------------------------

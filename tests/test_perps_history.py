@@ -616,6 +616,17 @@ def test_download_of_nothing_is_empty(tmp_path):
     assert got == [] and got.missing == []
 
 
+@pytest.mark.parametrize("verify", [True, False])
+def test_download_can_be_told_that_files_may_not_exist(tmp_path, caplog, verify):
+    """A caller that only asks whether a file is out yet gets the same answer without a warning for each."""
+    site = Site(tmp_path)
+    files = history.kline_files("BTC", "1m", date(2025, 1, 15), date(2025, 1, 16))
+    site.publish(files[0][0], [kline(T0)])
+    got = fetch(site, files, tmp_path / "data", verify=verify, may_be_missing=True)
+    assert [p.name for p in got] == ["BTCUSDT-1m-2025-01-15.zip"] and got.missing == [files[1][1]]
+    assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+
 # --- readers ----------------------------------------------------------------------------------
 
 def test_read_klines_without_header(tmp_path):
@@ -1019,6 +1030,32 @@ def test_a_ticker_used_for_two_coins_is_read_from_the_second_coins_first_day(tmp
     assert [b.t for b in history.read_klines([write_zip(tmp_path / "BTCUSDT-1d-2025-07.zip", july)])] == [
         listed - 2 * day, listed - day, listed, listed + day]
     assert len(history.read_klines([write_zip(tmp_path / "pump-mine.zip", july)])) == 4
+
+
+def test_read_dollars_gives_what_was_traded_and_what_aggressive_buyers_spent_of_it(tmp_path):
+    t = 1_766_707_200                                  # 2025-12-26 00:00 UTC
+    row = f"{t * 1000},100,101,99,100.5,10,{(t + 3599) * 1000 + 999},1003.5,42,4,401.25,0"
+    path = write_zip(tmp_path / "WIFUSDT-1h-2025-12-26.zip", KLINE_HEADER + "\n" + row + "\n")
+    assert history.read_dollars([path]) == [(t, 100.5, 1003.5, 401.25)]
+
+
+@pytest.mark.parametrize("dollars,bought", [("", "4"), ("10", ""), ("nan", "4"), ("10", "11"), ("-1", "0"), ("10", "-1")])
+def test_read_dollars_skips_a_candle_whose_dollars_make_no_sense(tmp_path, dollars, bought):
+    t = 1_766_707_200
+    good = f"{t * 1000},100,101,99,100.5,10,0,1003.5,42,4,401.25,0"
+    bad = f"{(t + 3600) * 1000},100,101,99,100.5,10,0,{dollars},42,4,{bought},0"
+    got = history.read_dollars([write_zip(tmp_path / "WIFUSDT-1h-2025-12-26.zip", good + "\n" + bad + "\n")])
+    assert [row[0] for row in got] == [t]
+    assert got.malformed == 1
+
+
+def test_read_dollars_keeps_to_the_files_day_and_to_the_second_coin_of_a_reused_ticker(tmp_path):
+    listed = history.REUSED_TICKER_SINCE["PUMPUSDT"]
+    rows = [f"{t * 1000},100,101,99,100.5,10,0,1000,42,4,400,0" for t in (listed - 3600, listed, listed + 86400)]
+    monthly = write_zip(tmp_path / "PUMPUSDT-1h-2025-07.zip", "\n".join(rows) + "\n")
+    daily = write_zip(tmp_path / "PUMPUSDT-1h-2025-07-10.zip", "\n".join(rows) + "\n")
+    assert [row[0] for row in history.read_dollars([monthly])] == [listed, listed + 86400]
+    assert [row[0] for row in history.read_dollars([daily])] == [listed]
 
 
 def test_iter_klines_equals_read_klines_whenever_the_site_files_agree(tmp_path):
