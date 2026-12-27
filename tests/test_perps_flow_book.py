@@ -79,7 +79,40 @@ def test_equity_is_not_known_while_a_held_coin_has_no_price(book):
 
 def test_what_is_held_is_told_at_the_marks(book):
     opened(book)
-    assert book.held({"WIF": 3.0}) == {"WIF": Held(side="long", usd=375.0, share=0.10)}
+    opened(book, "BTC", "short", px=100_000.0)
+    assert book.held({"WIF": 3.0, "BTC": 75_000.0}) == {
+        "WIF": Held(side="long", usd=375.0, share=0.10, moved=0.5),
+        "BTC": Held(side="short", usd=187.5, share=0.10, moved=-0.25)}
+
+
+def test_a_cut_does_not_change_how_far_the_price_has_moved_since_the_trade_began(book):
+    opened(book, side="short")
+    book.cut("WIF", 250.0, 4.0, T + 3600, "cut_back")
+    assert book.held({"WIF": 1.5})["WIF"].moved == pytest.approx(-0.25)
+
+
+def test_a_coin_whose_short_was_taken_is_left_alone_for_five_days(book, store):
+    today = int(T // 86400)
+    opened(book, side="short")
+    book.close("WIF", 1.5, T, "take_profit")
+    for account in (book, FlowBook(store, CFG, FEE)):                     # also after a restart
+        # the ranking of a day is traded on the day after it
+        assert [account.resting(today + n - 1) for n in range(7)] == [{"WIF"}] * 5 + [set()] * 2
+
+
+def test_the_five_days_begin_again_with_each_profit_taken(book, store):
+    today = int(T // 86400)
+    for n in (0, 9):
+        opened(book, side="short", now=T + n * 86400)
+        book.close("WIF", 1.5, T + n * 86400 + 60, "take_profit")
+    for account in (book, FlowBook(store, CFG, FEE)):
+        assert account.resting(today + 12) == {"WIF"} and account.resting(today + 13) == set()
+
+
+def test_only_a_taken_profit_lets_a_coin_rest(book):
+    opened(book, side="short")
+    book.close("WIF", 1.5, T, "rank_left")
+    assert book.resting(int(T // 86400)) == set()
 
 
 def test_a_closed_trade_counts_both_fees(book, store):
@@ -156,11 +189,25 @@ def test_a_restart_finds_the_account_as_it_was(book, store):
 
 def test_an_account_run_down_gets_new_paper_money_that_is_told_apart(book, store):
     opened(book, usd=2000.0, max_leverage=50.0)
-    assert book.refills == []
+    assert book.refill({"WIF": 2.0}, T) is False
     book.close("WIF", 0.4, T + 60, "rank_left")                 # lost $1,600 and two fees
-    assert book.refills == [(T + 60, 2500.0)]
+    assert book.refills == []
+    assert book.refill({}, T + 90) is True
+    assert book.refills == [(T + 90, 2500.0)]
     assert book.equity({}) == pytest.approx(2500 + 2500 - 1600 - 2000 * FEE - 400 * FEE)
-    assert FlowBook(store, CFG, FEE).refills == book.refills
+    assert book.refill({}, T + 150) is False
+    again = FlowBook(store, CFG, FEE)
+    assert again.refills == book.refills and again.equity({}) == book.equity({})
+
+
+def test_the_worth_of_the_open_trades_decides_about_new_paper_money(book):
+    """Its winners run for weeks while its losers are closed: what closed trades lost says little about the account."""
+    opened(book, usd=2000.0, max_leverage=50.0)
+    opened(book, "BTC", usd=2000.0, px=100_000.0, max_leverage=50.0)
+    book.close("WIF", 0.4, T + 60, "rank_left")                 # closed trades have lost $1,600 ...
+    assert book.refill({"BTC": 180_000.0}, T + 60) is False     # ... and the open one has made as much
+    assert book.refill({}, T + 60) is False                     # a price is missing: not known
+    assert book.refill({"BTC": 100_000.0}, T + 120) is True
 
 
 def test_the_margin_a_trade_ties_up_is_the_least_the_venue_asks(book):

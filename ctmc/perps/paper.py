@@ -467,14 +467,15 @@ def paper_refills(closed, start: float, below: float | None, amount: float) -> l
     total, realized, out = 0.0, 0.0, []
     for ts, net in closed:
         realized += net
-        added = _topup(start + total + realized, below, amount)
+        added = topup(start + total + realized, below, amount)
         if added:
             total += added
             out.append((ts, added))
     return out
 
 
-def _topup(cash: float, below: float | None, amount: float) -> float:
+def topup(cash: float, below: float | None, amount: float) -> float:
+    """What brings an account back to `below` or more, one `amount` at a time; 0 while it is there. None = never."""
     return 0.0 if below is None or cash >= below else math.ceil((below - cash) / amount) * amount
 
 
@@ -1134,7 +1135,7 @@ class PerpsPaperBroker:
         """Book-wide bookkeeping for a piece the store accepted: realized, day_net and the combined rows."""
         _add_exact(self._parts, trade.net)
         self.realized = _fsum(self._parts)
-        self.topups += _topup(self.starting_equity + self.topups + self.realized, self._refill_below, self._refill_usd)
+        self.topups += topup(self.starting_equity + self.topups + self.realized, self._refill_below, self._refill_usd)
         self._remember_day(trade.closed_at, trade.net)
         fold = self._open_pieces.setdefault(trade.id, _Pieces())
         fold.add(trade)

@@ -344,6 +344,22 @@ def test_exits_come_before_entries_so_the_money_is_there():
     assert {o.action for o in orders[2:]} == {"open"}
 
 
+# --- a short's profit ----------------------------------------------------------------------------------
+
+def test_a_short_whose_coin_fell_a_quarter_is_closed_whole():
+    fell = flow.Held("short", usd=187.5, share=0.10, moved=-0.25)
+    assert flow.take("WIF", fell, CFG) == flow.Order("WIF", "close", "short", 187.5, 0.10, "take_profit")
+
+
+@pytest.mark.parametrize("side, moved", [("short", -0.2499), ("short", 0.8), ("long", 4.0), ("long", -0.6)])
+def test_a_short_that_fell_less_and_every_long_run_on(side, moved):
+    assert flow.take("WIF", flow.Held(side, usd=200.0, share=0.10, moved=moved), CFG) is None
+
+
+def test_a_short_profit_of_zero_takes_none():
+    assert flow.take("WIF", flow.Held("short", usd=20.0, share=0.10, moved=-0.9), {**CFG, "short_profit": 0}) is None
+
+
 # --- when --------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("clock,day", [("14:59:59", -2), ("15:00:00", -1), ("23:59:59", -1), ("00:00:00", -2)])

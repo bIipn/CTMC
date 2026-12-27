@@ -102,6 +102,7 @@ class FlowDesk:
         self.marks.update((coin, market.mark) for coin, market in self.markets.items())
         self._note_volume(now)
         await self._guard(now)
+        self.book.refill(self.marks, now)
         await self._trade(now)
         self._note_equity(now)
         await self._pay_funding(now)
@@ -130,15 +131,24 @@ class FlowDesk:
             if coin in self.markets and self.markets[coin].delisted:
                 trade = self.book.close(coin, self.marks[coin], now, "delisted")
                 self.say(alerts.flow_closed("delisted", [trade], self.book.equity(self.marks)))
-        equity = self.book.equity(self.marks)
+        equity, taken = self.book.equity(self.marks), []
         for coin, pos in self.book.held(self.marks).items() if equity else ():
-            if pos.side == "short" and (order := flow.cut(coin, pos, equity, self.cfg)):
-                try:
-                    trade = await self._reduce(order)
-                except FeedError as exc:
-                    log.warning("follow the buyers: %s cannot be cut back yet (%s)", coin, exc)
-                else:
-                    self.say(alerts.flow_cut(trade, self.book.held(self.marks)[coin].usd))
+            if pos.side == "long":
+                continue                                      # a long waits for the day's trades
+            order = flow.take(coin, pos, self.cfg) or flow.cut(coin, pos, equity, self.cfg)
+            if order is None:
+                continue
+            try:
+                trade = await self._reduce(order)
+            except FeedError as exc:
+                log.warning("follow the buyers: the %s of %s has to wait (%s)", order.action, coin, exc)
+                continue
+            if order.action == "cut":
+                self.say(alerts.flow_cut(trade, self.book.held(self.marks)[coin].usd))
+            else:
+                taken.append(trade)
+        if taken:
+            self.say(alerts.flow_closed("take_profit", taken, self.book.equity(self.marks)))
 
     async def _pay_funding(self, now: float) -> None:
         hour = int(now // HOUR_S)
@@ -195,7 +205,8 @@ class FlowDesk:
             if equity is None or equity <= 0:
                 log.warning("follow the buyers: a held coin has no price, no trades yet")
                 return
-            open_to = {coin for coin, market in self.markets.items() if not market.delisted} - self._left_out
+            open_to = {coin for coin, market in self.markets.items() if not market.delisted}
+            open_to -= self._left_out | self.book.resting(ranking.day)
             for order in flow.plan(ranking, self.book.held(self.marks), equity, open_to, self.cfg, unknown):
                 try:
                     self._done.append(await (self._open(order, ranking, closes[order.coin]) if order.action == "open"

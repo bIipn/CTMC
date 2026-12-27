@@ -11,31 +11,33 @@ import dataclasses
 import math
 from collections.abc import Mapping
 
-from ctmc.perps.flow import BOOK, Held
+from ctmc.perps.flow import BOOK, DAY_S, Held
 from ctmc.perps.models import ClosedTrade, Position, sign
-from ctmc.perps.paper import paper_refills
+from ctmc.perps.paper import topup
 from ctmc.perps.store import PerpsStore
 
 ALL = 1 - 1e-9                # a cut of this share of a trade or more closes it
+
+
+def flow_refills(store: PerpsStore) -> list[tuple[float, float]]:
+    """(time, dollars) of the paper money added to the account so far, oldest first: never a profit."""
+    return [(ts, usd) for ts, usd in store.get("flow_refills") or []]
 
 
 class FlowBook:
     def __init__(self, store: PerpsStore, cfg: Mapping, fee_rate: float) -> None:
         self.store, self.cfg, self.fee_rate = store, cfg, fee_rate
         self.positions: dict[str, Position] = {pos.symbol: pos for pos in store.positions(BOOK)}
-        self._closed = [(trade.closed_at, trade.net) for trade in store.trades(BOOK)]
+        trades = store.trades(BOOK)
+        self._closed = [(trade.closed_at, trade.net) for trade in trades]
+        self._took = {trade.symbol: trade.closed_at for trade in trades if trade.reason == "take_profit"}
+        self.refills = flow_refills(store)
 
     # --- what it is worth ---------------------------------------------------------------------------
 
     @property
     def realized(self) -> float:
         return math.fsum(net for _, net in self._closed)
-
-    @property
-    def refills(self) -> list[tuple[float, float]]:
-        """(time, dollars) of each paper top-up: money added, never a profit."""
-        cfg = self.cfg
-        return paper_refills(self._closed, cfg["starting_equity"], cfg["refill_below_usd"], cfg["refill_usd"])
 
     def equity(self, marks: Mapping[str, float]) -> float | None:
         """The account with every open trade at its mark, fees and funding paid so far taken off; None while a
@@ -48,8 +50,13 @@ class FlowBook:
         return math.fsum(terms)
 
     def held(self, marks: Mapping[str, float]) -> dict[str, Held]:
-        return {coin: Held(pos.side, pos.qty * marks[coin], pos.meta["share"])
+        return {coin: Held(pos.side, pos.qty * marks[coin], pos.meta["share"], marks[coin] / pos.entry - 1)
                 for coin, pos in self.positions.items() if coin in marks}
+
+    def resting(self, day: int) -> set[str]:
+        """The coins to leave alone in the trades on the ranking of `day`, which are made the day after it: a short's
+        profit was taken there less than short_rest_days before."""
+        return {coin for coin, at in self._took.items() if day + 1 - at // DAY_S < self.cfg["short_rest_days"]}
 
     def room(self, marks: Mapping[str, float]) -> float | None:
         """The dollars not tied up: equity less the least margin the venue asks for what is held."""
@@ -116,11 +123,24 @@ class FlowBook:
         self.store.close_position(trade, self._fill(pos, now, "exit" if rest is None else "partial", px, qty, fee,
                                                     reason, piece), rest)
         self._closed.append((now, trade.net))
+        if reason == "take_profit":
+            self._took[coin] = now
         if rest is None:
             del self.positions[coin]
         else:
             self.positions[coin] = rest
         return trade
+
+    def refill(self, marks: Mapping[str, float], now: float) -> bool:
+        """New paper money once the account is worth less than refill_below_usd, its open trades counted: its
+        closed trades alone hold the losers, while the winners run on for weeks."""
+        equity = self.equity(marks)
+        added = 0.0 if equity is None else topup(equity, self.cfg["refill_below_usd"], self.cfg["refill_usd"])
+        if not added:
+            return False
+        self.store.put("flow_refills", [*self.refills, (now, added)])
+        self.refills.append((now, added))
+        return True
 
     def fund(self, coin: str, ts: float, rate: float, px: float) -> float:
         """One hour's funding: a long pays a positive rate and a short receives it. An hour already paid, or from

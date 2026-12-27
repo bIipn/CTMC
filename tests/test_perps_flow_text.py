@@ -47,6 +47,19 @@ def test_a_squeezed_short_cut_back():
         "✂️ <b>Follow the buyers</b> · PUMP short had grown to twice its size, cut back to $252 · -$31.20")
 
 
+def test_shorts_whose_profit_is_taken():
+    one = closed("WIF", "short", net=61.2, reason="take_profit")
+    one.exit = one.entry * 0.75
+    assert alerts.flow_closed("take_profit", [one], 2561.0) == (
+        "\N{MONEY BAG} <b>Follow the buyers</b> · WIF -25%: the short's profit is taken\n"
+        "1 trade closed, +$61.20 · account $2,561.00")
+    two = closed("PUMP", "short", net=80.0, reason="take_profit")
+    two.exit = two.entry * 0.69
+    assert alerts.flow_closed("take_profit", [one, two], 2641.0) == (
+        "\N{MONEY BAG} <b>Follow the buyers</b> · WIF -25%, PUMP -31%: the shorts' profit is taken\n"
+        "2 trades closed, +$141.20 · account $2,641.00")
+
+
 def test_a_liquidated_account():
     assert alerts.flow_closed("liquidation", [closed(net=-700.0), closed("WIF", net=-500.0)], 1300.0) == (
         "💥 <b>Follow the buyers</b> · LIQUIDATED: the account no longer covered its margin\n"

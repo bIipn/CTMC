@@ -536,8 +536,8 @@ book's, so it trades about three times as often and holds for days where the 4h 
 `flow` is not a book of `variants`: its settings have a section of their own, `perps.flow` (6.23), checked by
 `config._check_flow`: `refill_below_usd` under `starting_equity`; `gross` above 0 and at most 5; 1 to 50 places a
 side; `top` 30 to 500; `0 < enter <= leave <= 0.5` with `enter` under 0.5, so that no coin stands on both sides or
-leaves as it enters; `min_age_days` 30 to 60, the days the archive keeps; `hour_utc` 12 to 23, after Binance's files
-are out; `stale_days` 2 to 30.
+leaves as it enters; `short_profit` 0 to 0.95; `short_rest_days` 0 to 30; `min_age_days` 30 to 60, the days the
+archive keeps; `hour_utc` 12 to 23, after Binance's files are out; `stale_days` 2 to 30.
 
 The **shadow run** is not a book: it follows every setup that has a stop (blocked or not, every
 kind, one shadow trade per trigger id) with base exits and no portfolio limits, and records each book's
@@ -3252,7 +3252,8 @@ _sleep = time.sleep      # the one retry_after wait in deliver_text; tests repla
 - The "follow the buyers" account has texts of its own, each headed `Follow the buyers`: `flow_trades` (one message a
   day: new longs, new shorts, closed with what each made, cut back, then how many of each side are held and the
   account's worth; `nothing to change today` when so), `flow_cut` (a squeezed short cut back), `flow_closed`
-  (liquidated, a delisted coin, or no new ranking for days) and `flow_late` (Binance's numbers are late).
+  (shorts whose profit is taken, one message a minute for all of them; liquidated; a delisted coin; or no new ranking
+  for days) and `flow_late` (Binance's numbers are late).
 - `deliver_text`: the same owner-only checks as the desk: the token looks like `digits:chars`,
   `TELEGRAM_OWNER_ID` is positive ASCII digits equal to `TELEGRAM_CHAT_ID`, the text is not blank and at
   most 4096 characters, and `getChat` says the chat is private and has that id. One `sendMessage`
@@ -3944,7 +3945,7 @@ class Day(NamedTuple): day: int; usd: float; bought: float; vol: float | None; c
 @dataclass(frozen=True)
 class Ranking: day: int; score: dict[str, float]; vol: dict[str, float]; median_vol: float
 @dataclass(frozen=True)
-class Held: side: str; usd: float; share: float
+class Held: side: str; usd: float; share: float; moved: float = 0.0      # moved: the price against the entry
 @dataclass(frozen=True)
 class Order: coin: str; action: str; side: str; usd: float; share: float; reason: str   # action: close | cut | open
 def day_rows(hours, before) -> list[Day]
@@ -3952,11 +3953,13 @@ def rank(coins, funding, day, allowed, cfg) -> Ranking | None
 def eligible(coins, day, cfg) -> list[str]
 def plan(ranking, held, equity, priced, cfg, keep=frozenset()) -> list[Order]
 def cut(coin, pos, equity, cfg) -> Order | None
+def take(coin, pos, cfg) -> Order | None                 # a short's profit
 def due_day(now, hour_utc) -> int
 def walk(levels, usd) -> float | None                    # the average price of a market order through a book
 def contract(coin) -> tuple[str, float] | None           # Hyperliquid's coin -> (Binance's contract, units)
 # flow_book.py
-class FlowBook:   # __init__(store, cfg, fee_rate); equity, held, room, lost (marks); open, close, cut, fund
+class FlowBook:   # __init__(store, cfg, fee_rate); equity, held, room, lost (marks); resting (day);
+                  # open, close, cut, fund
 # flow_data.py
 class DayArchive: # __init__(store, http, folder=None); days(); async update(coins, day, min_age_days) -> late coins
 # flow_desk.py
@@ -3979,19 +3982,29 @@ shorts pay the longs. How it was found and tested, with its bad stretches, is in
 - **The orders** (`plan`), exits first. Close a long whose score is under `1 - leave` and a short whose score is
   over `leave`, or which has no score any more. Cut a position worth more than `cut_back` times its share back to
   its share. Then fill the free places of each side, strongest score first, with coins at `1 - enter` or more (long)
-  or `enter` or less (short) that have a price. A trade's share of the account is `gross / (longs + shorts)` times
-  `median volatility / the coin's`, held between `1 / size_range` and `size_range`, and at least `min_trade_usd`. It
-  keeps that share for life; `keep` names held coins whose day is not known, which are left alone.
-- **No stop and no target.** Every version tested with one did worse (`setups/README.md`). What bounds a loss is the
-  size, the cut-back (a short is checked every minute, because a squeezed short is what can sink the account) and,
-  for the account as a whole, the liquidation rule below.
+  or `enter` or less (short) that have a price and are not resting (below). A trade's share of the account is
+  `gross / (longs + shorts)` times `median volatility / the coin's`, held between `1 / size_range` and `size_range`,
+  and at least `min_trade_usd`. It keeps that share for life; `keep` names held coins whose day is not known, which
+  are left alone.
+- **A short's profit** (`take`), looked at every minute: once a short's coin has fallen by `short_profit` since the
+  entry (at Hyperliquid's mark; 0 = never), the whole short is closed as `take_profit`. The coin is then left alone,
+  long and short, until the trades `short_rest_days` days after that day (`FlowBook.resting`, read back from the
+  stored trades after a restart). Its place is filled at the next daily trades.
+- **No stop, and no target on longs.** In the tests (`setups/README.md`) every stop from 10% to 50% did worse, on
+  longs and on shorts, and so did targets on longs of up to 50%; targets of 100% and more made no clear difference.
+  What bounds a loss is the size, the cut-back (a short is checked every minute, because a squeezed short is what can
+  sink the account) and, for the account as a whole, the liquidation rule below.
 - **The account** (`FlowBook`): one balance pays for every trade (cross margin). Worth: the paper money put in, what
   closed trades made, and each open trade at Hyperliquid's mark less its fee and funding so far. An opening puts
   `min_trade_usd` down and borrows the rest, or puts more down where the coin allows less leverage; it is refused
   when the least margin of the coin is not free. `lost()`: the account no longer covers half the least margin of what
   it holds, and everything closes as `liquidation`. Closed trades, pieces of a cut, fills, funding and equity samples
   go to the shared store under the variant `flow`; a trade has no stop, no R and no liquidation price. Every change
-  is one store write made before the account in memory changes. Refills work as in the books (`paper_refills`).
+  is one store write made before the account in memory changes.
+- **Refills** (`refill`): once the account is worth less than `refill_below_usd`, `refill_usd` of paper money is
+  added, as often as it takes, and kept in kv `flow_refills` as `[time, dollars]`. Its open trades count, unlike in
+  the books (`paper_refills`): this account closes its losers and lets its winners run for weeks, so its closed
+  trades alone can look ruined while it is worth more than ever.
 - **The days** (`DayArchive`): Binance's public hourly candle files, one a coin and a day, plus whole months for the
   past, need no key and answer from any region. The desk reads the finished day of every coin, and for a coin that
   has it whatever is missing since the month `min_age_days` back. Rows and the days known to be absent are kept in kv
@@ -3999,8 +4012,9 @@ shorts pay the longs. How it was found and tested, with its bad stretches, is in
   late: its file is not out yet.
 - **The loop** (`FlowDesk.run`), two rounds side by side, an error in either logged and tried again:
   - `watch`, every minute: `markets()`; the last 24 hours' dollars noted once after midnight UTC; the guard (lost,
-    delisted, a short past its cut-back); the day's trades when they are due; funding once an hour, 30 s after the
-    hour, each hour's rate paid once; an equity sample every 5 minutes.
+    delisted, a short whose profit is due or that is past its cut-back); a refill if the account needs one; the
+    day's trades when they are due; funding once an hour, 30 s after the hour, each hour's rate paid once; an equity
+    sample every 5 minutes.
   - `study`, every 20 minutes until the finished day is ranked: from 08:00 UTC on it asks for the day's files; once
     all are there, or from `hour_utc` on with at most 10% missing, it reads the funding of the coins that take part
     and ranks. A coin whose file is still missing keeps its place if it had one in the last 3 days.

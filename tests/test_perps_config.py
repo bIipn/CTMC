@@ -1181,9 +1181,15 @@ def test_the_flow_account_ships_switched_off():
     ("longs", 0), ("longs", 2.5), ("shorts", 51), ("top", 29), ("enter", 0), ("enter", 0.5), ("leave", 0.6),
     ("size_range", 0.5), ("cut_back", 1.0), ("min_age_days", 29), ("min_age_days", 61), ("min_day_usd", -1),
     ("min_trade_usd", 0), ("hour_utc", 11), ("hour_utc", 24), ("hour_utc", 15.5), ("stale_days", 1),
-    ("stale_days", 31), ("typo", 1)], ids=str)
+    ("stale_days", 31), ("short_profit", -0.1), ("short_profit", 1), ("short_profit", True),
+    ("short_rest_days", -1), ("short_rest_days", 2.5), ("short_rest_days", 31), ("typo", 1)], ids=str)
 def test_flow_settings_that_make_no_sense_are_refused(key, value):
     rejected({"flow": {key: value}}, "flow", key)
+
+
+def test_the_flow_account_may_take_no_profit_of_shorts_and_let_no_coin_rest():
+    flow = perps_section_config({"flow": {"short_profit": 0, "short_rest_days": 0}})["flow"]
+    assert (flow["short_profit"], flow["short_rest_days"]) == (0, 0)
 
 
 def test_a_coin_must_not_leave_the_flow_account_before_it_may_enter():

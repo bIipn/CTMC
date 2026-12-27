@@ -328,6 +328,71 @@ Expect about a dozen trades a month from `swing` and about forty from `swing1h`,
 the profit from a few long runs. The studies behind the rules, with their numbers and their limits, are in
 [`setups/README.md`](../setups/README.md).
 
+## The "follow the buyers" account
+
+A paper account of its own beside the books, with its own $2,500. It trades about a hundred coins instead of 16 and
+looks at the market once a day. It is off unless `perps.flow.enabled` is `true`.
+
+Every trade has an aggressive side: the one that pays the other's price to get in now. Coins whose buyers have been
+that side over the last week and month keep doing better than coins whose sellers have, and so do coins whose shorts
+pay the longs. So every day at 15:00 UTC (7 AM Pacific) the bot ranks the 100 most traded coins by those numbers and
+
+- buys the ten strongest and shorts the ten weakest, and keeps each until its coin leaves the top or bottom quarter;
+- gives a calm coin more money and a wild one less, about twice the account in all, at least $100 down on each trade;
+- cuts a trade that has grown past twice its share back to its share, a short at once instead of at the next round;
+- takes a short's profit as soon as its coin has fallen 25%, and leaves that coin alone for five days;
+- uses no stop, and no target on longs: every stop tested did worse, and so did targets that end the few long runs
+  which pay for the rest.
+
+A typical trade lasts nine days, and about half of them win. The results of every test, the bad stretches and the
+falls to expect are in [`setups/README.md`](../setups/README.md).
+
+It reads two public sources without a key: Binance's daily candle files, which say how much aggressive buyers spent
+(a day's files are out the next morning, by about 11:00 UTC), and Hyperliquid's prices, order books and funding. The
+first start reads three months of files; after that it reads one small file a coin and a day. Everything it needs is
+kept in `perps.sqlite`, so a restart carries on where it stood. After the very first ranking it trades at once.
+
+In Telegram it says once a day what it traded, and at once when it takes a short's profit, when it cuts a short, when
+the account is liquidated, when a coin is delisted, and when Binance's numbers are three hours late:
+
+```text
+Follow the buyers · today's trades
+🟢 New longs · HYPE $260 · ZEC $180
+🔴 New shorts · WIF $240
+✅ Closed · SOL long +$34.10
+❌ Closed · DOGE short -$12.00
+✂️ Cut back · PUMP long +$41.00
+10 longs, 9 shorts · account $2,512.40
+
+💰 Follow the buyers · WIF -25%: the short's profit is taken
+1 trade closed, +$61.20 · account $2,561.00
+```
+
+The hourly text has a block with every trade it holds, the best first, each after its fee and funding:
+
+```text
+Follow the buyers · equity $2,612.40 · 2 longs, 1 short
+So far +$112.40 · today +$35.00
+Longs      +$20  Shorts     -$26
+HYPE       +$30  WIF        -$26
+ZEC        -$10
+Next trades Sat Dec 19 07:00 PST
+```
+
+The settings are in `perps.flow` (defaults in `ctmc/perps/config.py`). `gross` is the one that decides how hard it
+trades: the dollars held, longs and shorts together, for each dollar in the account. At 2 the tests' largest falls
+were 42% to 46%; at 1 they were about half of that, and at 3 about 60%.
+
+If the numbers stop coming for four days it closes everything and waits. If the account, open trades counted, is
+worth less than $1,000, it gets another $2,500 of paper money, listed as a refill and never as profit.
+
+To replay the account over the past with the bot's own code (Binance's public archive, about 400 MB kept in
+`--data`):
+
+```sh
+python research/flow_replay.py --data ~/flow-history --out out --gross 2
+```
+
 ## Reading the desk report and `perps status`
 
 - **Heartbeat**: fresh when the engine wrote its health within 45 s and says `paper: true`. STALE means

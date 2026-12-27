@@ -665,10 +665,15 @@ def flow_cut(trade: ClosedTrade, left_usd: float) -> str:
 
 
 def flow_closed(reason: str, trades: list[ClosedTrade], equity: float | None) -> str:
-    """Trades closed outside the daily round: a liquidation, a coin that is gone, no new ranking for days."""
+    """Trades closed outside the daily round: shorts whose coin has fallen far enough, a liquidation, a coin that is
+    gone, no new ranking for days."""
+    names = [_esc(_symbol(t.symbol) or "n/a") for t in trades]
+    fell = ", ".join(f"{name} {t.exit / t.entry - 1:.0%}" for name, t in zip(names, trades))
+    whose = "the short's" if len(trades) == 1 else "the shorts'"
     icon, why = {
+        "take_profit": ("\U0001F4B0", f"{fell}: {whose} profit is taken"),
         "liquidation": ("\U0001F4A5", "LIQUIDATED: the account no longer covered its margin"),
-        "delisted": ("\U0001F44B", f"{', '.join(_esc(_symbol(t.symbol) or 'n/a') for t in trades)} leaves Hyperliquid"),
+        "delisted": ("\U0001F44B", f"{', '.join(names)} leaves Hyperliquid"),
         "risk_off": ("\u26D4", "no new ranking for days, so nothing is held any more"),
     }[reason]
     count = f"{len(trades)} trade{'' if len(trades) == 1 else 's'} closed"

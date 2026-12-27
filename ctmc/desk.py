@@ -36,6 +36,7 @@ from ctmc.perps.charts import desk_chart, price_label
 from ctmc.perps.config import PERPS_DEFAULTS, perps_config, variant_config
 from ctmc.perps.events import load_calendar
 from ctmc.perps.flow import BOOK as FLOW
+from ctmc.perps.flow_book import flow_refills
 from ctmc.perps.models import BOOK_TITLES, EXIT_REASONS, STOP_REASONS, SYMBOLS, TF_SECONDS
 from ctmc.perps.news import NewsMonitor
 from ctmc.perps.paper import paper_refills
@@ -538,7 +539,9 @@ def _starting_equity(ctx: SimpleNamespace, book: str) -> float:
 
 
 def _refills(ctx: SimpleNamespace, book: str) -> list[tuple[float, float]]:
-    """(time, dollars) of the paper money added to the book so far, worked out as the engine does."""
+    """(time, dollars) of the paper money added to the book so far, as the engine has it."""
+    if book == FLOW:
+        return flow_refills(ctx.store)
     risk = _account(ctx, book)
     rows = [(_num(t.closed_at) or 0.0, net) for t in _by_book(ctx).get(book, []) if (net := _num(t.net)) is not None]
     return paper_refills(sorted(rows, key=lambda row: row[0]), float(risk["starting_equity"]),

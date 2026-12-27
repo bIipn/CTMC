@@ -15,8 +15,8 @@ charged), read once and kept under --data. How it differs from the live account:
   - trades fill at the price of the hour. A side costs 0.08% for the 20 most traded coins, 0.10% up to the 50th,
     0.15% up to the 100th and 0.25% beyond, the desk's fee included; on Hyperliquid a $300 order costs less than
     that today;
-  - between two hours the bot looks at its shorts once: where one passes twice its share it is cut, at a price
-    0.3% beyond the point where that happens;
+  - between two hours the bot looks at its shorts only where it has to act: where one passes twice its share it is
+    cut, and where its coin has fallen by a quarter it is closed, each at a price 0.3% worse than at that point;
   - Hyperliquid's coins move at Binance's prices, whose hourly history is complete;
   - funding Binance has not published yet (the running month) is worked out from its premium index, as Binance
     does.
@@ -64,7 +64,7 @@ EPOCH = date(1970, 1, 1)
 LOOK_S = 31                   # the hourly look comes this long after the hour, when its funding can be read
 STUDY_HOUR = 14               # the day's files are out by then
 WEEK = 7 * 24
-BEYOND = 0.003                # a squeezed short is cut this far beyond the price where it got too large
+BEYOND = 0.003                # a short is cut, or its profit taken, at a price this much worse than where it was due
 SIDE_COST = ((20, 0.0008), (50, 0.0010), (100, 0.0015), (math.inf, 0.0025))      # fee and slippage by place in volume
 LEVERAGE = 3.0                # Hyperliquid's least; used where its own number for a coin is not known
 BEST = 50                     # the report says what is left without this many of the best trades
@@ -323,13 +323,18 @@ class Replayed:
     trades: list[ClosedTrade]                # closed, piece by piece
     open: list[Position]
     marks: dict[str, float]                  # the last price of what is still open
-    refills: list[tuple[float, float]]
+    refills: list[tuple[float, float]]       # paper money added on the way: (time, dollars)
     rankings: dict[int, dict[str, float]]
     messages: list[str]
 
     @property
     def held(self) -> int:
         return len(self.open)
+
+    @property
+    def added(self) -> dict[int, float]:
+        """The paper money added on the way, by hour (the account is looked at once an hour)."""
+        return {int(ts // 3600): usd for ts, usd in self.refills}
 
 
 async def replay(venue: Past, pcfg: Mapping, first_day: int, last_day: int,
@@ -356,6 +361,7 @@ async def replay(venue: Past, pcfg: Mapping, first_day: int, last_day: int,
                     await desk.watch(venue.now)          # the first ranking of all is traded at once
             for name in [name for name, pos in book.positions.items() if pos.side == "short"]:
                 await _squeeze(desk, venue, name, cfg["cut_back"])
+                await _fall(desk, venue, name, cfg["short_profit"])
             ends, falls = {}, {}
             for name, pos in book.positions.items():
                 _, high, low = venue.coins[name].within(hour)
@@ -391,11 +397,41 @@ async def _squeeze(desk: FlowDesk, venue: Past, name: str, most: float) -> None:
             return
 
 
+async def _fall(desk: FlowDesk, venue: Past, name: str, least: float) -> None:
+    """The same for the hour's low: let the bot look where a short's coin has fallen far enough to take the profit."""
+    pos = desk.book.positions.get(name)
+    opened, _, low = (px * venue.size[name] for px in venue.coins[name].within(venue.hour))
+    if pos is None or not least or low > pos.entry * (1 - least):
+        return
+    level = min(pos.entry * (1 - least), opened) * (1 - 1e-9)           # a hair lower: rounding must not hide it
+    venue.at(venue.hour, 1800)
+    desk.marks[name], venue.moved[name] = level, level * (1 + BEYOND)
+    await desk._guard(venue.now)
+
+
 # --- the report ------------------------------------------------------------------------------------------------------
 
 
-def numbers(first_hour: int, equity: Sequence[float], worst: Sequence[float], start: float) -> dict:
-    """What an account did, from its worth at the end of every hour from `first_hour` on."""
+def growth(first_hour: int, equity: Sequence[float], worst: Sequence[float], start: float,
+           added: Mapping[int, float]) -> tuple[list[float], list[float]]:
+    """What the first dollars alone became: from the hour in which money is added, the account counts for the part
+    of it that was there before. An account run into the ground counts for one cent."""
+    ends, lows, part, before = [], [], 1.0, start
+    for hour, (value, low) in enumerate(zip(equity, worst), first_hour):
+        if hour in added:
+            before = max(before, 0.01)
+            part *= before / (before + added[hour])
+        ends.append(value * part)
+        lows.append(low * part)
+        before = value
+    return ends, lows
+
+
+def numbers(first_hour: int, equity: Sequence[float], worst: Sequence[float], start: float,
+            added: Mapping[int, float] | None = None) -> dict:
+    """What an account did, from its worth at the end of every hour from `first_hour` on. The money `added` in some
+    of those hours is no growth."""
+    equity, worst = growth(first_hour, equity, worst, start, added or {})
     by_day: dict[int, float] = {}
     high, fall = start, 0.0
     for i, (value, low) in enumerate(zip(equity, worst)):
@@ -461,6 +497,7 @@ def about_trades(r: Replayed, best: int = BEST) -> dict:
             share[side][name] += usd / account
         made.append(math.fsum(sums.values()) / account)
     return {"closed": len(done), "open": len(r.open), "cuts": sum(t.partial for t in r.trades),
+            "taken": sum(t.reason == "take_profit" for t in r.trades),
             "won": sum(math.fsum(t.net for t in p) > 0 for p in done) / len(done) if done else None,
             "days_held": statistics.median((p[-1].closed_at - p[0].opened_at) / 86400 for p in done) if done else None,
             "share": share, "without_best": math.fsum(sorted(made, reverse=True)[best:]),
@@ -469,7 +506,7 @@ def about_trades(r: Replayed, best: int = BEST) -> dict:
 
 
 def report(title: str, r: Replayed, note: str = "") -> str:
-    n, t = numbers(r.hours[0], r.equity, r.worst, r.start), about_trades(r)
+    n, t = numbers(r.hours[0], r.equity, r.worst, r.start, r.added), about_trades(r)
     pct = lambda x: "n/a" if x is None else f"{x:.0%}"                                   # noqa: E731
     signed = lambda x: f"{round(x, 2) + 0.0:+.0%}"                                       # noqa: E731
     put_in = r.start + math.fsum(usd for _, usd in r.refills)
@@ -488,7 +525,8 @@ def report(title: str, r: Replayed, note: str = "") -> str:
              f"| Longest wait for a new high | {n['under_high']} days |",
              f"| Sharpe ratio | {n['sharpe']:.2f} |" if n["sharpe"] is not None else "| Sharpe ratio | n/a |",
              f"| Trades | {t['closed']:,} closed, {pct(t['won'])} of them won, held {t['days_held'] or 0:.0f} days in "
-             f"the middle; {t['open']} open; {t['cuts']} cut back |",
+             f"the middle; {t['open']} open; {t['cuts']:,} cut back; {t['taken']:,} short"
+             f"{' taken at its target' if t['taken'] == 1 else 's taken at their target'} |",
              f"| All trades added up* | {signed(sum(side.values()))}: longs {signed(side['long'])}, shorts "
              f"{signed(side['short'])} |",
              f"| Of that | prices {signed(kind['price'])}, funding {signed(kind['funding'])}, fees "
@@ -504,16 +542,18 @@ def report(title: str, r: Replayed, note: str = "") -> str:
 
 
 def picture(title: str, r: Replayed) -> bytes:
-    """The account at the end of every day, and how far it was below its high at the day's worst moment."""
+    """What the first dollars became by the end of every day, and how far they were below their high at the day's
+    worst moment."""
     from matplotlib import dates, ticker
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     ink, muted, grid, line, wash = "#191919", "#666666", "#e8e8e8", "#257de0", "#cce3fd"
-    high = np.maximum.accumulate(np.maximum(r.equity, r.start))
-    fall = np.asarray(r.worst) / np.concatenate([[r.start], high[:-1]]) - 1
+    equity, worst = growth(r.hours[0], r.equity, r.worst, r.start, r.added)
+    high = np.maximum.accumulate(np.maximum(equity, r.start))
+    fall = np.asarray(worst) / np.concatenate([[r.start], high[:-1]]) - 1
     ends = [i for i, hour in enumerate(r.hours) if hour % 24 == 23]
     days = [EPOCH + timedelta(days=r.hours[i] // 24) for i in ends]
-    worth = [r.equity[i] for i in ends]
+    worth = [equity[i] for i in ends]
     low = [100 * min(0.0, *fall[max(0, i - 23):i + 1]) for i in ends]
     fig = Figure(figsize=(10, 7), dpi=200, facecolor="white")
     canvas = FigureCanvasAgg(fig)
@@ -548,8 +588,9 @@ def picture(title: str, r: Replayed) -> bytes:
         ax.tick_params(length=0, labelsize=10.5, labelcolor=muted, pad=7)
         ax.spines[:].set_visible(False)
     fig.text(0.085, 0.945, title, fontsize=17, fontweight="bold", color=ink, va="center")
-    fig.text(0.085, 0.9, f"What ${r.start:,.0f} of paper money became, after fees, slippage and funding", fontsize=11.5,
-             color=muted, va="center")
+    more = " and without the money added later" if r.refills else ""
+    fig.text(0.085, 0.9, f"What ${r.start:,.0f} of paper money became, after fees, slippage and funding{more}",
+             fontsize=11.5, color=muted, va="center")
     data = io.BytesIO()
     canvas.print_png(data)
     return data.getvalue()
@@ -559,7 +600,7 @@ def save(out: Path, title: str, r: Replayed, note: str = "") -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(report(title, r, note), encoding="utf-8")
     (out / "account.png").write_bytes(picture(title, r))
-    found = {"account": numbers(r.hours[0], r.equity, r.worst, r.start), "trades": about_trades(r)}
+    found = {"account": numbers(r.hours[0], r.equity, r.worst, r.start, r.added), "trades": about_trades(r)}
     (out / "numbers.json").write_text(json.dumps(found, indent=1), encoding="utf-8")
     with (out / "days.csv").open("w", encoding="utf-8", newline="") as f:
         table = csv.writer(f, lineterminator="\n")

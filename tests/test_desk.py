@@ -902,12 +902,22 @@ def test_the_buyers_account_while_the_engine_is_down(tmp_path):
 def test_the_buyers_accounts_paper_refills_are_never_called_profit(tmp_path):
     d = Desk(tmp_path)
     d.close(variant="flow", symbol="HYPE", net=-1600.0, r_usd=1.0, reason="liquidation", closed_at=NOW - D)
+    d.store.put("flow_refills", [[NOW - D + 30, 2500.0]])
     d.store.record_equity(NOW - D + 60, "flow", 3400.0, 0.0, 0.0, 0)
     d.health(**setup_beat(flow=flow_beat(equity=3400.0, made=-1600.0, open=0, marks={})))
     d.done()
     assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines()[1:] == [
         "So far -$1,600.00 · today $0.00", "Paper refills so far: $2,500.00 (not profit)",
         "Next trades Sat Dec 19 07:00 PST"]
+
+
+def test_losses_the_buyers_accounts_open_trades_make_up_for_are_no_refill(tmp_path):
+    d = flow_desk(tmp_path)
+    d.close(variant="flow", symbol="SOL", net=-1600.0, r_usd=1.0, reason="rank_left", closed_at=NOW - D)
+    d.health(**setup_beat(flow=flow_beat()))                     # worth $2,612.40 with what is open
+    d.done()
+    block = section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers")
+    assert "So far +$112.40 · today +$35.00" in block and "refill" not in block
 
 
 def test_what_the_setup_has_made_counts_the_buyers_account(tmp_path):

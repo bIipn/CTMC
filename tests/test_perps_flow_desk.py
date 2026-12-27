@@ -429,6 +429,73 @@ def test_a_squeezed_short_is_cut_at_once_and_a_doubled_long_is_left_to_run(desk,
     run(go())
 
 
+def test_a_short_that_fell_a_quarter_is_taken_at_once_and_a_long_that_fell_as_far_is_not(desk, venue, clock, said):
+    async def go():
+        await trading(desk, clock)
+        said.clear()
+        venue.set("c00", mark=PX * 0.74)
+        venue.set("c39", mark=PX * 0.74)
+        clock.now = OPEN + 600
+        await desk.watch(clock())
+        [taken] = desk.store.trades("flow")
+        assert (taken.symbol, taken.partial, taken.reason) == ("c00", False, "take_profit")
+        assert taken.exit == pytest.approx(PX * 0.74 * 1.001)
+        assert held(desk) == {coin: side for coin, side in ALL_SIX.items() if coin != "c00"}
+        assert len(said) == 1 and "c00 -26%" in said[0]
+    run(go())
+
+
+def test_shorts_taken_in_the_same_minute_make_one_message(desk, venue, clock, said):
+    async def go():
+        await trading(desk, clock)
+        said.clear()
+        for coin in SHORTS:
+            venue.set(coin, mark=PX * 0.7)
+        clock.now += 60
+        await desk.watch(clock())
+        assert held(desk) == dict.fromkeys(LONGS, "long")
+        assert len(said) == 1 and all(f"{coin} -30%" in said[0] for coin in SHORTS)
+    run(go())
+
+
+def test_a_short_that_cannot_be_taken_now_is_taken_a_minute_later(desk, venue, clock, said):
+    async def go():
+        await trading(desk, clock)
+        said.clear()
+        venue.set("c00", mark=PX * 0.7)
+        venue.broken["book", "c00"] = FeedError("no answer")
+        clock.now += 60
+        await desk.watch(clock())
+        assert held(desk) == ALL_SIX and said == []
+        venue.broken.clear()
+        clock.now += 60
+        await desk.watch(clock())
+        assert "c00" not in held(desk) and len(said) == 1
+    run(go())
+
+
+def test_a_coin_whose_short_was_taken_is_opened_again_after_five_days_and_not_before(store, venue, files, clock):
+    async def go():
+        desk = make(store, venue, files, clock, enter=0.08)              # c00, c01 and c02 are the only ones to short
+        await trading(desk, clock)
+        venue.set("c00", mark=PX * 0.7)
+        clock.now += 60
+        await desk.watch(clock())
+        venue.set("c00", mark=PX)
+        for n in range(1, 6):
+            if n == 3:
+                desk = make(store, venue, files, clock, enter=0.08)      # a restart in between
+            files.last = D + n
+            clock.now = MORNING + n * DAY
+            await desk.watch(clock())
+            await desk.study(clock())
+            clock.now = OPEN + n * DAY
+            await desk.watch(clock())
+            assert desk.state["traded"] == D + n
+            assert ("c00" in held(desk)) == (n == 5)
+    run(go())
+
+
 def test_an_account_that_cannot_cover_its_margin_is_closed_like_the_exchange_would(store, venue, files, clock, said):
     async def go():
         desk = make(store, venue, files, clock, said, gross=4.5)         # $1,875 a trade, $375 of it margin
@@ -441,6 +508,24 @@ def test_an_account_that_cannot_cover_its_margin_is_closed_like_the_exchange_wou
         assert desk.book.positions == {}
         assert {t.reason for t in store.trades("flow")} == {"liquidation"}
         assert len(said) == 1
+    run(go())
+
+
+def test_an_account_worth_less_than_its_least_gets_paper_money(store, venue, files, clock):
+    async def go():
+        desk = make(store, venue, files, clock, gross=3.0)               # $1,250 a trade
+        await trading(desk, clock)
+        for coin in LONGS:
+            venue.set(coin, mark=PX * 0.6)
+        clock.now += 60
+        now = clock()
+        await desk.watch(now)
+        assert desk.book.refills == [(now, 2500.0)]
+        assert desk.status(clock())["made"] == pytest.approx(-1500, abs=20)          # paper money is no profit
+        assert desk.status(clock())["equity"] == pytest.approx(3500, abs=20)
+        clock.now += 60
+        await desk.watch(clock())
+        assert len(desk.book.refills) == 1
     run(go())
 
 

@@ -680,13 +680,18 @@ def _account(pcfg: Mapping, book: str) -> Mapping:
 
 def _day_lines(store, pcfg: Mapping, book: str, trades: list, since: float, end: float | None) -> list[str]:
     """One book's window day by day in the owner's time zone; [] when nothing closed and nothing was sampled."""
+    from ctmc.perps.flow import BOOK
+    from ctmc.perps.flow_book import flow_refills
     from ctmc.perps.paper import paper_refills
     from ctmc.perps.stats import by_day, equity_at
     risk, tz = _account(pcfg, book), pcfg.get("timezone") or "UTC"
     history = [t for t in store.trades(variant=book, until=end)
                if _fin(t.closed_at) is not None and _fin(t.net) is not None]
-    added = paper_refills(sorted(((t.closed_at, t.net) for t in history), key=lambda row: row[0]),
-                          float(risk["starting_equity"]), risk["refill_below_usd"], float(risk["refill_usd"]))
+    if book == BOOK:
+        added = [row for row in flow_refills(store) if end is None or row[0] < end]
+    else:
+        added = paper_refills(sorted(((t.closed_at, t.net) for t in history), key=lambda row: row[0]),
+                              float(risk["starting_equity"]), risk["refill_below_usd"], float(risk["refill_usd"]))
     equity = [row for row in store.equity_series(book, since - 7 * DAY) if end is None or row[0] < end]
     rows = by_day(trades, tz, equity, added, equity_at(since, equity, history, float(risk["starting_equity"]), added))
     if not rows:

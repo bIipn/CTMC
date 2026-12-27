@@ -456,6 +456,22 @@ def test_report_lists_the_buyers_account_day_by_day_and_trade_by_trade(cfg, tmp_
         ["kPEPE", "short", "Wed Dec 23 07:00 PST", "0.01", "$200.00", "$0.09"]]
 
 
+def test_report_tells_the_buyers_accounts_new_paper_money_from_its_result(cfg, tmp_path, capsys):
+    mid = _utc(2026, 12, 23, 8)
+    _buyers_account(tmp_path / "perps.sqlite", mid)
+    st = PerpsStore(tmp_path / "perps.sqlite")
+    st.put("flow_refills", [[mid + 86400 + 21 * 3600, 2500.0]])
+    st.record_equity(mid + 86400 + 22 * 3600, "flow", 3400.0, 0.0, -1600.0, 3)
+    st.close()
+    assert _main(cfg, "report", "--start", "2026-12-23T08:00", "--end", "2026-12-25T08:00",
+                 "--data-dir", str(tmp_path)) == 0
+    lines = [x.strip() for x in capsys.readouterr().out.splitlines()]
+    at = next(i for i, x in enumerate(lines) if x.startswith("flow day by day"))
+    assert [re.split(r"\s{2,}", x)[-2:] for x in lines[at + 3:at + 6]] == [
+        ["$2,512.00", "+$12.00"], ["$3,400.00", "-$1,612.00"], ["$3,400.00", "-$1,600.00"]]
+    assert "Paper money added, not a result: $2,500.00 on Thu Dec 24 21:00 PST." in lines
+
+
 def test_report_leaves_the_buyers_account_out_of_a_time_it_did_not_run(cfg, tmp_path, capsys):
     mid = _utc(2026, 12, 23, 8)
     _buyers_account(tmp_path / "perps.sqlite", mid)

@@ -66,6 +66,8 @@ PERPS_DEFAULTS: dict = {
         "leave": 0.25,                          # ... and close once out of the top or bottom quarter
         "size_range": 2.0,                      # a calm coin gets up to twice the plain share, a wild one down to half
         "cut_back": 2.0,                        # a trade grown past twice its share is cut back to it
+        "short_profit": 0.25,                   # a short is closed once its coin has fallen this far (0 = never) ...
+        "short_rest_days": 5,                   # ... and the coin is left alone for this many days
         "min_age_days": 60,                     # a younger coin takes no part
         "min_day_usd": 100_000.0,               # dollars a day on Hyperliquid itself (the middle one of 7 days)
         "min_trade_usd": 100.0,
@@ -670,6 +672,8 @@ def _check_flow(cfg: dict) -> None:
                          "would leave the account as it enters, or stand on both sides of it")
     _num(cfg["size_range"], "flow.size_range", 1, 10)
     _num(cfg["cut_back"], "flow.cut_back", 1, 10, strict_lo=True)
+    _num(cfg["short_profit"], "flow.short_profit", 0, 0.95)
+    _int(cfg["short_rest_days"], "flow.short_rest_days", 0, 30)
     _int(cfg["min_age_days"], "flow.min_age_days", 30, 60)      # flow_data.py keeps no more days than that takes
     _num(cfg["min_day_usd"], "flow.min_day_usd", 0)
     _int(cfg["hour_utc"], "flow.hour_utc", 12, 23)              # Binance's files of a day are out by 11:03 UTC

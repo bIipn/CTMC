@@ -166,6 +166,32 @@ def test_a_squeezed_short_is_cut_at_the_price_where_it_got_too_large():
     assert r.worst[hour - 1] == pytest.approx(r.equity[hour - 1], abs=1.0)
 
 
+def test_a_shorts_profit_is_taken_where_its_coin_has_fallen_a_quarter():
+    dip = 64 * 24 + 7
+    r = run(market(75, C00=rows(75, 0.40, low=lambda h: 6.0 if h == dip else None)), 61, 74)
+    [taken] = r.trades
+    assert (taken.symbol, taken.side, taken.partial, taken.reason) == ("C00", "short", False, "take_profit")
+    assert taken.exit == pytest.approx(7.5 * 1.003, rel=1e-3)                             # a shade worse than there
+    assert taken.closed_at == (D0 + 64) * 86400 + 7 * 3600 + 1800
+    shorts = {p.symbol: int(p.opened_at // 86400) - D0 for p in r.open if p.side == "short"}
+    assert shorts == {"C01": 61, "C02": 61, "C03": 64}                                    # the next one took its place
+
+
+def test_a_short_whose_coin_starts_the_hour_lower_still_is_taken_there():
+    dip, first = 64 * 24 + 7, D0 * 24
+    gap = [(h, 6.0, 6.2, 5.9, 6.1, usd, part) if h == first + dip else (h, o, top, low, c, usd, part)
+           for h, o, top, low, c, usd, part in rows(75, 0.40)]
+    [taken] = run(market(75, C00=gap), 61, 68).trades
+    assert taken.exit == pytest.approx(6.0 * 1.003)
+
+
+def test_the_report_counts_the_shorts_taken():
+    dip = 64 * 24 + 7
+    r = run(market(75, C00=rows(75, 0.40, low=lambda h: 6.0 if h == dip else None)), 61, 74)
+    assert fr.about_trades(r)["taken"] == 1
+    assert "1 short taken at its target" in fr.report("A made-up market", r)
+
+
 def test_a_coin_that_dies_is_closed_at_its_last_price():
     r = run(market(70, C39=rows(65, 0.595)), 61, 68)
     gone = [t for t in r.trades if t.symbol == "C39"]
@@ -272,6 +298,27 @@ def test_the_numbers_of_a_made_up_account():
     assert n["days_up"] == pytest.approx(2 / 62)
     assert n["under_high"] == 30                                                          # December 11 to January 10
     assert (n["first"], n["last"]) == ("2024-12-01", "2025-01-31") and n["months"] == {}
+
+
+def test_paper_money_that_came_in_is_no_growth():
+    first = fr.day_of("2025-01-01") * 24
+    equity = [1000.0] * 24 + [900.0] * 12 + [2400.0] * 12 + [3000.0] * 24                 # $1,500 came in on day two
+    n = fr.numbers(first, equity, equity, 1000.0, {first + 36: 1500.0})
+    assert n["times"] == pytest.approx(0.9 * 1.25) and n["years"] == {"2025": pytest.approx(0.9 * 1.25)}
+    assert n["worst_day"] == pytest.approx(-0.1) and n["fall"] == pytest.approx(0.1)
+    plain = fr.numbers(first, equity, equity, 1000.0)
+    assert plain["times"] == pytest.approx(3.0)
+
+
+def test_a_replay_tells_new_paper_money_apart():
+    down = lambda h: 10.0 if h < 65 * 24 + 1 else 5.0                                      # noqa: E731
+    fallen = {f"C{i}": rows(75, 0.40 + i / 200, price=down) for i in (37, 38, 39)}
+    r = run(market(75, **fallen), 61, 70, pcfg=settings(gross=2.7))                        # $1,125 a trade
+    assert [usd for _, usd in r.refills] == [2500.0]
+    assert r.equity[-1] == pytest.approx(5000 - 3 * 562.5, rel=0.01)
+    text = fr.report("A made-up market", r)
+    assert "$5,000 became" in text and "| Paper top-ups | 1 |" in text
+    assert "| Growth | **x0.3" in text
 
 
 def test_the_last_months_are_counted_from_the_same_date():

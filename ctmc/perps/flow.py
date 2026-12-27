@@ -11,11 +11,13 @@ included, these two held up in every period. So once a day:
      its coin leaves the top or bottom quarter;
   3. size every trade so that a calm coin gets more and a wild one less, about twice the account in all;
   4. cut a trade that has grown past twice its share back to it, a short at once, because a squeezed short is the
-     one thing that can sink the account.
+     one thing that can sink the account;
+  5. close a short as soon as its coin has fallen by a quarter, and leave that coin alone for five days: a short
+     can win little more from there, and in the tests taking the profit made more than holding on.
 
-No stop and no target: every version tested with one did worse. How it was tested, with its bad years and the
-falls to expect, is in setups/README.md. This module holds the rules only, no network and no store; flow_desk.py
-fetches the numbers and keeps the account.
+No stops, and no target on longs: every stop tested did worse, on longs and on shorts, and so did targets that end
+the few longs that run far. How it was tested, with its bad years and the falls to expect, is in setups/README.md.
+This module holds the rules only, no network and no store; flow_desk.py fetches the numbers and keeps the account.
 """
 from __future__ import annotations
 
@@ -64,6 +66,7 @@ class Held:
     side: str
     usd: float                # what the position is worth now
     share: float              # its share of the account, set when it was opened
+    moved: float = 0.0        # the coin's price against the entry: 0.5 = half as much again, -0.25 = a quarter less
 
 
 @dataclass(frozen=True)
@@ -167,7 +170,7 @@ def _percentiles(values: Mapping[str, float]) -> dict[str, float]:
 
 def plan(ranking: Ranking, held: Mapping[str, Held], equity: float, priced: Collection[str], cfg: Mapping,
          keep: Collection[str] = frozenset()) -> list[Order]:
-    """The day's orders, exits first. `held` is what the account holds now, `priced` the coins that have a price,
+    """The day's orders, exits first. `held` is what the account holds now, `priced` the coins that may be opened,
     `keep` the held coins whose day is not known: they are left alone and keep their place."""
     out: list[Order] = []
     staying: dict[str, str] = {}
@@ -196,6 +199,13 @@ def cut(coin: str, pos: Held, equity: float, cfg: Mapping) -> Order | None:
     if pos.usd <= cfg["cut_back"] * fair:
         return None
     return Order(coin, "cut", pos.side, pos.usd - fair, pos.share, "cut_back")
+
+
+def take(coin: str, pos: Held, cfg: Mapping) -> Order | None:
+    """The order that closes a short whose coin has fallen by `short_profit` since the entry (0 = never)."""
+    if pos.side != "short" or not cfg["short_profit"] or pos.moved > -cfg["short_profit"]:
+        return None
+    return Order(coin, "close", pos.side, pos.usd, pos.share, "take_profit")
 
 
 def _leaves(score: float | None, side: str, leave: float) -> bool:
