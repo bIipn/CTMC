@@ -11,7 +11,8 @@
     "2026-04-01:2026-12-01"
   ],
   "smoke_minutes": 25,
-  "attempt": 15,
+  "hl_minutes": 0,
+  "attempt": 16,
   "setups": [
     "config.yaml",
     "setups/03-room-to-run.yaml"

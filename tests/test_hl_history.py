@@ -157,6 +157,8 @@ def test_a_run_that_is_out_of_time_keeps_what_it_has_and_names_the_coins_left(tm
 def test_the_workflow_runs_it_when_the_request_names_it():
     text = (ROOT / ".github" / "workflows" / "perps-research.yml").read_text(encoding="utf-8")
     assert "contains(fromJSON(needs.plan.outputs.jobs), 'hl-history')" in text
-    assert "research/hl_history.py" in text
+    assert 'research/hl_history.py --out out --minutes "$(jq -r .hl_minutes research/perps-request.json)"' in text
+    request = json.loads((ROOT / "research" / "perps-request.json").read_text(encoding="utf-8"))
+    assert 0 <= request["hl_minutes"] <= 330             # 0: prices and order costs only, ready in a few minutes
     needs = next(line for line in text.splitlines() if line.strip().startswith("needs: [venues"))
     assert "hl-history" in needs                                                   # its files are published too

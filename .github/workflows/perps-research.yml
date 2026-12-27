@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Read the candles, the funding and what a small order costs
-        run: python3 research/hl_history.py --out out --minutes 320
+        run: python3 research/hl_history.py --out out --minutes "$(jq -r .hl_minutes research/perps-request.json)"
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: hl-history, path: out/}
