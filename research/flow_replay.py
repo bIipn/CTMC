@@ -73,6 +73,7 @@ BEYOND = 0.003                # a short is cut, or its profit taken, at a price 
 SIDE_COST = ((20, 0.0008), (50, 0.0010), (100, 0.0015), (math.inf, 0.0025))      # fee and slippage by place in volume
 LEVERAGE = 3.0                # Hyperliquid's least; used where its own number for a coin is not known
 BEST = 50                     # the report says what is left without this many of the best trades
+AGES = {"1 week": 7, "1 month": 30, "3 months": 91, "6 months": 182, "12 months": 365}     # in days
 SEEN = date(2020, 7, 1)       # the ideas behind the rules were tested from this day on: before it nobody had looked
 
 
@@ -459,8 +460,22 @@ def numbers(first_hour: int, equity: Sequence[float], worst: Sequence[float], st
             "fall": fall, "worst_day": min(moves), "worst_month": min(months.values()) - 1,
             "days_up": sum(m > 0 for m in moves) / len(moves),
             "months_up": sum(m > 1 for m in months.values()) / len(months), "month_list": months,
-            "under_high": max(under, days[-1] - since),
+            "under_high": max(under, days[-1] - since), "starts": starts([by_day[d] for d in days]),
             "sharpe": statistics.fmean(moves) / spread * math.sqrt(365) if spread else None}
+
+
+def starts(worth: Sequence[float]) -> dict[str, dict]:
+    """Had the account started at the end of any other of these days: how often it was up so long after its start,
+    where nine in ten of the starts then stood, and the worst of them. (flow.NORMAL says the second for every age, from
+    the replay on Hyperliquid's coins at 2x.)"""
+    out, worth = {}, np.asarray(worth, dtype=float)
+    for age, days in AGES.items():
+        if len(worth) > days:
+            made = worth[days:] / worth[:-days] - 1
+            low, high = np.quantile(made, (0.05, 0.95))
+            out[age] = {"up": float((made > 0).mean()), "low": float(low), "high": float(high),
+                        "worst": float(made.min())}
+    return out
 
 
 def _months_before(d: date, months: int) -> date:
@@ -550,6 +565,11 @@ def report(title: str, r: Replayed, note: str = "") -> str:
     for y in n["years"]:
         cells = [n["month_list"].get(f"{y}-{m:02}") for m in range(1, 13)]
         lines.append(f"| {y} | " + " | ".join("" if x is None else signed(x - 1) for x in cells) + " |")
+    if n["starts"]:
+        lines += ["", "Started at the end of any other of these days (the starts overlap):", "",
+                  "| Time since the start | Up | Nine in ten stood between | Worst |", "|---|---|---|---|",
+                  *(f"| {age} | {pct(x['up'])} | {signed(x['low'])} to {signed(x['high'])} | {signed(x['worst'])} |"
+                    for age, x in n["starts"].items())]
     return "\n".join(lines) + "\n"
 
 

@@ -345,6 +345,17 @@ def test_the_report_sets_apart_the_months_nobody_had_looked_at():
     assert "nobody had looked" not in fr.report("A made-up market", later)
 
 
+def test_how_accounts_started_on_any_other_day_stood_some_time_later():
+    worth = [100.0] * 8 + [110.0] * 7 + [55.0]                          # nine starts have a week after them
+    hours = list(range(400_000 * 24, 400_016 * 24))
+    equity = [value for value in worth for _ in range(24)]
+    n = fr.numbers(hours[0], equity, equity, 100.0)
+    assert n["starts"] == {"1 week": {"up": pytest.approx(7 / 9), "low": pytest.approx(-0.3),
+                                      "high": pytest.approx(0.1), "worst": pytest.approx(-0.5)}}
+    text = fr.report("A made-up market", fr.Replayed(100.0, hours, equity, equity, [], [], {}, [], {}, []))
+    assert "| 1 week | 78% | -30% to +10% | -50% |" in text and "| 1 month |" not in text
+
+
 def test_the_trades_are_told_whole_not_piece_by_piece():
     spike = (64 * 24 + 7)
     r = run(market(75, C00=rows(75, 0.40, high=lambda h: 55.0 if h == spike else None), C39=rows(66, 0.595)), 61, 70)
