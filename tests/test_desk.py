@@ -847,13 +847,13 @@ def test_the_buyers_account_has_a_neat_block_with_every_trade(tmp_path):
     d.done()
     r = build(tmp_path, NOW, buyers(), vm=VM)
     assert section(r.plain, "Follow the buyers").splitlines() == [
-        "Follow the buyers · equity $2,612.40 · 2 longs, 1 short",
+        "Follow the buyers · equity $2,612.40",
         "So far +$112.40 · today +$35.00",
-        "Longs      +$20  Shorts     -$26",                                  # 30 - 10 less the fees; 24 + fee + funding
+        "2 long     +$20  1 short    -$26",                                  # 30 - 10 less the fees; 24 + fee + funding
         "HYPE       +$30  WIF        -$26",
         "ZEC        -$10",
         "Next trades Sat Dec 19 07:00 PST"]
-    assert "<pre>Longs " in joined(r) and tags_ok(joined(r))
+    assert "<pre>2 long " in joined(r) and tags_ok(joined(r))
     assert r.plain.index("Long holds 1h") < r.plain.index("Follow the buyers") < r.plain.index("Market")
 
 
@@ -870,6 +870,7 @@ def test_the_buyers_table_fits_a_phone_with_ten_trades_a_side_and_long_names(tmp
     d.done()
     rows = pre_lines(build(tmp_path, NOW, buyers(), vm=VM))
     assert len(rows) == 11 and all(len(row) <= 32 for row in rows)
+    assert re.fullmatch(r"10 long +\S+  10 short +\S+", rows[0])
     assert rows[1].startswith("kLONGNAM") and "+$32K" in rows[1]              # the best trade first
 
 
@@ -905,8 +906,8 @@ def test_the_buyers_account_while_the_engine_is_down(tmp_path):
     d.health(**setup_beat(flow=flow_beat(), ts=NOW - H))
     d.done()
     assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines() == [
-        "Follow the buyers · equity n/a · 2 longs, 1 short",
-        "Longs       n/a  Shorts      n/a", "HYPE        n/a  WIF         n/a", "ZEC         n/a"]
+        "Follow the buyers · equity n/a",
+        "2 long      n/a  1 short     n/a", "HYPE        n/a  WIF         n/a", "ZEC         n/a"]
 
 
 def test_the_buyers_accounts_paper_refills_are_never_called_profit(tmp_path):

@@ -965,8 +965,8 @@ def _short_flow(ctx: SimpleNamespace) -> str:
             mark = _positive(marks.get(pos.symbol))
             made = None if mark is None else _num(pos.unrealized(mark) - pos.fees_paid - pos.funding_paid)
             sides[pos.side].append((_ascii(pos.symbol, 9) or "?", made))
-    held = ", ".join(f"{len(rows)} {side}{'s' * (len(rows) != 1)}" for side, rows in sides.items() if rows)
-    lines = [f"<b>{_book_title(FLOW)}</b> · equity {_money(_equity(ctx, FLOW))} · {held or 'none open'}"]
+    held = any(sides.values())
+    lines = [f"<b>{_book_title(FLOW)}</b> · equity {_money(_equity(ctx, FLOW))}{'' if held else ' · none open'}"]
     if live.get("traded") is not None:
         since = _num(_beat(ctx, "setup_since"))
         today = _book_days(ctx, FLOW, since).get(_local(ctx.now, ctx.zone).date()) if since is not None else None
@@ -977,7 +977,7 @@ def _short_flow(ctx: SimpleNamespace) -> str:
     if added:
         lines.append(f"Paper refills so far: {_money(added)} (not profit)")
     if held:
-        columns = [[_flow_cell(f"{side.capitalize()}s", _total([made for _, made in rows])),
+        columns = [[_flow_cell(f"{len(rows)} {side}", _total([made for _, made in rows])),
                     *(_flow_cell(*row) for row in sorted(rows, key=lambda row: -(row[1] or 0.0)))]
                    for side, rows in sides.items()]
         lines.append(_pre(f"{left:<15}  {right}" for left, right in zip_longest(*columns, fillvalue="")))
