@@ -9,6 +9,7 @@ import dataclasses
 
 import pytest
 
+from ctmc import alerts
 from ctmc.perps.config import PERPS_DEFAULTS
 from ctmc.perps.feeds.base import Blocked, FeedError, RateLimited
 from ctmc.perps.feeds.hyperliquid import PerpMarket
@@ -784,6 +785,29 @@ def test_a_day_without_a_ranking_is_said_once_and_the_trades_stay(desk, files, c
     run(go())
 
 
+def test_a_first_start_that_cannot_read_its_numbers_says_so_and_why_after_two_hours(store, venue, files, clock, said):
+    async def go():
+        async def until(when, done=lambda: False):
+            while clock.now < when and not done():
+                await asyncio.sleep(0)
+        clock.now = MORNING
+        files.error = HistoryError("data.binance.vision answered HTTP 403")
+        desk = make(store, venue, files, clock, said)
+        task = asyncio.ensure_future(desk.run())
+        await until(MORNING + 1.5 * HOUR)                          # the clock moves up to twenty minutes at a time
+        assert said == [] and desk.status(clock())["late"] is False
+        await until(MORNING + 2 * DAY)
+        assert said == [alerts.flow_unread("data.binance.vision answered HTTP 403")]              # once
+        assert desk.status(clock())["late"] is True
+        files.last, files.error = D + 2, None
+        await until(MORNING + 2 * DAY + 6 * HOUR, lambda: desk.state["traded"] is not None)
+        assert held(desk) == ALL_SIX and desk.status(clock())["late"] is False
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    run(go())
+
+
 def test_four_days_without_a_ranking_close_everything(desk, clock, said):
     async def go():
         await trading(desk, clock)
@@ -871,9 +895,10 @@ def test_the_heartbeat_row_says_what_the_account_holds_and_when_it_trades_next(d
     run(go())
 
 
-def test_the_heartbeat_row_calls_trades_late_a_quarter_of_an_hour_after_they_were_due(desk, clock):
+def test_the_heartbeat_row_calls_trades_late_a_quarter_of_an_hour_after_they_were_due_the_first_after_two_hours(
+        desk, clock):
     async def go():
-        assert desk.status(OPEN + HOUR)["late"] is False              # it has never traded: the first trades are not late
+        assert [desk.status(OPEN + after)["late"] for after in (HOUR, 2 * HOUR)] == [False, True]   # the first trades
         await trading(desk, clock)
         assert [desk.status(OPEN + DAY + after)["late"] for after in (-60, 60, 899, 901, HOUR)] == [
             False, False, False, True, True]

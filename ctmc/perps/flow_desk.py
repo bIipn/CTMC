@@ -45,7 +45,8 @@ FUNDING_OUT_S = 30.0          # an hour's funding can be read this long after th
 OVERDUE_S = 900.0             # the hourly report calls the day's trades late from here on
 LATE_S = 3 * HOUR_S           # trades overdue by this much are worth a message
 LATE_SHARE = 0.10             # with no more than this share of the files (or fundings) missing, a due day is ranked
-STARTUP_S = 2 * HOUR_S        # after a start the data gets this long before old trades count as abandoned
+STARTUP_S = 2 * HOUR_S        # after a start the data gets this long before old trades count as abandoned, or the
+                              # first trades ever as late
 UNKNOWN_DAYS = 3              # a held coin without the day's file keeps its place if it had one this recently
 VOLUME_DAYS = 7
 SAME_PRICE = 0.10             # two venues' prices further apart than this belong to two different coins
@@ -79,6 +80,8 @@ class FlowDesk:
         self._funding_read: dict[str, int] = {}                      # the hour up to which a coin's funding was read
         self._left_out: set[str] = set()                             # refused today
         self._done: list = []                                        # the day's trades so far, for the message
+        self._trouble: dict[str, str] = {}                           # why a round failed the last time, by its name
+        self._told_unread = False
 
     async def run(self) -> None:
         await asyncio.gather(self._repeat(self.watch, WATCH_S), self._repeat(self.study, STUDY_S))
@@ -86,13 +89,15 @@ class FlowDesk:
     async def _repeat(self, step: Callable[[float], Awaitable[float | None]], every: float) -> None:
         while True:
             start = self.clock()
-            wait = every
+            wait, trouble = every, ""
             try:
                 wait = await step(start) or every
             except (FeedError, HistoryError) as exc:
-                log.warning("follow the buyers: %s (%s)", str(exc)[:200], step.__name__)
+                trouble = str(exc)[:200]
+                log.warning("follow the buyers: %s (%s)", trouble, step.__name__)
             except Exception:
                 log.exception("follow the buyers: %s failed", step.__name__)
+            self._trouble[step.__name__] = trouble
             await self.sleep(max(1.0, start + wait - self.clock()))
 
     # --- every minute -------------------------------------------------------------------------------
@@ -182,6 +187,9 @@ class FlowDesk:
     async def _trade(self, now: float) -> None:
         ranking, traded, due = self.ranking, self.state["traded"], flow.due_day(now, self.cfg["hour_utc"])
         if ranking is None:
+            if self._late(now) and not self._told_unread:
+                self._told_unread = True
+                self.say(alerts.flow_unread(self._trouble.get("study", "")))
             return
         if due - ranking.day >= self.cfg["stale_days"]:
             if self.book.positions and now - self._started >= STARTUP_S:
@@ -363,16 +371,22 @@ class FlowDesk:
                     raise
                 await self.sleep(max(RETRY_S, getattr(exc, "retry_after", None) or 0.0))
 
+    def _late(self, now: float) -> bool:
+        """Whether the day's trades are overdue: at a first start, STARTUP_S after it."""
+        if self.state["traded"] is None:
+            return now - self._started >= STARTUP_S
+        return self.state["traded"] < flow.due_day(now - OVERDUE_S, self.cfg["hour_utc"])
+
     def _save(self, **changed: Any) -> None:
         self.state |= changed
         self.store.put("flow_state", self.state)
 
     def status(self, now: float) -> dict:
         """The account in the engine's heartbeat; the Telegram report reads its trades from the store."""
-        equity, traded = self.book.equity(self.marks), self.state["traded"]
+        equity = self.book.equity(self.marks)
         return {"equity": equity, "made": None if equity is None else self._made(equity),
                 "open": len(self.book.positions),
                 "marks": {coin: self.marks[coin] for coin in sorted(self.book.positions) if coin in self.marks},
-                "ranked": self.ranking.day if self.ranking else None, "traded": traded,
-                "late": traded is not None and traded < flow.due_day(now - OVERDUE_S, self.cfg["hour_utc"]),
+                "ranked": self.ranking.day if self.ranking else None, "traded": self.state["traded"],
+                "late": self._late(now),
                 "next": (flow.due_day(now, self.cfg["hour_utc"]) + 2) * DAY_S + self.cfg["hour_utc"] * HOUR_S}

@@ -687,6 +687,12 @@ def flow_late(day: int) -> str:
                                   f"{date.tm_mday} are late. What it holds stays as it is.")
 
 
+def flow_unread(why: str) -> str:
+    """No first trades hours after the start; `why` is the last error, if there was one."""
+    text = "\u23F3 " + _flow_head("no trades yet, it cannot read the numbers it ranks by. It keeps trying.")
+    return f"{text}\n{_esc(clean_text(why, 200))}" if why else text
+
+
 def _flow_head(text: str) -> str:
     return f"<b>{BOOK_TITLES['flow']}</b>{DOT}{text}"
 

@@ -83,6 +83,14 @@ def test_a_day_whose_numbers_are_late():
         "What it holds stays as it is.")
 
 
+def test_a_first_start_that_cannot_read_its_numbers():
+    assert alerts.flow_unread("data.binance.vision answered HTTP 403 <b>") == (
+        "⏳ <b>Follow the buyers</b> · no trades yet, it cannot read the numbers it ranks by. It keeps trying.\n"
+        "data.binance.vision answered HTTP 403 &lt;b&gt;")
+    assert alerts.flow_unread("") == (
+        "⏳ <b>Follow the buyers</b> · no trades yet, it cannot read the numbers it ranks by. It keeps trying.")
+
+
 def test_a_coins_name_cannot_break_the_message():
     assert "<i>" not in alerts.flow_trades([position("<i>x")], [], 2500.0, 1, 0)
 

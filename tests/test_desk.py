@@ -882,6 +882,16 @@ def test_the_buyers_account_before_its_first_trades(tmp_path):
         "It is reading its data. The first trades follow right after."]
 
 
+def test_the_buyers_account_says_when_it_cannot_read_its_numbers_at_its_first_start(tmp_path):
+    d = Desk(tmp_path)
+    d.health(**setup_beat(flow=flow_beat(equity=2500.0, made=0.0, open=0, marks={}, ranked=None, traded=None,
+                                         late=True)))
+    d.done()
+    assert section(build(tmp_path, NOW, buyers(), vm=VM).plain, "Follow the buyers").splitlines() == [
+        "Follow the buyers · equity $2,500.00 · none open",
+        "It cannot read its numbers yet. The first trades follow once it can."]
+
+
 def test_the_buyers_account_says_when_the_days_trades_are_late(tmp_path):
     d = flow_desk(tmp_path)
     d.health(**setup_beat(flow=flow_beat(late=True)))

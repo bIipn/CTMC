@@ -980,7 +980,8 @@ def _short_flow(ctx: SimpleNamespace) -> str:
                    for side, rows in sides.items()]
         lines.append(_pre(f"{left:<15}  {right}" for left, right in zip_longest(*columns, fillvalue="")))
     if live and live.get("traded") is None:
-        lines.append("It is reading its data. The first trades follow right after.")
+        lines.append("It cannot read its numbers yet. The first trades follow once it can." if live.get("late")
+                     else "It is reading its data. The first trades follow right after.")
     elif live:
         lines.append("Today's trades are waiting for Binance's numbers" if live.get("late")
                      else f"Next trades {_stamp(live.get('next'), ctx.zone)}")

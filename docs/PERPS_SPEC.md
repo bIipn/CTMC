@@ -3253,7 +3253,8 @@ _sleep = time.sleep      # the one retry_after wait in deliver_text; tests repla
   day: new longs, new shorts, closed with what each made, cut back, then how many of each side are held and the
   account's worth; `nothing to change today` when so), `flow_cut` (a squeezed short cut back), `flow_closed`
   (shorts whose profit is taken, one message a minute for all of them; liquidated; a delisted coin; or no new ranking
-  for days) and `flow_late` (Binance's numbers are late).
+  for days), `flow_late` (Binance's numbers are late) and `flow_unread` (a first start still without numbers after two
+  hours, with the last error).
 - `deliver_text`: the same owner-only checks as the desk: the token looks like `digits:chars`,
   `TELEGRAM_OWNER_ID` is positive ASCII digits equal to `TELEGRAM_CHAT_ID`, the text is not blank and at
   most 4096 characters, and `getChat` says the chat is private and has that id. One `sendMessage`
@@ -4029,7 +4030,9 @@ shorts pay the longs. How it was found and tested, with its bad stretches, is in
   and the day counts as traded (kv `flow_state`) only when every order went through. The orders are worked out from
   what the account holds at that moment, so a restart halfway repeats nothing.
 - **When the numbers stop.** Trades overdue by 3 hours send one message; what is held stays. With no new ranking for
-  `stale_days` days everything closes as `risk_off`; after a start the data gets two hours before that rule applies.
+  `stale_days` days everything closes as `risk_off`; after a start the data gets two hours before that rule applies. An
+  account that has never traded and has no ranking two hours after a start sends one message with the reason, and the
+  heartbeat and the hourly report call its trades late.
 - **Hyperliquid's limit** is 1,200 weight a minute for an address. The account paces itself at 500; the rest of the
   desk uses 300 to 400.
 - **Names** (`contract`): Binance's contract is the name plus USDT; `kPEPE` is `1000PEPEUSDT`; `kNEIRO` and `kDOGS`
