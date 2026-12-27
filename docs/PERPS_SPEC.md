@@ -4033,8 +4033,9 @@ shorts pay the longs. How it was found and tested, with its bad stretches, is in
   are a thousand of `NEIROUSDT` and `DOGSUSDT`. Gold tokens (PAXG, XAUT) take no part: only crypto was tested.
 - **The replay** (`research/flow_replay.py`) runs these same classes over every hour of the past. Only the venue, the
   files and the clock are stand-ins, so what it measures is the code that trades. It replays every perp Binance ever
-  listed since 2021, and Hyperliquid's own list as it stood each day since August 2023. Its docstring names the
-  differences from live trading.
+  listed since 2021, Hyperliquid's own list as it stood each day since August 2023, and with `--older` Binance's spot
+  coins of 2018 to 2020, years nobody had looked at when the rules were found. Its docstring names the differences
+  from live trading.
 
 ---
 

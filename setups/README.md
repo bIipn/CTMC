@@ -26,6 +26,8 @@ Until the VM's own record is read, this is the nearest thing to it: each setup's
 over the hours it was live on Binance's real 1-minute prices, after costs. **It is a rebuild, not the VM's
 record.** The VM trades Hyperliquid's prices as they stream in, so its own trades differ. Only the `base` book,
 whose trades went to Telegram.
+[Setup 03 and setup 06, replayed on GitHub](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/52154693941)
+(code of commit `7cf1303`).
 
 | Day (Pacific) | Setup | Trades closed | Won | Result |
 |---|---|---|---|---|

@@ -56,7 +56,7 @@ PERPS_DEFAULTS: dict = {
     "flow": {
         "enabled": False,
         "starting_equity": 2500.0,              # 20 trades of about $250, at least $100 down on each
-        "refill_below_usd": 1000.0,             # paper top-up when start + top-ups + realized falls under this
+        "refill_below_usd": 1000.0,             # worth less than this, open trades counted: it gets new paper money
         "refill_usd": 2500.0,
         "gross": 2.0,                           # dollars held, longs and shorts together, per dollar of equity
         "longs": 10,
