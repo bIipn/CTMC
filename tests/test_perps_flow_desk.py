@@ -596,6 +596,36 @@ def test_a_first_start_reads_the_day_before_too_so_a_late_file_is_noticed(desk, 
     run(go())
 
 
+def test_after_days_off_the_day_before_is_read_first_so_a_late_file_is_noticed(desk, store, venue, files, clock):
+    async def go():
+        await ready(desk, clock)
+        files.last, files.late = D + 3, {"c10"}
+        files.asked.clear()
+        again = make(store, venue, files, clock)
+        clock.now = MORNING + 3 * DAY
+        await again.watch(clock())
+        await again.study(clock())
+        assert [day for day, _ in files.asked] == [D + 2, D + 3]
+        assert again.ranking.day == D + 2                        # the newest day all of whose files are out
+        files.late = set()
+        clock.now += 1200
+        await again.study(clock())
+        assert again.ranking.day == D + 3
+    run(go())
+
+
+def test_after_days_off_a_day_with_many_files_missing_is_not_ranked(desk, store, venue, files, clock):
+    async def go():
+        await ready(desk, clock)
+        files.last, files.late = D + 2, set(COINS[10:20])
+        again = make(store, venue, files, clock)
+        clock.now = (D + 4) * DAY + 3 * HOUR                     # D + 3 is over, its files are not out before eight
+        await again.watch(clock())
+        await again.study(clock())
+        assert again.ranking.day == D
+    run(go())
+
+
 def test_the_ranking_waits_for_late_files_until_the_trades_are_due(desk, files, clock):
     async def go():
         clock.now = MORNING
@@ -687,6 +717,36 @@ def test_funding_known_from_yesterday_is_not_asked_for_again(desk, venue, files,
         await desk.study(clock())
         assert desk.ranking.day == D + 1 and len(asked) == 40
         assert {(start, end) for _, start, end in asked} == {((D + 1) * DAY, (D + 2) * DAY)}
+    run(go())
+
+
+def test_one_coin_whose_funding_cannot_be_read_holds_the_ranking_up_only_until_the_trades_are_due(desk, venue, clock):
+    async def go():
+        clock.now = MORNING
+        desk.state["traded"] = D - 1
+        venue.rate["c39"] = 0.01                                 # would count against it
+        venue.broken[("funding", "c39")] = FeedError("no answer")
+        await desk.watch(clock())
+        with pytest.raises(FeedError):
+            await desk.study(clock())
+        assert desk.ranking is None                              # there is time to ask again
+        clock.now = OPEN
+        await desk.study(clock())
+        assert desk.ranking.day == D and desk.ranking.score["c39"] == 1.0      # neutral on what is not known
+        await desk.watch(clock())
+        assert held(desk) == ALL_SIX
+    run(go())
+
+
+def test_a_venue_that_gives_no_funding_at_all_makes_no_ranking_and_is_not_asked_for_every_coin(desk, venue, clock):
+    async def go():
+        clock.now = OPEN
+        venue.broken["funding"] = FeedError("no answer")
+        await desk.watch(clock())
+        with pytest.raises(FeedError):
+            await desk.study(clock())
+        assert desk.ranking is None
+        assert len({coin for name, coin in venue.calls if name == "funding"}) == 5      # one more than a tenth of 40
     run(go())
 
 

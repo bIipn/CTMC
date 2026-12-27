@@ -4017,7 +4017,10 @@ shorts pay the longs. How it was found and tested, with its bad stretches, is in
     sample every 5 minutes.
   - `study`, every 20 minutes until the finished day is ranked: from 08:00 UTC on it asks for the day's files; once
     all are there, or from `hour_utc` on with at most 10% missing, it reads the funding of the coins that take part
-    and ranks. A coin whose file is still missing keeps its place if it had one in the last 3 days.
+    and ranks. A coin whose file is still missing keeps its place if it had one in the last 3 days. Funding that
+    cannot be read is waited for in the same way: from `hour_utc` on at most 10% of the coins may be ranked without
+    it, neutral on it. At a start and after days off the day before is read first, because only a coin whose day
+    before is known can be noticed as late, and it is the day ranked until the newest one is out.
 - **When it trades.** The ranking of day D is due at `hour_utc` (15:00 UTC, 7 AM Pacific) of day D+1. The first
   ranking after the account is created trades at once. Trades fill at the average price of Hyperliquid's live book for
   their size and pay `costs.taker_fee`. Before an opening the last price of day D on both venues must agree within

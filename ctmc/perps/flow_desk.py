@@ -44,7 +44,7 @@ FILES_S = 8 * HOUR_S          # Binance has a day's files out from about ten pas
 FUNDING_OUT_S = 30.0          # an hour's funding can be read this long after the hour
 OVERDUE_S = 900.0             # the hourly report calls the day's trades late from here on
 LATE_S = 3 * HOUR_S           # trades overdue by this much are worth a message
-LATE_SHARE = 0.10             # with no more than this share of the files missing, a due day is ranked without them
+LATE_SHARE = 0.10             # with no more than this share of the files (or fundings) missing, a due day is ranked
 STARTUP_S = 2 * HOUR_S        # after a start the data gets this long before old trades count as abandoned
 UNKNOWN_DAYS = 3              # a held coin without the day's file keeps its place if it had one this recently
 VOLUME_DAYS = 7
@@ -277,11 +277,13 @@ class FlowDesk:
         newest, ranked = int(now // DAY_S) - 1, self.ranking.day if self.ranking else None
         if ranked is not None and ranked >= newest:
             return None
-        if ranked is None:
-            await self._read(newest - 1)              # so that a file of the newest day that is late is noticed
+        # At a start and after days off the day before is read first: a file of the newest day that is late is only
+        # noticed on a coin whose day before is known, and until the newest is out the day before is the one to trade.
+        behind = ranked is None or ranked < newest - 1
+        day_before = behind and self._complete(await self._read(newest - 1), newest - 1, now)
         if now >= (newest + 1) * DAY_S + FILES_S and self._complete(await self._read(newest), newest, now):
             await self._rank(newest)
-        elif ranked is None:
+        elif day_before:
             await self._rank(newest - 1)
         return None
 
@@ -298,8 +300,8 @@ class FlowDesk:
     async def _rank(self, day: int) -> None:
         days, allowed = self.archive.days(), self.allowed()
         rows = {coin: {row.day: row for row in days[coin] if row.day <= day} for coin in allowed if coin in days}
-        for coin in flow.eligible({coin: known for coin, known in rows.items() if known}, day, self.cfg):
-            await self._read_funding(coin, day)
+        await self._read_fundings(flow.eligible({coin: known for coin, known in rows.items() if known}, day, self.cfg),
+                                  day)
         ranking = flow.rank(days, self.funding, day, allowed, self.cfg)
         if ranking is None:
             log.warning("follow the buyers: only %d coins are known, too few to rank", len(rows))
@@ -316,6 +318,20 @@ class FlowDesk:
         if kept:
             self.closes, self.unknown = kept.pop("closes"), set(kept.pop("unknown"))
             self.ranking = Ranking(**kept)
+
+    async def _read_fundings(self, coins: list[str], day: int) -> None:
+        """The funding of every coin that takes part. While there is time one that cannot be read is waited for; once
+        the day's trades are due it counts as neutral, as long as no more than LATE_SHARE of the coins are like that."""
+        due = flow.due_day(self.clock(), self.cfg["hour_utc"]) >= day
+        missing = 0
+        for coin in coins:
+            try:
+                await self._read_funding(coin, day)
+            except FeedError as exc:
+                missing += 1
+                if not due or missing > LATE_SHARE * len(coins):
+                    raise
+                log.warning("follow the buyers: ranked without the newest funding of %s (%s)", coin, exc)
 
     async def _read_funding(self, coin: str, day: int) -> None:
         """What the ranking needs of a coin's funding: the rates of the last seven days, summed by day."""
