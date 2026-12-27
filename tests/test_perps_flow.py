@@ -402,3 +402,15 @@ def test_a_name_that_is_not_plain_has_no_contract():
 
 def test_a_token_that_follows_gold_is_not_crypto_and_takes_no_part():
     assert flow.contract("PAXG") is None and flow.contract("XAUT") is None
+
+
+# --- what is normal ----------------------------------------------------------------------------------
+
+def test_normal_is_where_nine_in_ten_of_the_replays_starts_stood_at_an_age():
+    assert flow.normal(7) == pytest.approx((-0.07, 0.11))
+    assert flow.normal(10.5) == pytest.approx((-0.07, 0.15))            # half way to the numbers of day 14
+    assert flow.normal(365) == pytest.approx((0.60, 5.81))
+
+
+def test_nothing_is_normal_yet_in_the_first_day_and_nothing_is_known_after_a_year():
+    assert flow.normal(0.9) is None and flow.normal(366) is None

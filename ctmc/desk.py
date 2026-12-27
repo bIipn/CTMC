@@ -35,7 +35,7 @@ from ctmc.forward import report as jupiter_report
 from ctmc.perps.charts import desk_chart, price_label
 from ctmc.perps.config import PERPS_DEFAULTS, perps_config, variant_config
 from ctmc.perps.events import load_calendar
-from ctmc.perps.flow import BOOK as FLOW
+from ctmc.perps.flow import BOOK as FLOW, normal
 from ctmc.perps.flow_book import flow_refills
 from ctmc.perps.models import BOOK_TITLES, EXIT_REASONS, STOP_REASONS, SYMBOLS, TF_SECONDS
 from ctmc.perps.news import NewsMonitor
@@ -971,6 +971,8 @@ def _short_flow(ctx: SimpleNamespace) -> str:
         since = _num(_beat(ctx, "setup_since"))
         today = _book_days(ctx, FLOW, since).get(_local(ctx.now, ctx.zone).date()) if since is not None else None
         lines.append(f"So far {_smoney(live.get('made'))} · today {_smoney(today)}")
+        if expected := _flow_normal(ctx, _num(live.get("made"))):
+            lines.append(expected)
     added = _topups(ctx, FLOW)
     if added:
         lines.append(f"Paper refills so far: {_money(added)} (not profit)")
@@ -986,6 +988,25 @@ def _short_flow(ctx: SimpleNamespace) -> str:
         lines.append("Today's trades are waiting for Binance's numbers" if live.get("late")
                      else f"Next trades {_stamp(live.get('next'), ctx.zone)}")
     return "\n".join(lines)
+
+
+def _flow_normal(ctx: SimpleNamespace, made: float | None) -> str:
+    """What the account would normally have made at its age, so that a red week can be told from an edge that is gone.
+    Nothing where the replay cannot speak for it: other settings than the replayed ones, or new paper money put in."""
+    cfg = _account(ctx, FLOW)
+    opened = [row.opened_at for row in _by_book(ctx).get(FLOW, [])]
+    opened += [pos.opened_at for pos in _all_positions(ctx) if pos.variant == FLOW]
+    if made is None or not opened or _topups(ctx, FLOW) or cfg != PERPS_DEFAULTS["flow"] | {"enabled": True}:
+        return ""
+    days = int((ctx.now - min(opened)) // 86400)
+    span = normal(days)
+    if span is None:
+        return ""
+    age = f"{days} day{'s' * (days != 1)}"
+    low, high = (round(part * cfg["starting_equity"], -1) for part in span)
+    if made < low:
+        return f"⚠️ Worse than normal after {age} ({_smoney(low, 0)} to {_smoney(high, 0)})"
+    return f"Normal after {age}: {_smoney(low, 0)} to {_smoney(high, 0)}"
 
 
 def _flow_cell(name: str, made: float | None) -> str:

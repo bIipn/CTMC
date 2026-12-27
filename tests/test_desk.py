@@ -939,6 +939,41 @@ def test_what_the_setup_has_made_counts_the_buyers_account(tmp_path):
     assert got[1][2] == "All books so far +$182.40 · today +$85.00 · 1 of 2 days up"    # +$112.40 and +$35.00 more
 
 
+def aged(root: Path, days: float, made: float, **settings) -> list[str]:
+    """The account's block when its first trade is so many days old and it has made so much."""
+    d = flow_desk(root)
+    d.close(variant="flow", symbol="SOL", net=-10.0, r_usd=1.0, reason="rank_left", closed_at=NOW - D / 2,
+            held=(days - 0.5) * D)
+    d.health(**setup_beat(flow=flow_beat(equity=2500.0 + made, made=made)))
+    d.done()
+    cfg = buyers()
+    cfg["perps"]["flow"] |= settings
+    return section(build(root, NOW, cfg, vm=VM).plain, "Follow the buyers").splitlines()
+
+
+def test_the_buyers_account_says_what_is_normal_at_its_age(tmp_path):
+    assert aged(tmp_path / "red", 9.4, -87.6)[1:3] == [
+        "So far -$87.60 · today -$165.00", "Normal after 9 days: -$180 to +$330"]
+    assert aged(tmp_path / "green", 1.0, 40.0)[2] == "Normal after 1 day: -$80 to +$100"
+
+
+def test_the_buyers_account_says_when_it_does_worse_than_normal(tmp_path):
+    assert aged(tmp_path, 9.4, -181.0)[2] == "⚠️ Worse than normal after 9 days (-$180 to +$330)"
+
+
+def test_what_is_normal_is_said_only_while_the_replay_can_speak_for_the_account(tmp_path):
+    def said(name, *args, **settings):
+        return [line for line in aged(tmp_path / name, *args, **settings) if "ormal" in line]
+    assert said("first_day", 0.9, 5.0) == [] and said("after_a_year", 366.5, 5.0) == []
+    assert said("other_settings", 9.4, 5.0, gross=1.0) == []            # not the settings that were replayed
+    d = Desk(tmp_path / "refilled")
+    d.close(variant="flow", symbol="HYPE", net=-1600.0, r_usd=1.0, reason="liquidation", closed_at=NOW - D, held=8 * D)
+    d.store.put("flow_refills", [[NOW - D + 30, 2500.0]])
+    d.health(**setup_beat(flow=flow_beat(equity=3400.0, made=-1600.0, open=0, marks={})))
+    d.done()
+    assert "ormal" not in section(build(tmp_path / "refilled", NOW, buyers(), vm=VM).plain, "Follow the buyers")
+
+
 def test_no_buyers_block_while_the_account_is_off(tmp_path):
     d = flow_desk(tmp_path)
     d.health(**setup_beat(flow=None))

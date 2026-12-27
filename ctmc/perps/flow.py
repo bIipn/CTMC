@@ -36,6 +36,12 @@ VOL_DAYS, VOL_KNOWN = 30, 20  # volatility over 30 days, at least 20 of them kno
 BUYER_DAYS = (7, 30)
 FUNDING_DAYS = (3, 7)
 
+# Nine in ten accounts stood between these two so many days after their start, whatever day of the replay on
+# Hyperliquid's coins they started on (August 2023 to December 2026, at the settings of PERPS_DEFAULTS): the share
+# of the money they started with that was lost or made.
+NORMAL = ((1, -0.03, 0.04), (3, -0.05, 0.07), (7, -0.07, 0.11), (14, -0.07, 0.19), (30, -0.08, 0.35), (60, -0.12, 0.66),
+          (91, -0.05, 0.92), (120, 0.04, 1.35), (182, 0.11, 2.26), (270, 0.25, 3.50), (365, 0.60, 5.81))
+
 _NAME = re.compile(r"[A-Za-z0-9]{1,20}")
 _THOUSANDS = re.compile(r"k[A-Z0-9]+")
 # Hyperliquid's "k" coins are a thousand of the coin, and so are Binance's 1000 contracts, except these: Binance
@@ -253,3 +259,15 @@ def contract(coin: str) -> tuple[str, float] | None:
     if coin in _SINGLE:
         return _SINGLE[coin] + "USDT", 1000.0
     return ("1000" + coin[1:] if _THOUSANDS.fullmatch(coin) else coin.upper()) + "USDT", 1.0
+
+
+def normal(days: float) -> tuple[float, float] | None:
+    """What an account as old as this would normally have lost or made, as shares of its starting money (NORMAL, with
+    straight lines between its days); None on the first day and after the last one."""
+    if days < NORMAL[0][0]:
+        return None
+    for (a, low, high), (b, low_b, high_b) in zip(NORMAL, NORMAL[1:]):
+        if days <= b:
+            part = (days - a) / (b - a)
+            return low + (low_b - low) * part, high + (high_b - high) * part
+    return None
