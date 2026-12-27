@@ -1,0 +1,2352 @@
+[
+ {
+  "coin": "BTC",
+  "delisted": false,
+  "max_leverage": 40,
+  "size_decimals": 5,
+  "day_volume": 1641272203.3028398,
+  "price": 50150.0,
+  "open_interest": 50849.93028,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ETH",
+  "delisted": false,
+  "max_leverage": 25,
+  "size_decimals": 4,
+  "day_volume": 320604207.50555,
+  "price": 1606.9,
+  "open_interest": 654871.1329999998,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ATOM",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 242235.9927400001,
+  "price": 0.9385,
+  "open_interest": 2194653.32,
+  "funding": -3.47484e-05
+ },
+ {
+  "coin": "MATIC",
+  "delisted": true,
+  "max_leverage": 20,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.37621,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "DYDX",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 23116.754624,
+  "price": 0.05371,
+  "open_interest": 16543018.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SOL",
+  "delisted": false,
+  "max_leverage": 20,
+  "size_decimals": 2,
+  "day_volume": 85831479.36856997,
+  "price": 61.119,
+  "open_interest": 4906578.1,
+  "funding": 7.694e-06
+ },
+ {
+  "coin": "AVAX",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 2,
+  "day_volume": 1209291.1807039995,
+  "price": 5.8092,
+  "open_interest": 1664121.96,
+  "funding": 7.1232e-06
+ },
+ {
+  "coin": "BNB",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 3,
+  "day_volume": 2432067.3292600005,
+  "price": 471.59,
+  "open_interest": 44553.792,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "APE",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 177811.9078630001,
+  "price": 0.04875,
+  "open_interest": 14098865.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "OP",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 256531.195437,
+  "price": 0.06349,
+  "open_interest": 23299448.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "LTC",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 2,
+  "day_volume": 1431455.2099800003,
+  "price": 42.599,
+  "open_interest": 329239.12,
+  "funding": -1.6464e-06
+ },
+ {
+  "coin": "ARB",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 1079252.913669,
+  "price": 0.10411,
+  "open_interest": 43031785.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "DOGE",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 4822754.432120999,
+  "price": 0.049025,
+  "open_interest": 335552940.0,
+  "funding": 3.396e-06
+ },
+ {
+  "coin": "INJ",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 878083.4246600001,
+  "price": 5.1573,
+  "open_interest": 466758.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SUI",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 1922756.1658979997,
+  "price": 0.57465,
+  "open_interest": 22656760.4,
+  "funding": 1.21047e-05
+ },
+ {
+  "coin": "kPEPE",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 7146652.200375,
+  "price": 0.003836,
+  "open_interest": 3861899492.0,
+  "funding": -5.62517e-05
+ },
+ {
+  "coin": "CRV",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 1552411.9373520003,
+  "price": 0.13669,
+  "open_interest": 19484150.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "LDO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 154876.084129,
+  "price": 0.22115,
+  "open_interest": 20175922.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "LINK",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 1608826.9045900002,
+  "price": 7.9391,
+  "open_interest": 3430153.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "STX",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 528812.5321979997,
+  "price": 0.18051,
+  "open_interest": 7294041.4,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "RNDR",
+  "delisted": true,
+  "max_leverage": 20,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 6.8952,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "CFX",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 70493.985194,
+  "price": 0.029618,
+  "open_interest": 13703176.0,
+  "funding": -1.49135e-05
+ },
+ {
+  "coin": "FTM",
+  "delisted": true,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.71688,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "GMX",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 29488.728009,
+  "price": 6.8403,
+  "open_interest": 77743.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SNX",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 43056.562624,
+  "price": 0.11703,
+  "open_interest": 2888598.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "XRP",
+  "delisted": false,
+  "max_leverage": 20,
+  "size_decimals": 0,
+  "day_volume": 14703691.261010002,
+  "price": 0.80672,
+  "open_interest": 88632024.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "BCH",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 3,
+  "day_volume": 489693.72556,
+  "price": 188.76,
+  "open_interest": 16678.196,
+  "funding": -6.8803e-06
+ },
+ {
+  "coin": "APT",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 2,
+  "day_volume": 484809.5178729999,
+  "price": 0.3451,
+  "open_interest": 5709778.94,
+  "funding": 6.72e-06
+ },
+ {
+  "coin": "AAVE",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 2,
+  "day_volume": 1909168.7822999991,
+  "price": 95.88,
+  "open_interest": 440465.3,
+  "funding": -2.8525e-06
+ },
+ {
+  "coin": "COMP",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 36579.075417,
+  "price": 10.023,
+  "open_interest": 101253.4,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MKR",
+  "delisted": true,
+  "max_leverage": 10,
+  "size_decimals": 4,
+  "day_volume": 0.0,
+  "price": 1831.5,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "WLD",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 6779438.673843998,
+  "price": 0.25468,
+  "open_interest": 105041556.39999999,
+  "funding": -1.0374e-05
+ },
+ {
+  "coin": "FXS",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.65538,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "HPOS",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.041873,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "RLB",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.071,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "UNIBOT",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 3,
+  "day_volume": 0.0,
+  "price": 7.636,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "YGG",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 14038.373925,
+  "price": 0.017855,
+  "open_interest": 11671174.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "TRX",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 885906.3644000002,
+  "price": 0.28639,
+  "open_interest": 25993034.0,
+  "funding": -1.08988e-05
+ },
+ {
+  "coin": "kSHIB",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 809418.5945400001,
+  "price": 0.003212,
+  "open_interest": 667419254.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "UNI",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 6629795.250050002,
+  "price": 4.6433,
+  "open_interest": 3886638.9999999995,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SEI",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 220330.6935790001,
+  "price": 0.030321,
+  "open_interest": 40525970.0,
+  "funding": 9.827e-07
+ },
+ {
+  "coin": "RUNE",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 720104.055534,
+  "price": 0.49982,
+  "open_interest": 4860440.8,
+  "funding": -0.0002491769
+ },
+ {
+  "coin": "OX",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.007459,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "FRIEND",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 4.72,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "SHIA",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.000621,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "CYBER",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 1.0415,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "ZRO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 607405.8446709999,
+  "price": 0.6236,
+  "open_interest": 25792054.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "BLZ",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.070043,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "DOT",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 584286.448132,
+  "price": 0.54191,
+  "open_interest": 7865361.0,
+  "funding": -1.14809e-05
+ },
+ {
+  "coin": "BANANA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 9219.1388,
+  "price": 2.3715,
+  "open_interest": 39951.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "TRB",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 36557.87923,
+  "price": 12.153,
+  "open_interest": 28016.72,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "FTT",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.32243,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "LOOM",
+  "delisted": true,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.071161,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "OGN",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.055683,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "RDNT",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.018328,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "ARK",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.10667,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "BNT",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.38287,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "CANTO",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.066,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "REQ",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.15473,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "BIGTIME",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 4223733.976682997,
+  "price": 0.004902,
+  "open_interest": 207797132.0,
+  "funding": -0.0027046242
+ },
+ {
+  "coin": "KAS",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 292197.3372910001,
+  "price": 0.02461,
+  "open_interest": 113208190.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ORBS",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.01939,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "BLUR",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 47876.202042,
+  "price": 0.002818,
+  "open_interest": 236331846.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "TIA",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 246728.113074,
+  "price": 0.24215,
+  "open_interest": 12102729.4,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "BSV",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 65223.91013,
+  "price": 14.055,
+  "open_interest": 49521.7,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ADA",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 3071186.72603,
+  "price": 0.12646,
+  "open_interest": 143302912.0,
+  "funding": -1.33125e-05
+ },
+ {
+  "coin": "TON",
+  "delisted": true,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 1.8014,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "MINA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 25508.185933,
+  "price": 0.036185,
+  "open_interest": 20391652.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "POLYX",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 41078.400034,
+  "price": 0.023189,
+  "open_interest": 3275472.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "GAS",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 5643.579713,
+  "price": 0.88479,
+  "open_interest": 192361.4,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PENDLE",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 429039.73151,
+  "price": 0.978701,
+  "open_interest": 3730028.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "STG",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.15387,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "FET",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 861152.5459149999,
+  "price": 0.080074,
+  "open_interest": 31803440.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "STRAX",
+  "delisted": true,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 1.5829,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "NEAR",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 15193192.953889998,
+  "price": 2.2452,
+  "open_interest": 31828291.199999996,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MEME",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 282696.464809,
+  "price": 0.000369,
+  "open_interest": 2629812250.0,
+  "funding": -4.04085e-05
+ },
+ {
+  "coin": "ORDI",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 36137.42287,
+  "price": 2.2456,
+  "open_interest": 83410.04,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "BADGER",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.88823,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "NEO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 47452.125623,
+  "price": 1.4001,
+  "open_interest": 208021.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ZEN",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 17785.949399,
+  "price": 3.3039,
+  "open_interest": 115257.32,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "FIL",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 159373.034968,
+  "price": 0.44094,
+  "open_interest": 6898852.4,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PYTH",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 240437.2937020001,
+  "price": 0.040341,
+  "open_interest": 51071812.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SUSHI",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 49577.375382,
+  "price": 0.13264,
+  "open_interest": 1419730.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ILV",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 0.0,
+  "price": 12.118,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "IMX",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 101517.736428,
+  "price": 0.07035,
+  "open_interest": 6577052.600000001,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "kBONK",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 1644299.815672,
+  "price": 0.001945,
+  "open_interest": 779599286.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "GMT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 38816.970214,
+  "price": 0.004321,
+  "open_interest": 31616136.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SUPER",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 64823.341361,
+  "price": 0.098775,
+  "open_interest": 4416388.0,
+  "funding": -5.97752e-05
+ },
+ {
+  "coin": "USTC",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.007534,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "NFTI",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 6.5609,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "JUP",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 746109.17732,
+  "price": 0.19965,
+  "open_interest": 30954062.0,
+  "funding": -2.47066e-05
+ },
+ {
+  "coin": "kLUNC",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 22835.991827,
+  "price": 0.035931,
+  "open_interest": 17581188.0,
+  "funding": -2.68609e-05
+ },
+ {
+  "coin": "RSR",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 11016.482252,
+  "price": 0.000958,
+  "open_interest": 141955764.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "GALA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 352251.63661,
+  "price": 0.000852,
+  "open_interest": 838639414.0,
+  "funding": -3.63501e-05
+ },
+ {
+  "coin": "JTO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 126767.45586,
+  "price": 0.1655,
+  "open_interest": 5414882.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "NTRN",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.1238,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "ACE",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 48469.573482,
+  "price": 0.0606,
+  "open_interest": 1524173.16,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MAV",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.015456,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "WIF",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 490271.4262200001,
+  "price": 0.113509,
+  "open_interest": 10307440.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "CAKE",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 113758.54117,
+  "price": 1.5438,
+  "open_interest": 845639.2,
+  "funding": 3.87148e-05
+ },
+ {
+  "coin": "PEOPLE",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 13434.396239,
+  "price": 0.004198,
+  "open_interest": 30719472.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ENS",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 40978.221686,
+  "price": 2.9245,
+  "open_interest": 127373.32,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ETC",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 105225.265123,
+  "price": 4.9514,
+  "open_interest": 237317.08,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "XAI",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 151209.295332,
+  "price": 0.0045,
+  "open_interest": 30314945.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MANTA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 8701.940456,
+  "price": 0.03044,
+  "open_interest": 5549440.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "UMA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 33755.844444,
+  "price": 0.21321,
+  "open_interest": 760859.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ONDO",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 2710322.17296,
+  "price": 0.15579,
+  "open_interest": 69923374.0,
+  "funding": -1.55761e-05
+ },
+ {
+  "coin": "ALT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 106256.735985,
+  "price": 0.003946,
+  "open_interest": 113194086.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ZETA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 267497.4749529999,
+  "price": 0.02266,
+  "open_interest": 21374122.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "DYM",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 785589.3969170001,
+  "price": 0.00881,
+  "open_interest": 43594788.8,
+  "funding": -0.0001773842
+ },
+ {
+  "coin": "MAVIA",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.03725,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "W",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 113338.376456,
+  "price": 0.00633,
+  "open_interest": 170596350.6,
+  "funding": -1.17705e-05
+ },
+ {
+  "coin": "PANDORA",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 5,
+  "day_volume": 0.0,
+  "price": 3026.3,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "STRK",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 12039292.285935998,
+  "price": 0.06153,
+  "open_interest": 285817958.19999987,
+  "funding": 2.6918e-06
+ },
+ {
+  "coin": "PIXEL",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.024027,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "AI",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.12555,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "TAO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 3,
+  "day_volume": 10728151.367540004,
+  "price": 187.97,
+  "open_interest": 138331.386,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "AR",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 154780.301649,
+  "price": 2.0879,
+  "open_interest": 143100.98,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MYRO",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.015813,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "kFLOKI",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 32128.647643,
+  "price": 0.015257,
+  "open_interest": 23210942.0,
+  "funding": 2.0797e-06
+ },
+ {
+  "coin": "BOME",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 49081.811166,
+  "price": 0.000433,
+  "open_interest": 427892756.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ETHFI",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 506516.042582,
+  "price": 0.35005,
+  "open_interest": 22281503.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ENA",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 5519956.8488300005,
+  "price": 0.13131,
+  "open_interest": 334973530.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MNT",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 224285.93081,
+  "price": 0.19296,
+  "open_interest": 4713430.4,
+  "funding": -6.3267e-06
+ },
+ {
+  "coin": "TNSR",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 24018.113508,
+  "price": 0.01263,
+  "open_interest": 2799852.4,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SAGA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 21220.947737,
+  "price": 0.01038,
+  "open_interest": 127598642.4,
+  "funding": 8.69706e-05
+ },
+ {
+  "coin": "MERL",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 26674.387453,
+  "price": 0.025982,
+  "open_interest": 19693634.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "HBAR",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 423685.623194,
+  "price": 0.047469,
+  "open_interest": 83641040.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "POPCAT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 104935.787614,
+  "price": 0.023104,
+  "open_interest": 15322014.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "OMNI",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 0.0,
+  "price": 4.1915,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "EIGEN",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 264298.88246,
+  "price": 0.0701,
+  "open_interest": 28538545.86,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "REZ",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 24772.492228,
+  "price": 0.002366,
+  "open_interest": 125150094.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "NOT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 79136.574511,
+  "price": 0.000286,
+  "open_interest": 1536996100.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "TURBO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 19379.552618,
+  "price": 0.00046,
+  "open_interest": 204951242.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "BRETT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 27685.424812,
+  "price": 0.002634,
+  "open_interest": 60178862.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "IO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 26836.123075,
+  "price": 0.06967,
+  "open_interest": 4194932.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ZK",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 155811.604253,
+  "price": 0.00628,
+  "open_interest": 87892152.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "BLAST",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.000456,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "LISTA",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.12466,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "MEW",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.00064,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "RENDER",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 270320.20012,
+  "price": 1.0266,
+  "open_interest": 1096385.4000000001,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "kDOGS",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.13659,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "POL",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 118400.837091,
+  "price": 0.056834,
+  "open_interest": 42642374.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "CATI",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.082821,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "CELO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 24096.147997,
+  "price": 0.052492,
+  "open_interest": 7047528.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "HMSTR",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 567.125778,
+  "price": 0.000101,
+  "open_interest": 19088828246.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SCR",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.04737,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "NEIROETH",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.01808,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "kNEIRO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 2528.26093,
+  "price": 0.03985,
+  "open_interest": 1197332.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "GOAT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 127310.693502,
+  "price": 0.010126,
+  "open_interest": 92471734.0,
+  "funding": 9.8629e-05
+ },
+ {
+  "coin": "MOODENG",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 18996.806401,
+  "price": 0.024116,
+  "open_interest": 8841570.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "GRASS",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 660528.2627759998,
+  "price": 0.3222,
+  "open_interest": 18424172.999999996,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PURR",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 280761.512005,
+  "price": 0.077551,
+  "open_interest": 131450984.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PNUT",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.01114,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "XLM",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 374260.45852,
+  "price": 0.11518,
+  "open_interest": 26493802.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "CHILLGUY",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.012699,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "SAND",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 62248.260506,
+  "price": 0.028235,
+  "open_interest": 9892478.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "IOTA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 53251.480639,
+  "price": 0.024265,
+  "open_interest": 14399852.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ALGO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 806077.5197,
+  "price": 0.10664,
+  "open_interest": 39469830.0,
+  "funding": 1.02236e-05
+ },
+ {
+  "coin": "HYPE",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 2,
+  "day_volume": 109137584.00237006,
+  "price": 70.548,
+  "open_interest": 19048861.239999995,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ME",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 397625.237752,
+  "price": 0.02946,
+  "open_interest": 9030777.2,
+  "funding": -8.08255e-05
+ },
+ {
+  "coin": "MOVE",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 1078909.9684510005,
+  "price": 0.004219,
+  "open_interest": 191324808.0,
+  "funding": -0.0002304855
+ },
+ {
+  "coin": "VIRTUAL",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 533308.065185,
+  "price": 0.3203,
+  "open_interest": 5632177.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PENGU",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 292268.1432730001,
+  "price": 0.003274,
+  "open_interest": 655580466.0,
+  "funding": 1.23717e-05
+ },
+ {
+  "coin": "USUAL",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 34013.46086,
+  "price": 0.01002,
+  "open_interest": 120563578.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "FARTCOIN",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 587626.938601,
+  "price": 0.06812,
+  "open_interest": 92232132.19999999,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "AI16Z",
+  "delisted": true,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.06157,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "AIXBT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 52628.527745,
+  "price": 0.010706,
+  "open_interest": 11681766.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ZEREBRO",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.032083,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "BIO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 223372.030216,
+  "price": 0.013031,
+  "open_interest": 44393998.0,
+  "funding": 3.40061e-05
+ },
+ {
+  "coin": "GRIFFAIN",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 98984.93884,
+  "price": 0.008911,
+  "open_interest": 85887718.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SPX",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 277162.3822139999,
+  "price": 0.27899,
+  "open_interest": 7614539.6,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "S",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 86537.546351,
+  "price": 0.025871,
+  "open_interest": 17446172.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MORPHO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 453619.2848699999,
+  "price": 1.5703,
+  "open_interest": 2283565.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "TRUMP",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 1,
+  "day_volume": 726855.4333750003,
+  "price": 0.75135,
+  "open_interest": 11534730.8,
+  "funding": -1.65228e-05
+ },
+ {
+  "coin": "MELANIA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 90694.392793,
+  "price": 0.04315,
+  "open_interest": 19569752.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ANIME",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 133062.9816990001,
+  "price": 0.002016,
+  "open_interest": 84801376.0,
+  "funding": -8.74682e-05
+ },
+ {
+  "coin": "VINE",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.007518,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "VVV",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 2,
+  "day_volume": 7404787.331550001,
+  "price": 32.835,
+  "open_interest": 1970405.2599999998,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "JELLY",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.037555,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "BERA",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 154334.306591,
+  "price": 0.0686,
+  "open_interest": 12604541.2,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "TST",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.017491,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "LAYER",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 38591.510859,
+  "price": 0.035553,
+  "open_interest": 3836840.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "IP",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.31703,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "OM",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 1,
+  "day_volume": 0.0,
+  "price": 0.06527,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "KAITO",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 258063.02609,
+  "price": 0.11022,
+  "open_interest": 5036504.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "NIL",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 37495.528542,
+  "price": 0.035618,
+  "open_interest": 15682424.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PAXG",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 3,
+  "day_volume": 192894.7645,
+  "price": 3626.76,
+  "open_interest": 4912.804,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PROMPT",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.03661,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "BABY",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 142621.410324,
+  "price": 0.004892,
+  "open_interest": 73808000.0,
+  "funding": -0.0001464759
+ },
+ {
+  "coin": "WCT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 16172.905626,
+  "price": 0.022356,
+  "open_interest": 5165098.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "HYPER",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 60613.998836,
+  "price": 0.032547,
+  "open_interest": 1565680.0,
+  "funding": -5.86077e-05
+ },
+ {
+  "coin": "ZORA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 79109.870622,
+  "price": 0.003735,
+  "open_interest": 77079566.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "INIT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 4655759.327730001,
+  "price": 0.24098,
+  "open_interest": 5863420.0,
+  "funding": -0.0047862251
+ },
+ {
+  "coin": "DOOD",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.001412,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "LAUNCHCOIN",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.060367,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "NXPC",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 11645.33286,
+  "price": 0.1037,
+  "open_interest": 1182742.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SOPH",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 101238.741414,
+  "price": 0.00056,
+  "open_interest": 589318714.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "RESOLV",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 185772.735698,
+  "price": 0.007602,
+  "open_interest": 96797022.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SYRUP",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 95808.570565,
+  "price": 0.070419,
+  "open_interest": 41503556.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PUMP",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 0,
+  "day_volume": 26865738.836892,
+  "price": 0.003392,
+  "open_interest": 26222289410.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PROVE",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 13498.07938,
+  "price": 0.102034,
+  "open_interest": 1024838.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "YZY",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.31107,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "XPL",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 784430.9129239996,
+  "price": 0.024094,
+  "open_interest": 357080784.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "WLFI",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 725796.7169599999,
+  "price": 0.006624,
+  "open_interest": 804643018.0,
+  "funding": -5.6723e-05
+ },
+ {
+  "coin": "LINEA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 83354.444715,
+  "price": 0.001686,
+  "open_interest": 401526766.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SKY",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 183244.584183,
+  "price": 0.044791,
+  "open_interest": 79149566.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ASTER",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 661697.3175499999,
+  "price": 0.39948,
+  "open_interest": 21289844.0,
+  "funding": 9.519e-07
+ },
+ {
+  "coin": "AVNT",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 48007.504404,
+  "price": 0.052414,
+  "open_interest": 11463358.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "STBL",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 20764.298234,
+  "price": 0.013506,
+  "open_interest": 65580020.0,
+  "funding": 0.0001130699
+ },
+ {
+  "coin": "0G",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 117378.715007,
+  "price": 0.069554,
+  "open_interest": 4007388.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "HEMI",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 16450.274798,
+  "price": 0.002112,
+  "open_interest": 155557016.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "APEX",
+  "delisted": true,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 0.0,
+  "price": 0.12457,
+  "open_interest": 0.0,
+  "funding": 0.0
+ },
+ {
+  "coin": "2Z",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 160039.0700470001,
+  "price": 0.012853,
+  "open_interest": 15674556.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ZEC",
+  "delisted": false,
+  "max_leverage": 10,
+  "size_decimals": 2,
+  "day_volume": 118634805.42279997,
+  "price": 826.1476,
+  "open_interest": 371180.48,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MON",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 1508317.4929469996,
+  "price": 0.009222,
+  "open_interest": 2506134650.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MET",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 256696.57058,
+  "price": 0.16274,
+  "open_interest": 8916590.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "MEGA",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 75475.384769,
+  "price": 0.036404,
+  "open_interest": 199416016.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "CC",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 641844.6068019998,
+  "price": 0.091479,
+  "open_interest": 66833530.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "ICP",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 1327729.22606,
+  "price": 1.436,
+  "open_interest": 1180089.8,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "AERO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 626388.6567600003,
+  "price": 0.41804,
+  "open_interest": 16192314.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "STABLE",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 44165.140657,
+  "price": 0.012325,
+  "open_interest": 36388488.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "FOGO",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 565410.6475819999,
+  "price": 0.001203,
+  "open_interest": 150607378.0,
+  "funding": -0.0001598458
+ },
+ {
+  "coin": "LIT",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 7405874.5802,
+  "price": 2.7144,
+  "open_interest": 27928234.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "XMR",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 3,
+  "day_volume": 15567178.488720004,
+  "price": 401.42,
+  "open_interest": 122823.08,
+  "funding": -3.52935e-05
+ },
+ {
+  "coin": "AXS",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 1,
+  "day_volume": 39684.253357,
+  "price": 0.53686,
+  "open_interest": 320008.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "DASH",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 2,
+  "day_volume": 264921.0163500001,
+  "price": 30.255,
+  "open_interest": 53120.06,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "SKR",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 147453.7746390001,
+  "price": 0.008804,
+  "open_interest": 13252664.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "AZTEC",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 20769.369655,
+  "price": 0.008231,
+  "open_interest": 73522734.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "CHIP",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 701552.4065180001,
+  "price": 0.020046,
+  "open_interest": 200898300.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "GRAM",
+  "delisted": false,
+  "max_leverage": 5,
+  "size_decimals": 0,
+  "day_volume": 312061.8766899999,
+  "price": 0.73199,
+  "open_interest": 8828710.0,
+  "funding": 3.4449e-06
+ },
+ {
+  "coin": "CASHCAT",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 1183334.0178749997,
+  "price": 0.050747,
+  "open_interest": 153523114.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "PONS",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 1201874.6027800005,
+  "price": 0.125202,
+  "open_interest": 51575006.0,
+  "funding": 1.25e-05
+ },
+ {
+  "coin": "USELESS",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 1358628.9487,
+  "price": 0.12179,
+  "open_interest": 52887632.0,
+  "funding": 8.88051e-05
+ },
+ {
+  "coin": "XTEN",
+  "delisted": false,
+  "max_leverage": 3,
+  "size_decimals": 0,
+  "day_volume": 335934.56807,
+  "price": 0.16971,
+  "open_interest": 48189926.0,
+  "funding": 1.25e-05
+ }
+]
