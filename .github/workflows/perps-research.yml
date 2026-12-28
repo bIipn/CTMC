@@ -55,8 +55,18 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the funding of the earlier run the request names
+        run: |
+          before="$(jq -r '.hl_before // empty' research/perps-request.json)"
+          if [ -n "$before" ]; then
+            git fetch --depth=1 origin claude/perps-research-results
+            mkdir -p before
+            git show "FETCH_HEAD:runs/$before/hl-history/funding.csv.gz" > before/funding.csv.gz
+          fi
       - name: Read the candles, the funding and what a small order costs
-        run: python3 research/hl_history.py --out out --minutes "$(jq -r .hl_minutes research/perps-request.json)"
+        run: |
+          python3 research/hl_history.py --out out --minutes "$(jq -r .hl_minutes research/perps-request.json)" \
+            $(test -d before && echo --before before)
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: hl-history, path: out/}

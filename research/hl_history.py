@@ -2,10 +2,11 @@
 daily candles, funding added up per day, and what a small market order costs right now. Three small files a study can
 read offline. Public data only; no keys, no orders.
 
-    python research/hl_history.py --out out [--minutes 330] [--usd 300]
+    python research/hl_history.py --out out [--minutes 330] [--usd 300] [--before FOLDER]
 
 Funding takes the longest (one page is 500 hours), so it goes last and in the order of the coins' trading volume.
-A run that is out of time keeps what it has and names the coins it did not reach in left.json.
+A run that is out of time keeps what it has and names the coins it did not reach in left.json. The next one carries on
+from there with that run's folder as --before: it takes over the funding read so far and reads the other coins'.
 """
 from __future__ import annotations
 
@@ -132,8 +133,10 @@ class Table:
             self._add(rows)
 
 
-def run(api, out: Path, *, minutes: float, now: int, usd: float, clock=time.monotonic, sleep=time.sleep) -> list[str]:
-    """Saves everything under `out` and returns the coins whose funding it had no time for."""
+def run(api, out: Path, *, minutes: float, now: int, usd: float, before: Path | None = None,
+        clock=time.monotonic, sleep=time.sleep) -> list[str]:
+    """Saves everything under `out` and returns the coins whose funding it had no time for. The funding that the
+    earlier run in `before` has read is taken over as it is."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     ends = clock() + minutes * 60
@@ -167,6 +170,11 @@ def run(api, out: Path, *, minutes: float, now: int, usd: float, clock=time.mono
 
     funding = Table(out / "funding.csv.gz", "coin", "day", "funding", "hours")
     todo = sorted(first, key=lambda c: -traded[c])
+    if before:
+        with gzip.open(Path(before) / "funding.csv.gz", "rt", encoding="utf-8", newline="") as f:
+            read = list(csv.reader(f))[1:]                       # a coin is in it with all its days or not at all
+        funding.add(read)
+        todo = [coin for coin in todo if coin not in {row[0] for row in read}]
     read_books()
     books_read = clock()
     while todo and clock() < ends:
@@ -186,8 +194,9 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--minutes", type=float, default=330)
     ap.add_argument("--usd", type=float, default=300, help="size of the market order whose cost is measured")
+    ap.add_argument("--before", type=Path, help="the folder of an earlier run that was out of time")
     a = ap.parse_args()
-    left = run(post, Path(a.out), minutes=a.minutes, now=int(time.time() * 1000), usd=a.usd)
+    left = run(post, Path(a.out), minutes=a.minutes, now=int(time.time() * 1000), usd=a.usd, before=a.before)
     print("done" if not left else f"out of time, funding missing for {len(left)} coins: {' '.join(left)}")
 
 

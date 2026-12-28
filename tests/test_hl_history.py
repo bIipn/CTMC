@@ -154,6 +154,27 @@ def test_a_run_that_is_out_of_time_keeps_what_it_has_and_names_the_coins_left(tm
     assert json.loads((tmp_path / "left.json").read_text()) == left
 
 
+def test_a_run_carries_on_where_an_earlier_one_was_out_of_time(tmp_path):
+    api, clock = Exchange(days=40), Clock()
+
+    def slow(body):
+        clock.t += 25.0
+        return api(body)
+
+    left = hh.run(slow, tmp_path / "first", minutes=4, now=T0 + 40 * DAY, usd=100.0, clock=clock, sleep=clock.sleep)
+    read = {"DOGE", "BTC", "OLD"} - set(left)
+    assert read and left
+    api = Exchange(days=41)                                       # a day later
+    assert hh.run(api, tmp_path / "second", minutes=60, now=T0 + 41 * DAY, usd=100.0, before=tmp_path / "first",
+                  clock=clock, sleep=clock.sleep) == []
+    assert {b["coin"] for b in api.asked if b["type"] == "fundingHistory"} == set(left)
+    funding = _rows(tmp_path / "second" / "funding.csv.gz")
+    days = {coin: [r["day"] for r in funding if r["coin"] == coin] for coin in ("DOGE", "BTC", "OLD")}
+    assert {coin: len(d) for coin, d in days.items()} == {coin: 40 if coin in read else 41 for coin in days}
+    assert [r for r in funding if r["coin"] in read] == _rows(tmp_path / "first" / "funding.csv.gz")
+    assert len(_rows(tmp_path / "second" / "candles.csv.gz")) == 3 * 41                       # prices are read anew
+
+
 def test_the_workflow_runs_it_when_the_request_names_it():
     text = (ROOT / ".github" / "workflows" / "perps-research.yml").read_text(encoding="utf-8")
     assert "contains(fromJSON(needs.plan.outputs.jobs), 'hl-history')" in text
@@ -162,3 +183,5 @@ def test_the_workflow_runs_it_when_the_request_names_it():
     assert 0 <= request["hl_minutes"] <= 330             # 0: prices and order costs only, ready in a few minutes
     needs = next(line for line in text.splitlines() if line.strip().startswith("needs: [venues"))
     assert "hl-history" in needs                                                   # its files are published too
+    assert '"FETCH_HEAD:runs/$before/hl-history/funding.csv.gz" > before/funding.csv.gz' in text   # the run it continues
+    assert "$(test -d before && echo --before before)" in text
