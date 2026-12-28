@@ -1,0 +1,16 @@
+2026-12-28 01:50:18,481 INFO ctmc.perps.cli: perps paper desk starting (data in data, stopping after 25 min, alerts off)
+2026-12-28 01:50:18,540 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-28 01:50:55,441 WARNING ctmc.perps.engine: perps: REST ZEC 4h bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-28 01:51:00,447 WARNING ctmc.perps.engine: perps: REST ZEC 4h bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-28 01:52:13,585 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-27)
+2026-12-28 02:01:44,036 INFO ctmc.perps.flow_desk: follow the buyers: ranked 100 coins for day 20813
+2026-12-28 02:02:22,232 WARNING ctmc.perps.flow_desk: follow the buyers: open INIT not done (its price is not that of Binance's contract)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0, peak memory 134 MB
+2026-12-28 02:15:19,916 INFO ctmc.perps.cli: perps paper desk starting (data in data, stopping after 12 min, alerts off)
+2026-12-28 02:15:19,995 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-28 02:15:45,672 WARNING ctmc.perps.engine: perps: REST XRP 5m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-28 02:15:50,677 WARNING ctmc.perps.engine: perps: REST XRP 5m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-28 02:16:46,791 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-27)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0, peak memory 126 MB
