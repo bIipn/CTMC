@@ -289,7 +289,18 @@ def test_binances_funding_stands_in_where_hyperliquids_was_not_read(tmp_path):
         name, (D0 + d) * 86400, (D0 + d + 1) * 86400))]
     assert ask("C39", 69) == [0.001] * 3 and ask("C39", 70) == [pytest.approx(0.01)] * 24
     assert ask("C38", 70) == [0.001] * 3
-    assert venue.own_funding() == pytest.approx(1 / (40 * 80))
+    assert venue.own_funding(D0, D0 + 79) == pytest.approx(1 / (40 * 80))
+
+
+def test_the_share_of_real_funding_counts_the_days_of_the_replay_on_which_a_coin_was_traded(tmp_path):
+    coins = market(80)
+    listed = {"C39": (0, 59, 10.0, 1e6), "C38": (0, 79, 10.0, 0.0)}                      # C38 has prices, no trades
+    funding = {("C39", d): 0.0 for d in range(20, 80)}                                    # charged on after its end
+    funding |= {("C38", d): 0.0 for d in range(80)}
+    folder = _hyperliquid(tmp_path / "hl", listed, delisted=("C39",), funding=funding)
+    venue = fr.Past(coins, slip=lambda coin, day: 0.0, hyperliquid=fr.hyperliquid(folder))
+    assert venue.own_funding(D0, D0 + 79) == pytest.approx(40 / 60)
+    assert venue.own_funding(D0 + 20, D0 + 79) == 1.0
 
 
 # --- the report ---------------------------------------------------------------------------------------

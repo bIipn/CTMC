@@ -273,10 +273,15 @@ class Past:
         days = self.listings[name].close
         return None if not days or day < min(days) else day <= max(days)
 
-    def own_funding(self) -> float:
-        """The part of its coins' days on which Hyperliquid's own funding is known."""
-        listed = [self.listings[name] for name in self.coins]
-        return sum(len({h // 24 for h in x.funding}) for x in listed) / sum(len(x.close) for x in listed)
+    def own_funding(self, first: int, last: int) -> float:
+        """On what part of the days its coins were traded, `first` to `last`, Hyperliquid's own funding is known."""
+        traded = known = 0
+        for name in self.coins:
+            listing = self.listings[name]
+            days = {day for day, usd in listing.usd.items() if usd > 0 and first <= day <= last}
+            traded += len(days)
+            known += len(days & {hour // 24 for hour in listing.funding})
+        return known / traded
 
     async def markets(self) -> dict[str, PerpMarket]:
         # The desk needs every coin when it notes the day's volume, ranks and trades; in between only what it holds.
@@ -887,9 +892,10 @@ def main() -> None:
         listings = hyperliquid(a.hyperliquid)
         names = {name: found[0].removesuffix("USDT") for name in listings if (found := flow.contract(name))}
         past = Past(coins, slip=lambda name, day: slip(names[name], day), hyperliquid=listings)
-        note = (f"Its list as it stood each day. Funding: its own on {past.own_funding():.0%} of its coins' days, "
-                f"Binance's on the rest.")
-        return past, day_of(a.first or "2023-08-01"), last, "Hyperliquid's coins", note
+        since = day_of(a.first or "2023-08-01")
+        note = (f"Its list as it stood each day. Funding: its own on {past.own_funding(since, last):.0%} of the days "
+                f"its coins were traded, Binance's on the rest.")
+        return past, since, last, "Hyperliquid's coins", note
 
     def one(which: str, gross: float) -> None:
         venue, first_day, last_day, whose, note = world(which)
