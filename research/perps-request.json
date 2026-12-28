@@ -1,7 +1,7 @@
 {
  "note": "Editing this file on the branch starts .github/workflows/perps-research.yml (paper only, public data only).",
  "jobs": [
-  "hl-history"
+  "flow-replay"
  ],
  "symbols": "BTC,ETH,SOL,DOGE,kPEPE,WIF,FARTCOIN,TRUMP,HYPE,ZEC,XRP,NEAR,PUMP,ENA,ONDO,WLD",
  "start": "2026-12-23T16:32",
@@ -20,9 +20,8 @@
    "enabled": true
   }
  },
- "hl_minutes": 330,
- "hl_before": "52161244329",
- "attempt": 24,
+ "hl_minutes": 0,
+ "attempt": 25,
  "replay": {
   "last": "2026-12-26",
   "gross": [
@@ -30,7 +29,7 @@
    1,
    3
   ],
-  "hyperliquid_run": "52161244329",
+  "hyperliquid_run": "52206385939",
   "older": true
  },
  "setups": [
