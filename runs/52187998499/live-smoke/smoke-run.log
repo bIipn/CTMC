@@ -1,0 +1,19 @@
+2026-12-27 23:27:31,222 INFO ctmc.perps.cli: perps paper desk starting (data in data, stopping after 25 min, alerts off)
+2026-12-27 23:27:31,369 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-27 23:28:33,552 WARNING ctmc.perps.engine: perps: REST kPEPE 1m bars failed (RateLimited: hyperliquid: rate limited (HTTP 429)); trying again
+2026-12-27 23:28:38,558 WARNING ctmc.perps.engine: perps: REST kPEPE 1m bars failed (_Paused: hyperliquid: waiting out a rate limit); trying again
+2026-12-27 23:29:23,913 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-26)
+2026-12-27 23:41:25,958 INFO ctmc.perps.flow_desk: follow the buyers: ranked 100 coins for day 20813
+2026-12-27 23:41:31,601 WARNING ctmc.perps.flow_desk: follow the buyers: open INIT not done (its price is not that of Binance's contract)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0, peak memory 139 MB
+2026-12-27 23:52:31,908 INFO ctmc.perps.cli: perps paper desk starting (data in data, stopping after 12 min, alerts off)
+2026-12-27 23:52:32,038 WARNING ctmc.perps.feeds.hub: perps source binance is blocked in this region (HTTP 451); skipped until restart
+2026-12-27 23:53:30,717 WARNING ctmc.perps.engine: perps: PUMP funding history unavailable (RateLimited); using the last known rate
+2026-12-27 23:53:30,717 WARNING ctmc.perps.engine: perps: ENA funding history unavailable (_Paused); using the last known rate
+2026-12-27 23:53:30,717 WARNING ctmc.perps.engine: perps: ONDO funding history unavailable (_Paused); using the last known rate
+2026-12-27 23:53:30,717 WARNING ctmc.perps.engine: perps: WLD funding history unavailable (_Paused); using the last known rate
+2026-12-27 23:53:32,826 INFO ctmc.perps.engine: perps: replayed 0 min after restart (venue hyperliquid, seam 2026-12-26)
+2026-12-27 23:53:53,463 WARNING ctmc.perps.flow_desk: follow the buyers: hyperliquid: rate limited (HTTP 429) (watch)
+perps: stopped (positions stay open and saved; waiting orders were dropped)
+exit=0, peak memory 136 MB

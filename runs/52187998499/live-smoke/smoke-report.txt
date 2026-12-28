@@ -1,0 +1,80 @@
+Perps paper desk · the last 1 days · paper only
+R per position after fees, slippage and funding comes first. A book is judged only with at least 100 positions and 30 losses.
+
+book         positions  W/L  win  exp R  95% interval  net     max DD  liq  verdict
+-----------  ---------  ---  ---  -----  ------------  ------  ------  ---  -----------------
+base         0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+loose        0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+score70      0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+score80      0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+confirm      0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+stop5m       0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+retest       0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+no_be        0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+quick        0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+ride         0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+fixed10      0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+conviction   0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+scale        0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+flat_events  0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+night        0          0/0  n/a  n/a    n/a           +$0.00  $0.00   0    too early to tell
+swing        0          0/0  n/a  n/a    n/a           +$0.00  $0.31   0    too early to tell
+swing1h      0          0/0  n/a  n/a    n/a           +$0.00  $0.91   0    too early to tell
+flow         0          0/0  n/a  n/a    n/a           +$0.00  $9.27   0    too early to tell
+
+base day by day (America/Los_Angeles; closed trades after costs, the account at the end of the day)
+  day         closed  won  net     account    change
+  ----------  ------  ---  ------  ---------  ------
+  Sun Dec 27  0       0    +$0.00  $1,000.00  +$0.00
+  all         0       0    +$0.00  $1,000.00  +$0.00
+  Days up: 0 of 0 by closed trades, 0 of 1 by the account (open trades counted).
+
+swing day by day (America/Los_Angeles; closed trades after costs, the account at the end of the day)
+  day         closed  won  net     account  change
+  ----------  ------  ---  ------  -------  ------
+  Sun Dec 27  0       0    +$0.00  $999.69  -$0.31
+  all         0       0    +$0.00  $999.69  -$0.31
+  Days up: 0 of 0 by closed trades, 0 of 1 by the account (open trades counted).
+
+swing1h day by day (America/Los_Angeles; closed trades after costs, the account at the end of the day)
+  day         closed  won  net     account  change
+  ----------  ------  ---  ------  -------  ------
+  Sun Dec 27  0       0    +$0.00  $999.09  -$0.91
+  all         0       0    +$0.00  $999.09  -$0.91
+  Days up: 0 of 0 by closed trades, 0 of 1 by the account (open trades counted).
+
+flow day by day (America/Los_Angeles; closed trades after costs, the account at the end of the day)
+  day         closed  won  net     account    change
+  ----------  ------  ---  ------  ---------  ------
+  Sun Dec 27  0       0    +$0.00  $2,491.54  -$8.46
+  all         0       0    +$0.00  $2,491.54  -$8.46
+  Days up: 0 of 0 by closed trades, 0 of 1 by the account (open trades counted).
+
+flow trades open
+  coin   side   opened                entry       size     fees and funding
+  -----  -----  --------------------  ----------  -------  ----------------
+  MOVE   long   Sun Dec 27 15:41 PST  0.00414195  $227.33  $0.03
+  AERO   long   Sun Dec 27 15:41 PST  0.40398     $249.99  $0.13
+  kBONK  long   Sun Dec 27 15:41 PST  0.001891    $301.67  $0.14
+  CC     long   Sun Dec 27 15:41 PST  0.088438    $265.06  $0.13
+  ADA    long   Sun Dec 27 15:41 PST  0.12338     $329.53  $0.14
+  TRX    long   Sun Dec 27 15:41 PST  0.28622     $500.00  $0.23
+  WLFI   long   Sun Dec 27 15:41 PST  0.006431    $125.00  $0.05
+  CRV    long   Sun Dec 27 15:41 PST  0.13243     $258.93  $0.12
+  XMR    long   Sun Dec 27 15:42 PST  397.63      $216.96  $0.06
+  0G     short  Sun Dec 27 15:42 PST  0.067276    $244.00  $0.12
+  BIO    short  Sun Dec 27 15:42 PST  0.013119    $239.36  $0.12
+  ZETA   short  Sun Dec 27 15:42 PST  0.02188     $125.00  $0.06
+  JTO    short  Sun Dec 27 15:42 PST  0.16115     $230.22  $0.11
+  PONS   short  Sun Dec 27 15:42 PST  0.12031     $128.77  $0.06
+  ZRO    short  Sun Dec 27 15:42 PST  0.59404     $201.62  $0.10
+  ETHFI  short  Sun Dec 27 15:42 PST  0.34228     $259.80  $0.13
+  CHIP   short  Sun Dec 27 15:42 PST  0.019112    $202.55  $0.10
+  AR     short  Sun Dec 27 15:42 PST  2.0183      $293.96  $0.15
+  JUP    long   Sun Dec 27 15:42 PST  0.19291     $255.26  $0.11
+
+Open now: flow 19, swing 1, swing1h 1
+
+base skips: replayed 57, bias 26, room 17, used 10, regime 3, stale 2, score 2, kind 2
+
+No closed positions in this window yet.

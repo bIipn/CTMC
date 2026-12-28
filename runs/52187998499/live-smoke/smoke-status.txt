@@ -1,0 +1,107 @@
+Perps paper desk · status · Sun Dec 27 16:04 PST (paper only)
+Store: data/perps.sqlite
+Heartbeat: 5 s ago, fresh
+  version n/a · up 12 min · bar venue hyperliquid · paper True
+  setup 07 · Follow the buyers, running since Sun Dec 27 15:27 PST
+
+Books
+  book         equity     open  open risk  day net  trades  paused
+  -----------  ---------  ----  ---------  -------  ------  ------
+  base         $1,000.00  0     $0.00      +$0.00   0       -
+  loose        $1,000.00  0     $0.00      +$0.00   0       -
+  score70      $1,000.00  0     $0.00      +$0.00   0       -
+  score80      $1,000.00  0     $0.00      +$0.00   0       -
+  confirm      $1,000.00  0     $0.00      +$0.00   0       -
+  stop5m       $1,000.00  0     $0.00      +$0.00   0       -
+  retest       $1,000.00  0     $0.00      +$0.00   0       -
+  no_be        $1,000.00  0     $0.00      +$0.00   0       -
+  quick        $1,000.00  0     $0.00      +$0.00   0       -
+  ride         $1,000.00  0     $0.00      +$0.00   0       -
+  fixed10      $1,000.00  0     $0.00      +$0.00   0       -
+  conviction   $1,000.00  0     $0.00      +$0.00   0       -
+  scale        $1,000.00  0     $0.00      +$0.00   0       -
+  flat_events  $1,000.00  0     $0.00      +$0.00   0       -
+  night        $1,000.00  0     $0.00      +$0.00   0       -
+  swing        $1,000.12  1     $17.51     +$0.00   0       -
+  swing1h      $999.49    1     $18.11     +$0.00   0       -
+
+Follow the buyers: equity $2,494.76 · made -$5.24 · 19 open · next trades Mon Dec 28 07:00 PST
+
+Market
+  BTC 49,162 · 1h -0.8% · 24h -0.2% · funding/8h +0.0096% · regime n/a · ready
+  ETH 1,577.30 · 1h -0.5% · 24h -0.0% · funding/8h -0.0057% · regime n/a · ready
+  SOL 59.68 · 1h -0.7% · 24h -0.3% · funding/8h -0.0148% · regime n/a · ready
+  DOGE 0.04801 · 1h -0.7% · 24h -1.6% · funding/8h -0.0024% · regime trend · ready
+  kPEPE 0.003744 · 1h -0.6% · 24h -2.7% · funding/8h -0.0043% · regime trend · ready
+  WIF 0.11063 · 1h -1.4% · 24h -1.8% · funding/8h +0.0100% · regime n/a · ready
+  FARTCOIN 0.06553 · 1h -1.2% · 24h -0.6% · funding/8h +0.0100% · regime n/a · ready
+  TRUMP 0.7311 · 1h -1.3% · 24h -2.4% · funding/8h -0.0461% · regime trend · ready
+  HYPE 69.085 · 1h -0.7% · 24h -0.5% · funding/8h +0.0100% · regime range · ready
+  ZEC 791.67 · 1h -1.6% · 24h -1.4% · funding/8h +0.0052% · regime range · ready
+  XRP 0.7872 · 1h -1.2% · 24h -2.0% · funding/8h -0.0002% · regime trend · ready
+  NEAR 2.1967 · 1h -0.5% · 24h -2.4% · funding/8h +0.0100% · regime n/a · ready
+  PUMP 0.003332 · 1h -2.3% · 24h +6.8% · funding/8h +0.0100% · regime n/a · ready
+  ENA 0.12546 · 1h -1.5% · 24h -3.3% · funding/8h +0.0100% · regime range · ready
+  ONDO 0.15131 · 1h -0.8% · 24h -1.6% · funding/8h -0.0633% · regime range · ready
+  WLD 0.24608 · 1h -1.4% · 24h -3.3% · funding/8h -0.0253% · regime n/a · ready
+
+Blocked for this run (a region refusal stays off until restart): {"binance": "blocked in this region (HTTP 451); skipped until restart"}
+Rate limits seen: [{"source": "hyperliquid", "kind": "funding", "symbol": "", "detail": "rate limited (HTTP 429)"}]
+
+Errors last hour 0 · loop lag 2 ms · decisions last hour 816 · CPU 0.7% · RSS 133 MB
+
+Feeds
+  source        kind          symbol    state  age     detail
+  ------------  ------------  --------  -----  ------  --------------------------------------------------------
+  binance       candles       -         FAIL   n/a     blocked in this region (HTTP 451); skipped until restart
+  hyperliquid   candles       -         ok     4 min   bar venue
+  hyperliquid   trades        BTC       ok     0 s     streaming
+  hyperliquid   trades        ETH       ok     4 s     streaming
+  hyperliquid   trades        SOL       ok     1 s     streaming
+  hyperliquid   trades        DOGE      ok     1 s     streaming
+  hyperliquid   trades        kPEPE     ok     1 s     streaming
+  hyperliquid   trades        WIF       ok     74 s    streaming
+  hyperliquid   trades        FARTCOIN  ok     2 s     streaming
+  hyperliquid   trades        TRUMP     ok     20 s    streaming
+  hyperliquid   trades        HYPE      ok     1 s     streaming
+  hyperliquid   trades        ZEC       ok     1 s     streaming
+  hyperliquid   trades        XRP       ok     0 s     streaming
+  hyperliquid   trades        NEAR      ok     1 s     streaming
+  hyperliquid   trades        PUMP      ok     2 s     streaming
+  hyperliquid   trades        ENA       ok     12 s    streaming
+  hyperliquid   trades        ONDO      ok     9 s     streaming
+  hyperliquid   trades        WLD       ok     9 s     streaming
+  hyperliquid   ctx           -         ok     4 s     polling
+  hyperliquid   book          -         ok     1 s     polling
+  hyperliquid   funding       -         FAIL   11 min  rate limited (HTTP 429)
+  binance       liquidations  -         FAIL   n/a     blocked in this region (HTTP 451); skipped until restart
+  bybit         liquidations  -         ok     116 s   connected for 659 s
+  okx           liquidations  -         ok     n/a     connected for 659 s
+  forexfactory  calendar      -         ok     35 min  1 high-impact USD event
+  rss           headlines     -         ok     6 s     3 of 3 feeds ok
+  polymarket    polymarket    -         ok     7 s     10 markets kept (200 read)
+
+Starts recorded: 2 (last Sun Dec 27 15:52 PST)
+
+Open positions
+  flow MOVE long entry 0.004142 no stop · 2x · opened Sun Dec 27 15:41 PST
+  flow AERO long entry 0.404 no stop · 2x · opened Sun Dec 27 15:41 PST
+  flow kBONK long entry 0.001891 no stop · 3x · opened Sun Dec 27 15:41 PST
+  flow CC long entry 0.08844 no stop · 3x · opened Sun Dec 27 15:41 PST
+  flow ADA long entry 0.1234 no stop · 3x · opened Sun Dec 27 15:41 PST
+  flow TRX long entry 0.2862 no stop · 5x · opened Sun Dec 27 15:41 PST
+  flow WLFI long entry 0.006431 no stop · 1x · opened Sun Dec 27 15:41 PST
+  flow CRV long entry 0.1324 no stop · 3x · opened Sun Dec 27 15:41 PST
+  flow XMR long entry 397.6 no stop · 2x · opened Sun Dec 27 15:42 PST
+  flow 0G short entry 0.06728 no stop · 2x · opened Sun Dec 27 15:42 PST
+  flow BIO short entry 0.01312 no stop · 2x · opened Sun Dec 27 15:42 PST
+  flow ZETA short entry 0.02188 no stop · 1x · opened Sun Dec 27 15:42 PST
+  flow JTO short entry 0.1611 no stop · 2x · opened Sun Dec 27 15:42 PST
+  flow PONS short entry 0.1203 no stop · 1x · opened Sun Dec 27 15:42 PST
+  flow ZRO short entry 0.594 no stop · 2x · opened Sun Dec 27 15:42 PST
+  flow ETHFI short entry 0.3423 no stop · 3x · opened Sun Dec 27 15:42 PST
+  flow CHIP short entry 0.01911 no stop · 2x · opened Sun Dec 27 15:42 PST
+  flow AR short entry 2.018 no stop · 3x · opened Sun Dec 27 15:42 PST
+  flow JUP long entry 0.1929 no stop · 3x · opened Sun Dec 27 15:42 PST
+  swing ONDO short entry 0.1515 stop 0.1645 (stop_initial) · 2x · opened Sun Dec 27 16:01 PST
+  swing1h TRUMP short entry 0.7307 stop 0.7561 (stop_initial) · 5x · opened Sun Dec 27 16:01 PST
