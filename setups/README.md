@@ -7,7 +7,7 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **07 · Follow the buyers** | not deployed yet | COMMIT07 | not started | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
+| **07 · Follow the buyers** | not deployed yet | `33b6ccd` | not started | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
 | [06 · Two speeds](06-two-speeds.yaml) | never deployed | `6737811` | none: it never ran | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
