@@ -448,7 +448,7 @@ def test_a_token_that_follows_gold_is_not_crypto_and_takes_no_part():
 def test_normal_is_where_nine_in_ten_of_the_replays_starts_stood_at_an_age():
     assert flow.normal(7) == pytest.approx((-0.07, 0.11))
     assert flow.normal(10.5) == pytest.approx((-0.075, 0.145))          # half way to the numbers of day 14
-    assert flow.normal(365) == pytest.approx((0.34, 5.34))
+    assert flow.normal(30) == pytest.approx((-0.09, 0.32)) and flow.normal(365) == pytest.approx((0.37, 5.12))
 
 
 def test_nothing_is_normal_yet_in_the_first_day_and_nothing_is_known_after_a_year():
