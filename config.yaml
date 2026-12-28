@@ -361,7 +361,14 @@ monitor:
 # Secrets never go here: the Telegram settings come from ctmc.env / .env.
 perps:
   enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
-  setup: "06 · Two speeds"     # the name Telegram and the reports give these settings (setups/README.md)
+  setup: "07 · Follow the buyers"   # the name Telegram and the reports give these settings (setups/README.md)
+  # A paper account of its own beside the books, with $2,500. Once a day, at 7 AM Pacific, it ranks the 100 most
+  # traded coins by how hard their buyers push and by what their funding costs. It holds the ten best long and the
+  # ten worst short, cuts a short that runs away at once, and takes a short's profit once its coin has fallen 25%.
+  # Everything else about it is set as it was tested, in ctmc/perps/config.py under `flow`. `gross` there says how
+  # hard it trades: 2 dollars held for each dollar in it.
+  flow:
+    enabled: true
   # Every book may open trades. To let only some of them, name those here, for example the long holds alone:
   #   open_books: [swing, swing1h]
   # The others then open nothing new, and a trade one of them still holds keeps its stop and its exits until it

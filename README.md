@@ -407,10 +407,12 @@ or on the Discord webhook when Telegram is not set up.
 
 ## Perps paper desk
 
-A second, separate process trades BTC, ETH and SOL perpetual futures, long and short, around the clock, **on
-paper only**: it never signs or sends an order and reads no wallet or exchange key, and `perps run` refuses
-`--live`. Several books trade the same signals in their own simulated accounts, a shadow run measures every
-filter, and the hourly desk report (`python -m ctmc.checkin`) shows the results.
+A second, separate process trades perpetual futures, long and short, around the clock, **on paper only**: it never
+signs or sends an order and reads no wallet or exchange key, and `perps run` refuses `--live`. Several books trade
+16 coins on the same signals in their own simulated accounts, and a shadow run measures every filter. Beside them one
+account follows the buyers: once a day it ranks the 100 most traded coins and holds ten long and ten short. The hourly
+desk report (`python -m ctmc.checkin`) shows the results. What runs now and how each version did:
+[setups/README.md](setups/README.md).
 
 ```bash
 python -m ctmc perps run                              # the 24/7 paper desk (one runner per data directory)

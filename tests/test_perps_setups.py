@@ -65,3 +65,12 @@ def test_the_shipped_setup_is_named_as_on_the_setups_page_and_lets_every_book_tr
     readme = (ROOT / "setups" / "README.md").read_text(encoding="utf-8")
     assert p["setup"] and f"### {p['setup']}\n" in readme               # Telegram names the setup as the page does
     assert p["open_books"] is None                                     # the short-term books trade beside the long holds
+
+
+def test_setup_07_adds_the_buyers_account_as_tested_and_changes_nothing_else():
+    old = perps_config(yaml.safe_load((ROOT / "setups" / "06-two-speeds.yaml").read_text(encoding="utf-8")))
+    new = perps_config(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
+    assert new["flow"] == PERPS_DEFAULTS["flow"] | {"enabled": True}       # the settings of the replay
+    assert old["flow"] == PERPS_DEFAULTS["flow"]                           # off
+    assert (old["setup"], new["setup"]) == ("06 · Two speeds", "07 · Follow the buyers")
+    assert old | {"setup": new["setup"], "flow": new["flow"]} == new

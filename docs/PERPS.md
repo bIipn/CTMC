@@ -17,14 +17,18 @@ HYPE, ZEC, XRP, NEAR, PUMP, ENA, ONDO and WLD, chosen from Hyperliquid's busiest
 - **Two long-hold books beside it.** The `swing` book trades 4-hour breakouts and holds them for days to months
   behind a far trailing stop. The `swing1h` book trades the same rule on 1-hour candles: more trades, held for
   days. Each has its own $1,000 paper account ([The long-hold books](#the-long-hold-books)).
+- **An account that follows the buyers.** Once a day, with its own $2,500, it ranks the 100 most traded coins, buys the
+  ten whose buyers push hardest and shorts the ten whose sellers do
+  ([The "follow the buyers" account](#the-follow-the-buyers-account)).
 
-These settings gather data; they have not shown a profit. Trading this often also pays far more in fees.
+The short-term books gather data; they have not shown a profit, and trading that often also pays far more in fees.
+What every version made, on the VM and in the tests, is in [`setups/README.md`](../setups/README.md).
 
 The hourly Telegram message is the chart, then a short text: the running setup, since when it runs and what it has
-made, base equity, open positions, the last hour's closes, the long-hold books' open trades, and the hour's eight
-biggest movers. Several books trade the same signals in separate simulated accounts, each differing from
-`base` in one setting, so a difference in results has one cause. A shadow run follows every setup, taken or
-not, so each filter's value can be measured. A backtester replays history through the same code, and the
+made, base equity, open positions, the last hour's closes, the open trades of the long-hold books and of the buyers'
+account, and the hour's eight biggest movers. Several books trade the same signals in separate simulated accounts,
+each differing from `base` in one setting, so a difference in results has one cause. A shadow run follows every setup,
+taken or not, so each filter's value can be measured. A backtester replays history through the same code, and the
 hourly Telegram desk report (the `checkin` service) shows the results.
 
 Nothing in it can lose real money: it signs, sends or holds no order and reads no wallet or exchange key.
@@ -76,7 +80,8 @@ environment or in `.env`; `--no-alerts` turns them off.
 The VM runs the image built by the GitHub Actions workflow. **Deploying new code to the VM is the owner's
 step**: Actions tab, *Test, build and deploy to Azure*, **Run workflow**. Nothing in this repository
 deploys by itself. The last step of a deploy, *Print the VM's paper results*, writes the VM's own numbers into the
-workflow's log: what runs now, the replaced setup's results from its deploy to this one, and the last 30 days.
+workflow's log: what runs now, the replaced setup's results from its deploy to this one, and the last 30 days. A job
+after the deploy then waits for the buyers' account to hold trades and prints them.
 
 ### Before the first start (spec section 9, engine requirements 9, 10 and 16)
 
@@ -266,7 +271,7 @@ Two settings at the top of `perps:` say what runs:
   text opens with it. A new name starts a new count; a restart or new code under the same name does not:
 
   ```text
-  Setup 06 · Two speeds
+  Setup 07 · Follow the buyers
   Since Sun Dec 27 11:20 PST · version 1a2b3c4
   All books so far -$41.20 · today +$12.75 · 1 of 3 days up
   ```
@@ -331,7 +336,7 @@ the profit from a few long runs. The studies behind the rules, with their number
 ## The "follow the buyers" account
 
 A paper account of its own beside the books, with its own $2,500. It trades about a hundred coins instead of 16 and
-looks at the market once a day. It is off unless `perps.flow.enabled` is `true`.
+looks at the market once a day. Setup 07 switched it on (`perps.flow.enabled` in `config.yaml`).
 
 Every trade has an aggressive side: the one that pays the other's price to get in now. Coins whose buyers have been
 that side over the last week and month keep doing better than coins whose sellers have, and so do coins whose shorts
@@ -371,13 +376,17 @@ Follow the buyers · today's trades
 The hourly text has a block with every trade it holds, the best first, each after its fee and funding:
 
 ```text
-Follow the buyers · equity $2,612.40 · 2 longs, 1 short
+Follow the buyers · equity $2,612.40
 So far +$112.40 · today +$35.00
-Longs      +$20  Shorts     -$26
+Normal after 9 days: -$180 to +$330
+2 long     +$20  1 short    -$26
 HYPE       +$30  WIF        -$26
 ZEC        -$10
 Next trades Sat Dec 19 07:00 PST
 ```
+
+From its second day on the block says what is normal at the account's age: nine in ten of the accounts started on any
+day of the replay on Hyperliquid's coins stood between those two numbers. Under them it says "Worse than normal".
 
 The settings are in `perps.flow` (defaults in `ctmc/perps/config.py`). `gross` is the one that decides how hard it
 trades: the dollars held, longs and shorts together, for each dollar in the account. The largest falls of the

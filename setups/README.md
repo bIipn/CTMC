@@ -7,7 +7,8 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **06 · Two speeds** | not deployed yet | `6737811` | not started | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
+| **07 · Follow the buyers** | not deployed yet | COMMIT07 | not started | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
+| [06 · Two speeds](06-two-speeds.yaml) | never deployed | `6737811` | none: it never ran | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
 | [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet · [replayed: -$329](#the-vms-days-replayed) | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
@@ -17,8 +18,9 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 Live and backtest results are never mixed. "Not recorded yet" means nobody has read the VM's own record into this
 page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
 deploy" becomes a time once the next setup is on the VM. Results are for the `base` book; the long-hold books
-(`swing` from setup 05 on, `swing1h` from setup 06 on) each have their own money and their own result, kept apart.
-Setups 01 and 02 traded 8 coins. Setups 04 and 05 were each replaced by the next one before they reached the VM.
+(`swing` from setup 05 on, `swing1h` from setup 06 on) and the buyers' account (`flow`, from setup 07 on) each have
+their own money and their own result, kept apart.
+Setups 01 and 02 traded 8 coins. Setups 04, 05 and 06 were each replaced by the next one before they reached the VM.
 
 ## The VM's days, replayed
 
@@ -46,6 +48,136 @@ whose trades went to Telegram.
 - Trades still open when a stretch ends are counted at the last price.
 
 ## What each setup did
+
+### 07 · Follow the buyers
+Setup 06's books, unchanged, and beside them a new paper account with $2,500 of its own. Once a day it ranks the
+coins by who is pushing them. It buys where buyers press hardest and shorts where sellers do, and it lets funding
+have its say: a coin whose longs pay a lot is a worse long and a better short. Its trades go to Telegram too.
+
+| The new account | Rule |
+|---|---|
+| Coins | The 100 perps with the most volume (middle day of the last 30 on Binance), at least 60 days old, that trade for $100,000 a day or more on Hyperliquid. |
+| Ranking | The average of four places in line: the share of the volume that aggressive buyers took, over 7 and over 30 days (high is good), and the funding longs paid, over 3 and over 7 days (low is good). |
+| Longs | The best tenth, at most 10 coins. Kept until the coin leaves the best quarter. |
+| Shorts | The worst tenth, at most 10 coins. Kept until the coin leaves the worst quarter or has fallen 25%. Then the profit is taken and the coin left alone for five days. |
+| Size | $2 held for each dollar in the account, longs and shorts together, over 20 trades: about $250 each at the start, at least $100 of it paid down. A calm coin gets up to twice as much, a wild one down to half. |
+| Protection | A trade that has grown to twice its share is cut back to it, a short within the minute. No stops: every one tested did worse. |
+| When | Once a day at 15:00 UTC (7 AM Pacific), from the numbers of the day before. |
+
+- **Why:** the ask was for the most profitable method for perps, long and short, over 18 months, 24 months and
+  several more years.
+- **Why not simply the past's best version:** 214,182 versions of six kinds of chart rules (breakouts, crossing
+  averages, momentum, pullbacks, fades, rotation) were run on 16 coins, 2020 to 2026. The best one of the last 18
+  months turned $1,000 into $898,133. The same version turned $1,000 into $13 in the 18 months before. Changing
+  every month to the best version of the past 18 months left 8 cents of each dollar since 2021, and to the best of
+  the past 24 months 61 cents. The past's winner is mostly luck.
+- **How this one was found:** 55 ideas were tested on every crypto perp Binance ever listed, the dead ones
+  included (711). Two held up in every period: who the aggressive side is, and what funding costs. This account is
+  those two and nothing else.
+- **Not a tuned pick:** of 560 other settings (which of the numbers, how many coins to rank, how many to hold, when
+  to let go) 91% made money in 2024 to 2026, and so did all 56 that use the same four numbers. A second program,
+  written from zero, gave the same results. It still made money with costs tripled, with numbers two days old, and
+  at every hour from 12:00 to 19:00 UTC.
+
+![What $2,500 of paper money became on Hyperliquid's coins, 2x, August 2023 to December 2026](https://raw.githubusercontent.com/bIipn/CTMC/claude/perps-research-results/runs/52178687399/flow-replay/hyperliquid-2x/account.png)
+
+**The bot's own code, replayed** hour by hour to 26 December 2026, after fees, slippage and funding. Hyperliquid's
+coins are its own list as it stood each day, since August 2023, with Binance's funding, until Hyperliquid's own has been read for all of them:
+
+| Dollars held per dollar | 1x | **2x (as set)** | 3x |
+|---|---|---|---|
+| $2,500 became | $16,411 | **$93,948** | $437,675 |
+| Last 12 months | x1.46 | **x2.12** | x2.93 |
+| Last 18 months | x2.21 | **x4.59** | x8.71 |
+| Last 24 months | x3.47 | **x11.06** | x30.25 |
+| All 41 months | x6.56 | **x37.58** | x175.07 |
+| Largest fall on the way | 18% | **34%** | 48% |
+| Worst day · worst month | -4% · -12% | **-9% · -24%** | -14% · -35% |
+
+And as many years as there are, each in a market of its own, at 2x:
+
+| | Growth | By year | Largest fall | Longest wait for a new high |
+|---|---|---|---|---|
+| Hyperliquid's coins, since August 2023 | **x37.58** | 2023 x1.15 · 2024 x2.83 · 2025 x5.43 · 2026 x2.12 | 34% | 124 days |
+| Every perp Binance ever listed, since 2021 | **x659** | 2021 x6.69 · 2022 x1.31 · 2023 x2.42 · 2024 x3.59 · 2025 x4.54 · 2026 x1.91 | 36% | 285 days |
+| Binance's spot coins, 2018 to 2020 | **x2.60** | 2018 x1.15 · 2019 x1.04 · 2020 x2.18 | 63% | 508 days |
+| Of that, before July 2020 | **x1.45** | 2018 x1.15 · 2019 x1.04 · to June 2020 x1.22 | **63%** | 330 days, not over by then |
+
+[All reports, trades and pictures](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/52178687399/flow-replay) · run it again: `python research/flow_replay.py`
+
+Read it with care:
+- **The last row is the honest one.** The ideas behind the rules were tested from July 2020 on. At the two and a half
+  years before, nobody had looked, and there the account made 45% in all at 2x, no more than at 1x, and fell 63% on
+  the way. At 3x it lost 39% and fell 83%. (Those coins had no perps: no funding, so the ranking went by the
+  buyers alone, and shorts nobody could have opened then.) **Expect less than the newest years show.** A year with
+  half of the edge gone would make about x1.6, and one such year in eight would lose; with none of it left the account
+  would shrink.
+- **The signal itself is no accident of the newest years.** How well the buyers' ranking told the coming week's
+  winners from its losers (rank correlation): January 2018 to June 2020, where nobody had looked, +0.034 (t 2.3) ·
+  September 2020 to June 2023 +0.041 · July 2023 to December 2026 +0.039. It is small and it is there: this is a
+  small edge taken 40 times a month.
+- **The best trades carry it.** On Hyperliquid's coins 1,682 trades closed and 53% of them won. Without the best 50
+  the rest lose 14%, added up. A winner must not be sold early, which is why longs have no target.
+- **It does not bet on the market.** Longs and shorts balance: only 1% to 8% of its daily moves followed the market's.
+  Since 2021 it made about 1% on days when the hundred biggest coins fell by more than 3% on average, and little on
+  days when they rose as much.
+- **It has bad stretches.** On Hyperliquid's coins it fell by 20% to 32% in every year. December 2026 is a bad
+  month too: -7% so far. And 2026 made less than 2025.
+- **The profit target on shorts was found late,** on the same years, after about 100 versions of stops and targets.
+  It nearly doubled the result there and changed nothing in 2018 to 2020. Without it, at 2x: x20.70 with a fall of 42%.
+- **Part of the profit is funding received.** On Hyperliquid's coins it was 17% of what the trades closed in 2025 made
+  and 40% in 2026; on all of Binance's coins 31% and all of it.
+- **It does not grow without end.** From about $1 million on, its own trades would move the smaller coins' prices.
+
+**What to expect on the VM:** about 9 trades closed a week, held 8 days in the middle, about half of them winners, a
+little more green days than red ones (56%), and 4 months of 5 up if the edge stays as it was. A few weeks say
+little. How often the account was up some time after its start, whatever day of these replays it started on, and the
+worst of those starts, at 2x:
+
+| Time since the start | Hyperliquid's coins, since August 2023 | All of Binance's perps, since 2021 | Spot coins, 2018 to 2020 |
+|---|---|---|---|
+| 1 week | 66% · -23% | 62% · -25% | 57% · -31% |
+| 1 month | 80% · -24% | 70% · -26% | 59% · -33% |
+| 3 months | 92% · -20% | 84% · -21% | 65% · -41% |
+| 6 months | 98% · -12% | 92% · -25% | 63% · -55% |
+| 12 months | always · +38% | over 99% · -5% | 72% · -45% |
+
+So a red month is normal. (The starts overlap: the first column holds little more than three separate years.) Three
+months after the start the account has never been down by more than 20% on Hyperliquid's coins. If that happens on the
+VM, the edge has probably gone and it is time to stop the account. With every hourly report Telegram says what is normal
+at the account's age, the range that nine in ten of the first column's starts stood in, and it says so when the account
+does worse.
+
+**The whole desk in the same six months,** June to November 2026. Each part in its own paper account and its own test,
+after costs, for the money it has on the VM:
+
+| Part | Paper money | Trades closed | Result |
+|---|---|---|---|
+| Follow the buyers, at 2x | $2,500 | 253 | **+$1,625** |
+| [Long holds, 4-hour candles](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51501670636/sweep-2026-04-01) (`swing`) | $1,000 | 82 | **+$987** |
+| [Long holds, 1-hour candles](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51509370368/sweep-2026-04-01) (`swing1h`) | $1,000 | 306 | **+$872** |
+| [Short-term trades](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51418121892) (`base`) | $1,000 | 1,706 | **-$2,236** |
+
+The short-term trades run for their data; they lost in almost every test. Telegram's total adds these four up, so a red
+total can hide a green account: judge each one by its own line.
+
+**Why the long-hold books stay on beside it:** when following the buyers made little, trend trades made the most. In a
+side study, a plain trend rule (new highs and lows of 10 to 100 days on the 20 most traded coins) hardly moved together
+with this account: the correlation of their days was +0.11 before July 2020 and +0.06 since 2021. In those months nobody
+had looked at, with the same risk split evenly between the two, the growth was x3.94 instead of x1.72 and the fall 36%
+instead of 55% (at daily closes, sized once a day). Since 2021 the trend rule alone made far less than this account.
+
+**Tried and left out:** stops from 10% to 50% on longs or shorts (all worse) · targets of up to 50% on longs (worse;
+100% and more: no clear difference) · equal sizes (worse) · 15 or 20 coins a side (less profit) · 5 a side (more in the
+newest years, the least in 2018 to 2020) · steadying the account by its own swings (no clear gain, worse in 2018 to
+2020) · half size after a fall (less profit) · the same signals within a day, held 1 to 24 hours (they do not pay
+their costs) · who buys the same coins on Binance's spot market (alone it shows the same thing, which speaks for the
+signal; on top of the perps' buyers it helped only until mid 2023) · going against the crowd's long/short ratios (more
+until April 2025, x2.2 instead of x5.4 since) · how far a perp trades above its spot price, instead of its funding or
+beside it (x13 and x23 instead of x36) · nine finer measures of who buys, from big trades only to steady buying (none
+clearly better in both halves of the years; the best one, buying that has not moved the price yet, ranked a little
+better in every period, but made no more in the bot and fell deeper in 2018 to 2020) · shorting coins listed 8 to 60
+days ago (671 listings: no gain before or after mid 2023).
 
 ### 06 · Two speeds
 The intraday book and the 4-hour long-hold book are setup 05's, unchanged. New beside them is the `swing1h` book:
