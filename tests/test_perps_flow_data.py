@@ -22,8 +22,14 @@ def hour_rows(day: date, close=2.0, usd=100.0, bought=60.0, n=24) -> list[str]:
             f"{usd},5,{bought / close},{bought},0" for i in range(n)]
 
 
+def premium_rows(day: date, premium: float) -> list[str]:
+    t0 = day_number(day) * 86400
+    return [f"{(t0 + i * 60) * 1000},{premium},{premium},{premium},{premium},0,{(t0 + i * 60) * 1000 + 59999},0,12,0,0,0"
+            for i in range(1440)]
+
+
 class Files(H.Site):
-    """The site with hourly files, daily and monthly, of contracts listed from a day on."""
+    """The site with hourly files, daily and monthly, of contracts listed from a day on, and their premium index."""
 
     def list_coin(self, name: str, first: date, last: date, closes=None, monthly_until: date | None = None):
         d = first
@@ -38,6 +44,12 @@ class Files(H.Site):
             [(url, _)] = history.kline_files(name, "1h", month, end)
             self.publish(url, [r for d in days if d >= first for r in hour_rows(d, (closes or {}).get(d, 2.0))])
             month = end + timedelta(days=1)
+
+    def list_premium(self, name: str, first: date, last: date, premium: float = 0.002):
+        for i in range((last - first).days + 1):
+            d = first + timedelta(days=i)
+            [(url, _)] = history.premium_files(name, "1m", d, d)
+            self.publish(url, premium_rows(d, premium))
 
 
 @pytest.fixture
@@ -58,6 +70,15 @@ def update(site, store, coins, day: date, folder=None, archive=None):
             a = archive or DayArchive(store, http, folder=folder)
             a.http = http
             return a, await a.update(coins, day_number(day), min_age_days=60)
+    site.calls.clear()
+    return asyncio.run(go())
+
+
+def read_funding(site, store, coins, day: date, folder=None):
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
+            a = DayArchive(store, http, folder=folder)
+            return a, await a.read_funding(coins, day_number(day))
     site.calls.clear()
     return asyncio.run(go())
 
@@ -225,3 +246,84 @@ def test_files_that_are_not_there_are_not_a_warning_each(site, store, caplog):
     site.list_coin("NEWUSDT", date(2026, 12, 10), DEC_27)
     update(site, store, ["NEW", "PURR"], DEC_27)
     assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+
+# --- the funding out of the premium index -------------------------------------------------------------
+
+def test_the_funding_of_a_day_and_the_six_before_it_comes_from_the_premium_index(site, store):
+    site.list_premium("WIFUSDT", date(2026, 12, 1), DEC_27, premium=0.002)
+    archive, late = read_funding(site, store, ["WIF"], DEC_27)
+    today = day_number(DEC_27)
+    assert archive.funding["WIF"] == pytest.approx({today - i: 0.0015 for i in range(7)})
+    assert late == set()
+    assert sorted(site.calls) == [f"{history.BASE}/daily/premiumIndexKlines/WIFUSDT/1m/WIFUSDT-1m-2026-12-{d}.zip"
+                                  for d in range(21, 28)]
+
+
+def test_the_next_days_funding_is_one_file_a_coin_even_after_a_restart(site, store):
+    next_day = DEC_27 + timedelta(days=1)
+    site.list_premium("1000PEPEUSDT", date(2026, 12, 1), next_day)
+    read_funding(site, store, ["kPEPE"], DEC_27)
+    archive, late = read_funding(site, store, ["kPEPE"], next_day)
+    assert asked(site) == ["1000PEPEUSDT-1m-2026-12-28.zip"] and late == set()
+    assert sorted(archive.funding["kPEPE"]) == [day_number(next_day) - i for i in (6, 5, 4, 3, 2, 1, 0)]
+    read_funding(site, store, ["kPEPE"], next_day)
+    assert asked(site) == []
+
+
+def test_a_coin_whose_premium_file_is_not_out_yet_is_late_and_keeps_the_days_before(site, store):
+    site.list_premium("AAAUSDT", date(2026, 12, 1), DEC_27)
+    site.list_premium("BBBUSDT", date(2026, 12, 1), DEC_27 - timedelta(days=1))
+    archive, late = read_funding(site, store, ["AAA", "BBB"], DEC_27)
+    assert late == {"BBB"}
+    assert sorted(archive.funding["BBB"]) == [day_number(DEC_27) - i for i in (6, 5, 4, 3, 2, 1)]
+    site.list_premium("BBBUSDT", DEC_27, DEC_27)
+    archive, late = read_funding(site, store, ["AAA", "BBB"], DEC_27)
+    assert late == set() and asked(site) == ["BBBUSDT-1m-2026-12-27.zip"]
+
+
+def test_a_premium_file_is_waited_for_as_long_as_the_coin_had_one_within_the_week(site, store):
+    site.list_premium("WIFUSDT", date(2026, 12, 1), DEC_27)
+    read_funding(site, store, ["WIF"], DEC_27)
+    late = {days: read_funding(site, store, ["WIF"], DEC_27 + timedelta(days=days))[1] for days in (1, 2, 6, 7)}
+    assert late == {1: {"WIF"}, 2: {"WIF"}, 6: {"WIF"}, 7: set()}
+
+
+def test_a_coin_without_a_premium_index_is_not_waited_for(site, store):
+    archive, late = read_funding(site, store, ["PURR", "../x"], DEC_27)
+    assert late == set() and not archive.funding.get("PURR") and not archive.funding.get("../x")
+    assert all(name.startswith("PURRUSDT-1m-") for name in asked(site))
+
+
+def test_a_damaged_premium_file_is_late_and_read_again(site, store):
+    site.list_premium("WIFUSDT", date(2026, 12, 1), DEC_27)
+    [(url, _)] = history.premium_files("WIFUSDT", "1m", DEC_27, DEC_27)
+    whole = site.files[url]
+    site.files[url] = whole[:len(whole) // 2]
+    archive, late = read_funding(site, store, ["WIF"], DEC_27)
+    assert late == {"WIF"} and len(archive.funding["WIF"]) == 6
+    site.files[url] = whole
+    archive, late = read_funding(site, store, ["WIF"], DEC_27)
+    assert late == set() and len(archive.funding["WIF"]) == 7
+
+
+def test_the_funding_read_before_the_connection_broke_is_kept(site, store, monkeypatch):
+    monkeypatch.setattr("ctmc.perps.flow_data.BATCH", 1)
+    for name in ("AAAUSDT", "BBBUSDT"):
+        site.list_premium(name, date(2026, 12, 1), DEC_27)
+    [(broken, _)] = history.premium_files("BBBUSDT", "1m", DEC_27, DEC_27)
+    site.forced[broken] = 503
+    with pytest.raises(history.HistoryError):
+        read_funding(site, store, ["AAA", "BBB"], DEC_27)
+    del site.forced[broken]
+    archive, _ = read_funding(site, store, ["AAA", "BBB"], DEC_27)
+    assert not [n for n in asked(site) if n.startswith("AAA")]
+    assert len(archive.funding["AAA"]) == len(archive.funding["BBB"]) == 7
+
+
+def test_no_premium_file_is_left_behind(site, store, tmp_path):
+    folder = tmp_path / "scratch"
+    folder.mkdir()
+    site.list_premium("WIFUSDT", date(2026, 12, 1), DEC_27)
+    read_funding(site, store, ["WIF"], DEC_27, folder=folder)
+    assert list(folder.iterdir()) == []

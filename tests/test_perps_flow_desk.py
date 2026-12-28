@@ -86,7 +86,7 @@ class Venue:
 
 
 class Files:
-    """The daily archive: 95 days of every coin up to `last`, the coins ranked by their name."""
+    """The daily archive: 95 days of every coin up to `last`, the coins ranked by their name, and Binance's funding."""
 
     def __init__(self, last: int = D):
         self.last = last
@@ -94,6 +94,10 @@ class Files:
         self.asked: list[tuple[int, int]] = []
         self.error: Exception | None = None
         self.read = False
+        self.rate = dict.fromkeys(COINS, 0.0001)        # Binance's funding, for eight hours
+        self.unfunded: set[str] = set()                 # coins whose funding of the last day is not out yet
+        self.funding: dict[str, dict[int, float]] = {}
+        self.funding_asked: list[tuple[int, int]] = []
 
     def rows(self, coin: str, last: int) -> list[Day]:
         i = COINS.index(coin)
@@ -111,6 +115,12 @@ class Files:
             raise self.error
         self.read = True
         return set(self.late) if day >= self.last else set()
+
+    async def read_funding(self, coins, day):
+        self.funding_asked.append((day, len(coins)))
+        late = {coin for coin in coins if coin in self.unfunded and day >= self.last}
+        self.funding |= {coin: {day - i: self.rate[coin] for i in range(coin in late, 7)} for coin in coins}
+        return late
 
 
 def settings(**flow):
@@ -379,7 +389,7 @@ def test_funding_is_paid_once_an_hour(desk, venue, clock):
         long, short = desk.book.positions["c39"], desk.book.positions["c00"]
         assert long.funding_paid == pytest.approx(long.qty * PX * 0.001)
         assert short.funding_paid == pytest.approx(-short.qty * PX * 0.001)
-        assert venue.calls.count(("funding", "c39")) == 2          # once for the ranking, once to be paid
+        assert venue.calls.count(("funding", "c39")) == 1
     run(go())
 
 
@@ -693,61 +703,57 @@ def test_a_coins_trading_is_the_middle_one_of_seven_days(desk, venue, clock):
     run(go())
 
 
-def test_the_ranking_asks_for_the_funding_of_the_last_seven_days_and_sums_it_by_day(desk, venue, clock):
+def test_the_ranking_goes_by_binances_funding_and_not_by_hyperliquids(desk, venue, files, clock):
     async def go():
-        venue.rate = {coin: 0.0001 for coin in COINS} | {"c39": 0.01, "c00": -0.01}
+        venue.rate["c39"] = 0.01                                 # Hyperliquid's: paid, but not ranked by
         await ready(desk, clock)
-        assert desk.funding["c39"] == pytest.approx({D - i: 0.24 for i in range(7)})
-        # buyers want c39 most and its longs pay the most: two of four numbers each way
-        assert desk.ranking.score["c39"] < desk.ranking.score["c38"]
-    run(go())
-
-
-def test_funding_known_from_yesterday_is_not_asked_for_again(desk, venue, files, clock):
-    async def go():
-        await ready(desk, clock)
-        files.last = D + 1
-        asked = []
-        plain = venue.funding_history
-
-        async def noted(coin, start, end):
-            asked.append((coin, start, end))
-            return await plain(coin, start, end)
-        venue.funding_history = noted
+        assert desk.ranking.score["c39"] == 1.0
+        assert files.funding_asked == [(D, 40)] and ("funding", "c39") not in venue.calls
+        files.last, files.rate["c39"] = D + 1, 0.01              # Binance's: two of the four numbers against it
         clock.now = MORNING + DAY
         await desk.study(clock())
-        assert desk.ranking.day == D + 1 and len(asked) == 40
-        assert {(start, end) for _, start, end in asked} == {((D + 1) * DAY, (D + 2) * DAY)}
+        assert desk.ranking.day == D + 1 and desk.ranking.score["c39"] < desk.ranking.score["c38"]
     run(go())
 
 
-def test_one_coin_whose_funding_cannot_be_read_holds_the_ranking_up_only_until_the_trades_are_due(desk, venue, clock):
+def test_only_the_coins_that_take_part_are_asked_for_their_funding(desk, venue, files, clock):
+    async def go():
+        for coin in COINS[:5]:
+            venue.set(coin, day_usd=1.0)
+        await ready(desk, clock)
+        assert files.funding_asked == [(D, 35)]
+    run(go())
+
+
+def test_funding_that_is_not_out_yet_is_waited_for_only_until_the_trades_are_due(desk, files, clock):
     async def go():
         clock.now = MORNING
         desk.state["traded"] = D - 1
-        venue.rate["c39"] = 0.01                                 # would count against it
-        venue.broken[("funding", "c39")] = FeedError("no answer")
+        files.unfunded = set(COINS)                              # none of the files is out
         await desk.watch(clock())
-        with pytest.raises(FeedError):
-            await desk.study(clock())
-        assert desk.ranking is None                              # there is time to ask again
+        await desk.study(clock())
+        assert desk.ranking is None or desk.ranking.day < D      # there is time to ask again
         clock.now = OPEN
         await desk.study(clock())
-        assert desk.ranking.day == D and desk.ranking.score["c39"] == 1.0      # neutral on what is not known
+        assert desk.ranking.day == D                             # by the funding of the days before
         await desk.watch(clock())
         assert held(desk) == ALL_SIX
     run(go())
 
 
-def test_a_venue_that_gives_no_funding_at_all_makes_no_ranking_and_is_not_asked_for_every_coin(desk, venue, clock):
+def test_a_first_start_trades_the_day_before_when_the_newest_funding_is_not_out_yet(desk, files, clock):
     async def go():
-        clock.now = OPEN
-        venue.broken["funding"] = FeedError("no answer")
+        clock.now = MORNING
+        files.unfunded = {"c20"}
         await desk.watch(clock())
-        with pytest.raises(FeedError):
-            await desk.study(clock())
-        assert desk.ranking is None
-        assert len({coin for name, coin in venue.calls if name == "funding"}) == 5      # one more than a tenth of 40
+        await desk.study(clock())
+        assert desk.ranking.day == D - 1
+        await desk.watch(clock())
+        assert held(desk) == ALL_SIX and desk.state["traded"] == D - 1
+        files.unfunded = set()
+        clock.now += 1200
+        await desk.study(clock())
+        assert desk.ranking.day == D
     run(go())
 
 
@@ -849,14 +855,16 @@ def test_a_venue_that_refuses_this_region_is_not_asked_three_times(desk, venue, 
     run(go())
 
 
-def test_the_ranking_leaves_the_venue_room_to_breathe(desk, venue, clock):
+def test_the_days_trades_leave_the_venue_room_to_breathe(store, venue, files, clock):
     async def go():
-        clock.now = MORNING
+        desk = make(store, venue, files, clock, longs=20, shorts=20, enter=0.5, leave=0.5, gross=2.0)
+        await ready(desk, clock)
+        venue.calls.clear()
+        clock.now = start = OPEN
         await desk.watch(clock())
-        start = clock.now
-        await desk.study(clock())
-        weight = venue.calls.count(("funding", "c39")) and sum(20 + 168 / 20 for name, _ in venue.calls if name == "funding")
-        assert weight == pytest.approx(40 * 28.4)
+        assert len(held(desk)) == 40
+        weight = sum({"markets": 20, "candles": 21, "book": 4}.get(name, 0) for name, _ in venue.calls)
+        assert weight == 20 + 40 * 25
         assert (clock.now - start) / 60 >= weight / WEIGHT_A_MINUTE * 0.95
     run(go())
 

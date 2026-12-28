@@ -81,7 +81,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/flow-history
-          key: flow-history-${{ steps.req.outputs.last }}
+          key: flow-history-with-premium-${{ steps.req.outputs.last }}
       - uses: actions/cache@v4             # the years before the perps, whose files no longer change
         if: steps.req.outputs.older == 'true'
         with:

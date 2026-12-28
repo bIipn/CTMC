@@ -11,6 +11,7 @@ Layout on the site, mirrored under `dest`:
   daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-01-15.zip             the days left over
   daily/metrics/BTCUSDT/BTCUSDT-metrics-2025-01-15.zip          5-minute open interest
   monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2025-01.zip   funding settlements
+  daily/premiumIndexKlines/BTCUSDT/1m/BTCUSDT-1m-2025-01-15.zip the premium funding is made from
 Each zip has a sibling "<url>.CHECKSUM" holding "<sha256 hex>  <file name>". `backtest_files()`
 lists everything one backtest reads (spec 6.16, 6.18); it guesses no listing dates, so files from
 before a symbol was listed answer 404 and come back in `download()`'s `.missing`.
@@ -161,16 +162,26 @@ def pair(symbol: str) -> str:
 def kline_files(symbol: str, tf: str, start, end) -> list[tuple[str, str]]:
     """(url, relative path) for klines covering start..end, both days included: one monthly file
     per calendar month wholly inside the range, daily files for the days left over."""
+    return _candle_files("klines", symbol, tf, start, end)
+
+
+def premium_files(symbol: str, tf: str, start, end) -> list[tuple[str, str]]:
+    """The same for the candles of the premium index: how far the perp stands above its spot index,
+    as a share of it. Binance works its funding out of this."""
+    return _candle_files("premiumIndexKlines", symbol, tf, start, end)
+
+
+def _candle_files(kind: str, symbol: str, tf: str, start, end) -> list[tuple[str, str]]:
     p, interval = pair(symbol), _interval(tf)
     first, last = _span(start, end)
     out, d = [], first
     while True:
         month_end = _month_end(d)
         if d.day == 1 and month_end <= last:
-            out.append(_file(f"monthly/klines/{p}/{interval}/{p}-{interval}-{d:%Y-%m}.zip"))
+            out.append(_file(f"monthly/{kind}/{p}/{interval}/{p}-{interval}-{d:%Y-%m}.zip"))
             covered = month_end
         else:
-            out.append(_file(f"daily/klines/{p}/{interval}/{p}-{interval}-{d:%Y-%m-%d}.zip"))
+            out.append(_file(f"daily/{kind}/{p}/{interval}/{p}-{interval}-{d:%Y-%m-%d}.zip"))
             covered = d
         if covered >= last:                      # stop on the last day: the day after 9999-12-31 is no date
             return out
@@ -553,6 +564,13 @@ def read_dollars(paths: Iterable[Path | str]) -> ReadResult:
     return _read(paths, lambda path: _kline_rows(path, _dollars, itemgetter(0)), itemgetter(0), "traded dollars")
 
 
+def read_premium(paths: Iterable[Path | str]) -> ReadResult:
+    """(open time, premium) from the premium index CSVs (premium_files), checked and sorted as read_klines does it:
+    the middle between a candle's open and its close, a share of the index that may be negative. A premium of 100% or
+    more is malformed. Returns a ReadResult."""
+    return _read(paths, lambda path: _kline_rows(path, _premium, itemgetter(0)), itemgetter(0), "premium index")
+
+
 def read_metrics(paths: Iterable[Path | str]) -> ReadResult:
     """(known_at, open interest in base units) from the daily metrics CSVs, sorted, one per time.
 
@@ -876,6 +894,13 @@ def _dollars(fields: list[str], cols=None) -> tuple[int, float, float, float] | 
     if bar is None or usd is None or bought is None or not 0 <= bought <= usd:
         return None
     return bar.t, bar.c, usd, bought
+
+
+def _premium(fields: list[str], _cols=None) -> tuple[int, float] | None:
+    secs, opened, closed = _epoch(_field(fields, 0)), _float(_field(fields, 1)), _float(_field(fields, 4))
+    if secs is None or opened is None or closed is None or max(abs(opened), abs(closed)) >= 1:
+        return None
+    return int(secs), (opened + closed) / 2
 
 
 def _index(header: list[str] | None, name: str, default: int) -> int | None:

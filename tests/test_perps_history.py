@@ -285,6 +285,13 @@ def test_kline_files_other_timeframes_and_bad_input():
         history.kline_files("BTC", "1m", "yesterday", "2025-01-02")
 
 
+def test_the_premium_index_lies_beside_the_klines():
+    got = rels(history.premium_files("WIF", "1m", "2025-01-30", "2025-02-28"))
+    assert got == ["daily/premiumIndexKlines/WIFUSDT/1m/WIFUSDT-1m-2025-01-30.zip",
+                   "daily/premiumIndexKlines/WIFUSDT/1m/WIFUSDT-1m-2025-01-31.zip",
+                   "monthly/premiumIndexKlines/WIFUSDT/1m/WIFUSDT-1m-2025-02.zip"]
+
+
 def test_metrics_and_funding_files():
     assert history.metrics_files("BTC", date(2025, 1, 14), date(2025, 1, 15)) == [
         (f"{BASE}/daily/metrics/BTCUSDT/BTCUSDT-metrics-2025-01-14.zip", "daily/metrics/BTCUSDT/BTCUSDT-metrics-2025-01-14.zip"),
@@ -1056,6 +1063,25 @@ def test_read_dollars_keeps_to_the_files_day_and_to_the_second_coin_of_a_reused_
     daily = write_zip(tmp_path / "PUMPUSDT-1h-2025-07-10.zip", "\n".join(rows) + "\n")
     assert [row[0] for row in history.read_dollars([monthly])] == [listed, listed + 86400]
     assert [row[0] for row in history.read_dollars([daily])] == [listed]
+
+
+def test_read_premium_gives_the_middle_of_each_minutes_open_and_close(tmp_path):
+    t = 1_766_707_200                                  # 2025-12-26 00:00 UTC
+    rows = [f"{t * 1000},0.0002,0.0009,-0.0001,0.0004,0,{t * 1000 + 59999},0,12,0,0,0",
+            f"{(t + 60) * 1000},-0.0003,0,-0.0005,0,0,{t * 1000 + 119999},0,12,0,0,0"]
+    path = write_zip(tmp_path / "WIFUSDT-1m-2025-12-26.zip", KLINE_HEADER + "\n" + "\n".join(rows) + "\n")
+    got = history.read_premium([path])
+    assert [row[0] for row in got] == [t, t + 60]
+    assert [row[1] for row in got] == pytest.approx([0.0003, -0.00015])
+
+
+@pytest.mark.parametrize("opened,closed", [("", "0"), ("0", "nan"), ("inf", "0"), ("0", "1.5"), ("-1", "0")])
+def test_read_premium_skips_a_minute_that_makes_no_sense(tmp_path, opened, closed):
+    t = 1_766_707_200
+    rows = f"{t * 1000},0,0,0,0.0001,0\n{(t + 60) * 1000},{opened},0,0,{closed},0\n{(t + 86400) * 1000},0,0,0,0,0\n"
+    got = history.read_premium([write_zip(tmp_path / "WIFUSDT-1m-2025-12-26.zip", rows)])
+    assert [row[0] for row in got] == [t]
+    assert got.malformed == 2                          # the bad minute, and the one of the next day
 
 
 def test_iter_klines_equals_read_klines_whenever_the_site_files_agree(tmp_path):

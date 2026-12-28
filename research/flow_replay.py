@@ -14,16 +14,17 @@ replays up to three worlds:
     funding, so the ranking goes by their buyers alone, and nobody could have sold most of them short. The ideas
     behind the rules were tested from July 2020 on; the months before say whether they hold where nobody had looked.
 
-The data is Binance's public archive (hourly candles with the dollars aggressive buyers spent, and the funding
-charged), read once and kept under --data. How it differs from the live account:
+The data is Binance's public archive, read once and kept under --data: hourly candles with the dollars aggressive
+buyers spent, the funding charged, and the premium index by the minute, from which the bot works out the funding it
+ranks by. How it differs from the live account:
   - trades fill at the price of the hour. A side costs 0.08% for the 20 most traded coins, 0.10% up to the 50th,
     0.15% up to the 100th and 0.25% beyond, the desk's fee included; on Hyperliquid a $300 order costs less than
     that today;
   - between two hours the bot looks at its shorts only where it has to act: where one passes twice its share it is
     cut, and where its coin has fallen by a quarter it is closed, each at a price 0.3% worse than at that point;
   - Hyperliquid's coins move at Binance's prices, whose hourly history is complete;
-  - funding Binance has not published yet (the running month) is worked out from its premium index, as Binance
-    does.
+  - where trades are charged Binance's funding and it is not published yet (the running month), it is worked out from
+    the premium index by the hour.
 """
 from __future__ import annotations
 
@@ -57,7 +58,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ctmc.perps import flow  # noqa: E402
+from ctmc.perps import flow, history  # noqa: E402
 from ctmc.perps.config import PERPS_DEFAULTS  # noqa: E402
 from ctmc.perps.feeds.hyperliquid import PerpMarket  # noqa: E402
 from ctmc.perps.flow_data import KEEP_DAYS  # noqa: E402
@@ -100,6 +101,7 @@ class Coin:
     there: np.ndarray         # listed in this hour
     days: list[flow.Day]
     funding: dict[int, float] = field(default_factory=dict)      # hour -> the rate charged at its start
+    day_funding: dict[int, float] = field(default_factory=dict)  # day -> what the bot makes of its premium that day
 
     def __post_init__(self) -> None:
         self.day_numbers = [row.day for row in self.days]
@@ -124,7 +126,8 @@ class Coin:
         return self.days[bisect.bisect_left(self.day_numbers, first):bisect.bisect_right(self.day_numbers, last)]
 
 
-def coin(rows: Sequence[Sequence[float]], funding: Mapping[int, float] | None = None) -> Coin:
+def coin(rows: Sequence[Sequence[float]], funding: Mapping[int, float] | None = None,
+         day_funding: Mapping[int, float] | None = None) -> Coin:
     """From candles (hour, open, high, low, close, dollars traded, dollars aggressive buyers spent)."""
     a = np.asarray(sorted(rows), dtype=float)
     a = a[np.unique(a[:, 0], return_index=True)[1]]
@@ -146,7 +149,7 @@ def coin(rows: Sequence[Sequence[float]], funding: Mapping[int, float] | None = 
         side[at] = a[:, column]
         sides.append(side)
     days = flow.day_rows(((h * 3600, c, usd, bought) for h, _, _, _, c, usd, bought in a.tolist()), None)
-    return Coin(start, *sides, last, there, days, dict(funding or {}))
+    return Coin(start, *sides, last, there, days, dict(funding or {}), dict(day_funding or {}))
 
 
 def estimate(premium: Mapping[int, float], every: int, first: int, last: int) -> dict[int, float]:
@@ -199,6 +202,7 @@ class PastFiles:
 
     def __init__(self, coins: Mapping[str, Coin]) -> None:
         self.coins, self.day = coins, None
+        self.funding: dict[str, dict[int, float]] = {}
 
     async def update(self, coins: Iterable[str], day: int, min_age_days: int) -> set[str]:
         self.day = day if self.day is None else max(day, self.day)
@@ -211,6 +215,13 @@ class PastFiles:
         known = {name: c.known(self.day - KEEP_DAYS + 1, self.day) for name, c in self.coins.items()}
         return {name: rows for name, rows in known.items() if rows}
 
+    async def read_funding(self, coins: Iterable[str], day: int) -> set[str]:
+        """What a day of the past does not have never comes, so nothing is late."""
+        for name in coins:
+            known = self.coins[name].day_funding
+            self.funding[name] = {d: known[d] for d in range(day - max(flow.FUNDING_DAYS) + 1, day + 1) if d in known}
+        return set()
+
 
 class Past:
     """The venue at one moment of the past, with the calls FlowDesk makes (feeds/hyperliquid.py)."""
@@ -220,7 +231,7 @@ class Past:
     def __init__(self, coins: Mapping[str, Coin], *, slip: Callable[[str, int], float],
                  hyperliquid: Mapping[str, Listing] | None = None) -> None:
         """`coins` by Binance's name without USDT. With `hyperliquid` the coins are its own, by its names, and so is
-        their funding on the days its files know; on the others Binance's stands in."""
+        the funding they are charged on the days its files know; on the others Binance's stands in."""
         self.listings, self.slip = hyperliquid, slip
         self.size = dict.fromkeys(coins, 1.0)
         if hyperliquid is not None:
@@ -659,6 +670,7 @@ BUCKET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"     # its
 PERPS, SPOT = "data/futures/um", "data/spot"
 OLDER = ("2018-01-01", "2020-12-31")
 HOUR_MS = 3_600_000
+PARTS = 32                    # the coins are shared out in so many parts, so that no core waits long for the last one
 
 
 def _ask(client: httpx.Client) -> Callable:
@@ -674,12 +686,13 @@ def _ask(client: httpx.Client) -> Callable:
             except httpx.HTTPError:
                 pass
             time.sleep(0.4 * (i + 1))
-        raise SystemExit(f"the archive does not answer: {url}")
+        raise RuntimeError(f"the archive does not answer: {url}")
     return get
 
 
 class Archive:
-    """A market's hourly candles, and the perps' funding, up to and including `last_day`, kept under `folder`."""
+    """A market's hourly candles, and the perps' funding and premium, up to and including `last_day`, kept under
+    `folder`."""
 
     def __init__(self, folder: Path, last_day: int, get: Callable, market: str = PERPS) -> None:
         self.folder, self.last_day, self.get, self.market = Path(folder) / iso(last_day), last_day, get, market
@@ -695,7 +708,7 @@ class Archive:
         """(hour, open, high, low, close, money traded, money aggressive buyers spent)."""
         end = (self.last_day + 1) * 24
         rows = [(int(r[0]) // HOUR_MS, *(float(r[i]) for i in (1, 2, 3, 4, 7, 10)))
-                for r in self._both("klines", ticker, "/1h")]
+                for r in self._rows(self._both("klines", ticker, "/1h"))]
         return [r for r in rows if r[0] < end]
 
     def pair(self, ticker: str) -> list[list[float]]:
@@ -709,16 +722,25 @@ class Archive:
         kept = self.folder / f"{name}.npz"
         if not kept.exists():
             rows, funding = self._read(f"{name}USDT")
-            np.savez_compressed(kept, rows=np.array(rows, dtype=float).reshape(-1, 7),
-                                funding=np.array(sorted(funding.items()), dtype=float).reshape(-1, 2))
+            by_day = self._day_funding(f"{name}USDT") if rows else {}
+            pairs = {what: np.array(sorted(known.items()), dtype=float).reshape(-1, 2)
+                     for what, known in (("funding", funding), ("day_funding", by_day))}
+            np.savez_compressed(kept, rows=np.array(rows, dtype=float).reshape(-1, 7), **pairs)
         with np.load(kept, allow_pickle=False) as z:
-            rows, funding = z["rows"], {int(h): rate for h, rate in z["funding"].tolist()}
-        return coin(rows.tolist(), funding) if len(rows) else None
+            rows, *known = z["rows"], *({int(t): rate for t, rate in z[what].tolist()}
+                                        for what in ("funding", "day_funding"))
+        return coin(rows.tolist(), *known) if len(rows) else None
+
+    def _day_funding(self, ticker: str) -> dict[int, float]:
+        """The funding the bot ranks by, made of the premium by the minute with its own code."""
+        rows = self._rows(self._both("premiumIndexKlines", ticker, "/1m"))
+        return flow.day_funding(row for r in rows if (row := history._premium(r)))
 
     def _read(self, ticker: str) -> tuple[list, dict[int, float]]:
         rows, end = self.candles(ticker), (self.last_day + 1) * 24
         # calc_time is stamped a few milliseconds late
-        paid = [(round(int(r[0]) / HOUR_MS), float(r[2])) for r in self._months("fundingRate", ticker, "")[0]]
+        paid = [(round(int(r[0]) / HOUR_MS), float(r[2]))
+                for r in self._rows(self._months("fundingRate", ticker, ""))]
         funding = {h: rate for h, rate in paid if h < end}
         if rows and funding:
             charged = sorted(funding)
@@ -726,28 +748,26 @@ class Archive:
             every = int(statistics.median(gaps)) if gaps else 8
             first = max(charged[-1] + 1, (self.last_day - 62) * 24)
             if first < end:
-                premium = {int(r[0]) // HOUR_MS: (float(r[1]) + float(r[4])) / 2
-                           for r in self._days("premiumIndexKlines", ticker, "/1h", iso(first // 24 - 1))}
+                files = self._days("premiumIndexKlines", ticker, "/1h", iso(first // 24 - 1))
+                premium = {int(r[0]) // HOUR_MS: (float(r[1]) + float(r[4])) / 2 for r in self._rows(files)}
                 funding |= estimate(premium, every, first, min(end, rows[-1][0] + 1))
         return rows, funding
 
-    def _both(self, kind: str, ticker: str, tf: str) -> list[list[str]]:
-        """Whole months, then the days after the last of them."""
-        rows, month = self._months(kind, ticker, tf)
-        if month and month < iso(self.last_day)[:7]:
-            rows += self._days(kind, ticker, tf, f"{month}-31")
-        return rows
+    def _both(self, kind: str, ticker: str, tf: str) -> list[str]:
+        """The files of whole months, then of the days after the last of them."""
+        names = self._months(kind, ticker, tf)
+        month = names[-1][-11:-4] if names else None
+        return names + (self._days(kind, ticker, tf, f"{month}-31") if month and month < iso(self.last_day)[:7] else [])
 
-    def _months(self, kind: str, ticker: str, tf: str) -> tuple[list[list[str]], str | None]:
-        names = [name for name in self._list(f"{self.market}/monthly/{kind}/{ticker}{tf}/")
-                 if name[-11:-4] <= iso(self.last_day)[:7]]
-        return [row for name in names for row in self._rows(name)], names[-1][-11:-4] if names else None
+    def _months(self, kind: str, ticker: str, tf: str) -> list[str]:
+        return [name for name in self._list(f"{self.market}/monthly/{kind}/{ticker}{tf}/")
+                if name[-11:-4] <= iso(self.last_day)[:7]]
 
-    def _days(self, kind: str, ticker: str, tf: str, after: str) -> list[list[str]]:
-        """The daily files of the days after `after`."""
+    def _days(self, kind: str, ticker: str, tf: str, after: str) -> list[str]:
+        """The files of the days after `after`."""
         folder = f"{self.market}/daily/{kind}/{ticker}{tf}/"
         names = self._list(folder, marker=f"{folder}{ticker}{tf.replace('/', '-')}-{after}.zip.CHECKSUM")
-        return [row for name in names if name[-14:-4] <= iso(self.last_day) for row in self._rows(name)]
+        return [name for name in names if name[-14:-4] <= iso(self.last_day)]
 
     def _list(self, prefix: str, **more: str) -> list[str]:
         tag, out, marker = "Prefix" if "delimiter" in more else "Key", [], more.pop("marker", "")
@@ -761,12 +781,12 @@ class Archive:
                 return [name for name in out if tag == "Prefix" or name.endswith(".zip")]
             marker = found[-1]
 
-    def _rows(self, name: str) -> list[list[str]]:
-        data = self.get(f"{BUCKET}/{urllib.parse.quote(name)}")
-        if not data:
-            return []
-        with zipfile.ZipFile(io.BytesIO(data)) as z, z.open(z.namelist()[0]) as f:
-            return [row for row in csv.reader(io.TextIOWrapper(f, "utf-8")) if row and row[0][:1].isdigit()]
+    def _rows(self, names: Iterable[str]) -> Iterator[list[str]]:
+        for name in names:
+            data = self.get(f"{BUCKET}/{urllib.parse.quote(name)}")
+            if data:
+                with zipfile.ZipFile(io.BytesIO(data)) as z, z.open(z.namelist()[0]) as f:
+                    yield from (row for row in csv.reader(io.TextIOWrapper(f, "utf-8")) if row and row[0][:1].isdigit())
 
 
 def not_crypto() -> set[str]:
@@ -774,12 +794,22 @@ def not_crypto() -> set[str]:
     return {name for line in lines if not line.startswith("#") for name in line.split()}
 
 
-def fetch(folder: Path, last_day: int, get: Callable, each: Callable = map,
-          only: Collection[str] | None = None) -> dict[str, Coin]:
-    """Every perp of the archive that is crypto (not_crypto.txt names the others), or `only` some."""
-    archive, skip = Archive(folder, last_day, get), not_crypto()
-    names = [name for name in archive.names() if name not in skip and (only is None or name in only)]
-    return {name: c for name, c in zip(names, each(archive.coin, names)) if c is not None and c.days}
+def fetch(folder: Path, last_day: int, only: Collection[str] | None = None) -> dict[str, Coin]:
+    """Every perp of the archive that is crypto (not_crypto.txt names the others), or `only` some. One process a core
+    reads them: the premium by the minute has some 700 million lines."""
+    skip = not_crypto()
+    with _online() as (get, _):
+        names = [name for name in Archive(folder, last_day, get).names()
+                 if name not in skip and (only is None or name in only)]
+    with multiprocessing.get_context("fork").Pool() as pool:
+        parts = pool.starmap(_coins, [(folder, last_day, names[i::PARTS]) for i in range(PARTS)], chunksize=1)
+    return {name: part[name] for name in names for part in parts if name in part}
+
+
+def _coins(folder: Path, last_day: int, names: Sequence[str]) -> dict[str, Coin]:
+    with _online() as (get, each):
+        found = zip(names, each(Archive(folder, last_day, get).coin, names))
+        return {name: c for name, c in found if c is not None and c.days}
 
 
 def older(folder: Path, get: Callable, each: Callable = map) -> dict[str, Coin]:
@@ -838,8 +868,8 @@ def main() -> None:
     a = ap.parse_args()
     begun, last = time.monotonic(), day_of(a.last)
     say = lambda text: print(f"{time.monotonic() - begun:6.0f} s  {text}", file=sys.stderr, flush=True)     # noqa: E731
+    coins = fetch(a.data, last, a.coins and set(a.coins.split(",")))
     with _online() as (get, each):
-        coins = fetch(a.data, last, get, each, a.coins and set(a.coins.split(",")))
         before = older(a.data, get, each) if a.older else {}
     say(f"{len(coins)} coins read" + (f", and {len(before)} of the years before" if a.older else ""))
     fee = PERPS_DEFAULTS["costs"]["taker_fee"]

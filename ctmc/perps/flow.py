@@ -35,6 +35,8 @@ VOLUME_DAYS = 30              # a coin's size is the middle one of its last 30 d
 VOL_DAYS, VOL_KNOWN = 30, 20  # volatility over 30 days, at least 20 of them known
 BUYER_DAYS = (7, 30)
 FUNDING_DAYS = (3, 7)
+FUNDED_S = 8 * 3600           # Binance's funding is a rate for eight hours
+USUAL_RATE, DRAWN = 0.0001, 0.0005            # its usual rate, and how far at most a premium is drawn towards it
 
 # Nine in ten accounts stood between these two so many days after their start, whatever day of the replay on
 # Hyperliquid's coins they started on (August 2023 to December 2026, at the settings of PERPS_DEFAULTS): the share
@@ -110,10 +112,33 @@ def _day(day: int, usd: list, bought: list, moves: list, close: float) -> Day:
                close)
 
 
+def day_funding(premium: Iterable[tuple[float, float]]) -> dict[int, float]:
+    """Binance's funding by day, a rate for eight hours, worked out from its premium index by the minute (open time,
+    premium). It is done as Binance does it: over eight hours the mean premium, the later minutes weighing more, drawn
+    towards the usual rate; a day has three of these and counts with their mean. Eight hours of which less than half is
+    known are left out, and so is a day without any."""
+    sums: dict[int, list[float]] = {}
+    for t, value in premium:
+        span, second = divmod(int(t), FUNDED_S)
+        weight = 2 * (second // 60) + 1
+        total = sums.setdefault(span, [0.0, 0, 0])
+        total[0] += weight * value
+        total[1] += weight
+        total[2] += 1
+    rates: dict[int, list[float]] = {}
+    for span, (total, weight, known) in sums.items():
+        if known >= FUNDED_S // 60 / 2:
+            mean = total / weight
+            # Binance rounds to eight places; it makes the coins at the usual rate exactly equal, so they share a rank
+            rate = round(mean + min(max(USUAL_RATE - mean, -DRAWN), DRAWN), 8)
+            rates.setdefault(span * FUNDED_S // DAY_S, []).append(rate)
+    return {day: statistics.fmean(found) for day, found in rates.items()}
+
+
 def rank(coins: Mapping[str, Sequence[Day]], funding: Mapping[str, Mapping[int, float]], day: int,
          allowed: Collection[str], cfg: Mapping) -> Ranking | None:
-    """The ranking of a finished day, from nothing later than that day. `funding` holds each coin's rates summed by
-    day; a coin without any is neutral on it. None when fewer than MIN_COINS coins take part."""
+    """The ranking of a finished day, from nothing later than that day. `funding` holds each coin's funding by day; a
+    coin without any is neutral on it. None when fewer than MIN_COINS coins take part."""
     seen = {coin: rows for coin in allowed if (rows := {row.day: row for row in coins.get(coin, ()) if row.day <= day})}
     takes_part = eligible(seen, day, cfg)
     if len(takes_part) < MIN_COINS:

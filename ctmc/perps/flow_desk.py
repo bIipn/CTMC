@@ -3,12 +3,14 @@
 Two rounds go side by side:
   watch(), every minute: Hyperliquid's price of every perp, a squeezed short cut back at once, the day's trades when
     they are due, the hourly funding, what the account is worth;
-  study(), every twenty minutes until the finished day is ranked: its files from Binance, the funding of the coins
-    that take part, the ranking.
+  study(), every twenty minutes until the finished day is ranked: its files from Binance, among them the funding of
+    the coins that take part, and the ranking.
 
 The ranking is written to the store before anything trades on it, and a day counts as traded only once every order
 of it went through, so a restart at any moment carries on where the account stands. Trades fill against
-Hyperliquid's live order book and pay its taker fee. Paper only: nothing here can send an order.
+Hyperliquid's live order book and pay its taker fee, and what they are charged for funding is Hyperliquid's too; the
+ranking goes by Binance's, the far larger market, because it says more about what a coin does next. Paper only:
+nothing here can send an order.
 """
 from __future__ import annotations
 
@@ -44,7 +46,7 @@ FILES_S = 8 * HOUR_S          # Binance has a day's files out from about ten pas
 FUNDING_OUT_S = 30.0          # an hour's funding can be read this long after the hour
 OVERDUE_S = 900.0             # the hourly report calls the day's trades late from here on
 LATE_S = 3 * HOUR_S           # trades overdue by this much are worth a message
-LATE_SHARE = 0.10             # with no more than this share of the files (or fundings) missing, a due day is ranked
+LATE_SHARE = 0.10             # with no more than this share of the candle files missing, a due day is ranked
 STARTUP_S = 2 * HOUR_S        # after a start the data gets this long before old trades count as abandoned, or the
                               # first trades ever as late
 UNKNOWN_DAYS = 3              # a held coin without the day's file keeps its place if it had one this recently
@@ -68,7 +70,6 @@ class FlowDesk:
         self.book = FlowBook(store, self.cfg, pcfg["costs"]["taker_fee"])
         self.markets: dict[str, PerpMarket] = {}
         self.marks: dict[str, float] = {}                            # the last price known of every coin
-        self.funding: dict[str, dict[int, float]] = {}               # rates summed by finished day
         self.state: dict = {"traded": None, "told": None} | (store.get("flow_state") or {})
         self.usd: dict[str, list] = store.get("flow_usd") or {}      # [day, dollars traded on Hyperliquid] a coin
         self.ranking: Ranking | None = None
@@ -289,9 +290,8 @@ class FlowDesk:
         # noticed on a coin whose day before is known, and until the newest is out the day before is the one to trade.
         behind = ranked is None or ranked < newest - 1
         day_before = behind and self._complete(await self._read(newest - 1), newest - 1, now)
-        if now >= (newest + 1) * DAY_S + FILES_S and self._complete(await self._read(newest), newest, now):
-            await self._rank(newest)
-        elif day_before:
+        out = now >= (newest + 1) * DAY_S + FILES_S and self._complete(await self._read(newest), newest, now)
+        if not (out and await self._rank(newest)) and day_before:
             await self._rank(newest - 1)
         return None
 
@@ -305,55 +305,34 @@ class FlowDesk:
         there = sum(rows[-1].day == day for rows in self.archive.days().values())
         return flow.due_day(now, self.cfg["hour_utc"]) >= day and len(late) <= LATE_SHARE * (there + len(late))
 
-    async def _rank(self, day: int) -> None:
+    async def _rank(self, day: int) -> bool:
+        """Rank a day whose candles are in. Funding that is not out yet is waited for until the day's trades are due;
+        then a coin goes by the days before. Returns whether there is a ranking."""
         days, allowed = self.archive.days(), self.allowed()
         rows = {coin: {row.day: row for row in days[coin] if row.day <= day} for coin in allowed if coin in days}
-        await self._read_fundings(flow.eligible({coin: known for coin, known in rows.items() if known}, day, self.cfg),
-                                  day)
-        ranking = flow.rank(days, self.funding, day, allowed, self.cfg)
+        late = await self.archive.read_funding(
+            flow.eligible({coin: known for coin, known in rows.items() if known}, day, self.cfg), day)
+        if late and flow.due_day(self.clock(), self.cfg["hour_utc"]) < day:
+            return False
+        if late:
+            log.warning("follow the buyers: ranked without the newest funding of %d coins", len(late))
+        ranking = flow.rank(days, self.archive.funding, day, allowed, self.cfg)
         if ranking is None:
             log.warning("follow the buyers: only %d coins are known, too few to rank", len(rows))
-            return
+            return False
         self.ranking = ranking
         self.closes = {coin: rows[coin][day].close for coin in ranking.score}
         self.unknown = {coin for coin, known in days.items() if day - UNKNOWN_DAYS <= known[-1].day < day}
         self.store.put("flow_plan", {**dataclasses.asdict(ranking), "closes": self.closes,
                                      "unknown": sorted(self.unknown)})
         log.info("follow the buyers: ranked %d coins for day %d", len(ranking.score), day)
+        return True
 
     def _load_ranking(self) -> None:
         kept = self.store.get("flow_plan")
         if kept:
             self.closes, self.unknown = kept.pop("closes"), set(kept.pop("unknown"))
             self.ranking = Ranking(**kept)
-
-    async def _read_fundings(self, coins: list[str], day: int) -> None:
-        """The funding of every coin that takes part. While there is time one that cannot be read is waited for; once
-        the day's trades are due it counts as neutral, as long as no more than LATE_SHARE of the coins are like that."""
-        due = flow.due_day(self.clock(), self.cfg["hour_utc"]) >= day
-        missing = 0
-        for coin in coins:
-            try:
-                await self._read_funding(coin, day)
-            except FeedError as exc:
-                missing += 1
-                if not due or missing > LATE_SHARE * len(coins):
-                    raise
-                log.warning("follow the buyers: ranked without the newest funding of %s (%s)", coin, exc)
-
-    async def _read_funding(self, coin: str, day: int) -> None:
-        """What the ranking needs of a coin's funding: the rates of the last seven days, summed by day."""
-        first = day - max(flow.FUNDING_DAYS) + 1
-        known = {d: paid for d, paid in self.funding.get(coin, {}).items() if d >= first}
-        missing = [d for d in range(first, day + 1) if d not in known]
-        if missing:
-            start, end = missing[0] * DAY_S, (missing[-1] + 1) * DAY_S
-            by_day: dict[int, list[float]] = {}
-            for ts, rate, _ in await self._ask(20 + (end - start) / HOUR_S / 20, self.source.funding_history, coin,
-                                               start, end):
-                by_day.setdefault(int(ts // DAY_S), []).append(rate)
-            known |= {d: math.fsum(rates) for d, rates in by_day.items()}
-        self.funding[coin] = known
 
     # --- helpers ------------------------------------------------------------------------------------
 

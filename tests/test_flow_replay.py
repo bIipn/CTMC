@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import csv
 import gzip
@@ -13,6 +14,7 @@ import random
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,6 +99,7 @@ def test_funding_not_published_yet_is_worked_out_from_the_premium_as_binance_doe
 def test_the_venue_knows_nothing_that_has_not_happened():
     coins = market(100, C05=rows(100, 0.5, price=lambda h: 10.0 + h))
     coins["C05"].funding.update({(D0 + 70) * 24 + h: 0.001 for h in range(0, 48, 8)})
+    coins["C05"].day_funding.update({D0 + d: d / 1e6 for d in range(60, 80) if d != 66})
     venue = fr.Past(coins, slip=lambda coin, day: 0.001)
     venue.at((D0 + 70) * 24 + 9)                                                          # 9:00 on day 70
     now = venue.clock()
@@ -113,21 +116,28 @@ def test_the_venue_knows_nothing_that_has_not_happened():
     asyncio.run(venue.files.update(coins, D0 + 69, 60))
     assert {known[-1].day for known in venue.files.days().values()} == {D0 + 69}
     assert min(known[0].day for known in venue.files.days().values()) == D0
+    assert asyncio.run(venue.files.read_funding(["C05", "C06"], D0 + 69)) == set()        # nothing is waited for
+    assert venue.files.funding == {"C05": {D0 + d: d / 1e6 for d in (63, 64, 65, 67, 68, 69)}, "C06": {}}
 
 
 def test_what_comes_later_changes_nothing_before_it():
     dice = random.Random(5)
-    walks = {}
+    walks, paid = {}, {}
     for i in range(40):
         path = [10.0]
         for _ in range(100 * 24 + 1):
             path.append(path[-1] * math.exp(dice.gauss(0, 0.01)))
         shares = [0.45 + dice.random() / 10 for _ in range(100)]
         walks[f"C{i:02}"] = rows(100, lambda hour, by_day=shares: by_day[hour // 24], price=path.__getitem__)
-    whole = run({name: fr.coin(r) for name, r in walks.items()}, 61, 90, slip=0.001)
-    cut = run({name: fr.coin([x for x in r if x[0] < (D0 + 91) * 24]) for name, r in walks.items()}, 61, 90, slip=0.001)
+        paid[f"C{i:02}"] = {D0 + d: dice.gauss(1e-4, 1e-4) for d in range(100)}
+    whole = run({name: fr.coin(r, None, paid[name]) for name, r in walks.items()}, 61, 90, slip=0.001)
+    cut = run({name: fr.coin([x for x in r if x[0] < (D0 + 91) * 24], None,
+                             {d: rate for d, rate in paid[name].items() if d < D0 + 90})
+               for name, r in walks.items()}, 61, 90, slip=0.001)
     assert whole.equity == cut.equity and whole.worst == cut.worst and len(whole.equity) == 30 * 24 - 15
     assert whole.trades == cut.trades and whole.open == cut.open and len(whole.trades) > 10
+    without = run({name: fr.coin(r) for name, r in walks.items()}, 61, 90, slip=0.001)
+    assert without.rankings != whole.rankings                                             # it does look at the funding
 
 
 # --- the replay --------------------------------------------------------------------------------------
@@ -249,14 +259,18 @@ def test_only_what_hyperliquid_listed_and_traded_that_day_takes_part(tmp_path):
     assert {p.meta["max_leverage"] for p in r.open} == {5.0}
 
 
-def test_hyperliquids_own_funding_is_paid_by_the_hour_and_ranked(tmp_path):
+def test_binances_funding_ranks_and_hyperliquids_own_is_paid_by_the_hour(tmp_path):
     coins = market(80)
+    for name, c in coins.items():
+        c.day_funding.update({D0 + d: -0.001 if name == "C20" else 0.0001 for d in range(50, 80)})
     listed = {name: (0, 79, 10.0, 1e6) for name in coins}
-    # C20 is in the middle by its buyers; its shorts pay the longs dearly, a hundredth an hour
-    funding = {(name, d): (-0.24 if name == "C20" else 0.0) for name in coins for d in range(50, 80)}
+    # C20 and C10 are in the middle by their buyers. On Hyperliquid the shorts of both pay the longs dearly, a
+    # hundredth an hour, on Binance only those of C20
+    funding = {(name, d): (-0.24 if name in ("C20", "C10") else 0.0) for name in coins for d in range(50, 80)}
     folder = _hyperliquid(tmp_path / "hl", listed, funding=funding)
     r = run(coins, 61, 63, hyperliquid=fr.hyperliquid(folder))
     assert r.rankings[D0 + 60]["C20"] == 1.0                                              # lifted by its funding alone
+    assert r.rankings[D0 + 60]["C10"] < 0.4
     held = {p.symbol: p for p in r.open if p.side == "long"}
     assert set(held) == {"C20", "C39", "C38"}
     hours = (63 - 61) * 24 + 23 - 15
@@ -442,6 +456,12 @@ def test_the_archive_reads_whole_months_then_the_days_after_them(tmp_path):
     files |= {f"{q}AAAUSDT/1h/AAAUSDT-1h-2026-{d}.zip": _zip("a.csv", [
         f"{(fr.day_of(f'2026-{d}') * 24 + h) * 3600000},0.002,0,0,0.002,0,0,0,0,0,0,0" for h in range(24)])
         for d in ("11-29", "11-30", "12-01", "12-02", "12-03")}
+    minutes = lambda first, days, value: [                                                # noqa: E731
+        f"{(fr.day_of(first) * 1440 + i) * 60000},{value},0,0,{value},0,0,0,0,0,0,0" for i in range(1440 * days)]
+    files |= {f"{p.replace('klines', 'premiumIndexKlines')}AAAUSDT/1m/AAAUSDT-1m-2026-{d}.zip": _zip("a.csv", minutes(
+        f"2026-{d}", 1, v)) for d, v in (("11-30", 9), ("12-01", 0.003), ("12-02", 0.0002), ("12-03", 9))}
+    files |= {f"{k.replace('klines', 'premiumIndexKlines')}AAAUSDT/1m/AAAUSDT-1m-2026-{m}.zip": _zip("a.csv", [
+        "open_time,open", *minutes(f"2026-{m}-01", n, v)]) for m, n, v in (("10", 31, 0.001), ("11", 30, -0.002))}
     paid = fr.day_of("2026-11-01") * 86400
     files[f"{f}AAAUSDT/AAAUSDT-fundingRate-2026-11.zip"] = _zip("f.csv", [
         "calc_time,funding_interval_hours,last_funding_rate",
@@ -459,9 +479,35 @@ def test_the_archive_reads_whole_months_then_the_days_after_them(tmp_path):
     known = {h: r for h, r in c.funding.items() if h >= first - 24}
     assert known == {first - 24: 0.0002, first - 16: 0.0002, first - 8: 0.0002,
                      **{first + h: pytest.approx(0.0015) for h in range(0, 48, 8)}}       # December is worked out
+    # what the bot ranks by is worked out from the premium by the minute, from its first file on
+    assert not any("daily/premiumIndexKlines/AAAUSDT/1m" in a and ("11-30" in a or "12-03" in a) for a in bucket.asked)
+    assert c.day_funding == pytest.approx({
+        fr.day_of(day) + i: rate for day, days, rate in (("2026-10-01", 31, 0.0005), ("2026-11-01", 30, -0.0015),
+                                                         ("2026-12-01", 1, 0.0025), ("2026-12-02", 1, 0.0001))
+        for i in range(days)})
     asked = len(bucket.asked)
     again = fr.Archive(tmp_path, fr.day_of("2026-12-02"), get=bucket).coin("AAA")         # kept on disk
     assert len(bucket.asked) == asked and again.days == c.days and again.funding == c.funding
+    assert again.day_funding == c.day_funding
+
+
+def test_the_perps_are_read_by_a_process_a_core(tmp_path, monkeypatch):
+    k = "data/futures/um/monthly/klines/"
+    files = {f"{k}{name}USDT/1h/{name}USDT-1h-2026-11.zip": _zip("a.csv", _candles("2026-11-01", 30))
+             for name in ("BBB", "AAA", "TSLA")} | {f"{k}CCCUSDT/1h/CCCUSDT-1h-2026-11.zip": b""}
+    monkeypatch.setattr(fr, "_online", lambda: contextlib.nullcontext((Bucket(files), map)))
+    monkeypatch.setattr(fr, "not_crypto", lambda: {"TSLA"})
+    coins = fr.fetch(tmp_path, fr.day_of("2026-11-30"))
+    assert list(coins) == ["AAA", "BBB"] and len(coins["BBB"].days) == 30                 # CCC never traded
+    assert list(fr.fetch(tmp_path, fr.day_of("2026-11-30"), only={"BBB", "TSLA"})) == ["BBB"]
+
+
+def test_an_archive_that_does_not_answer_is_an_error(monkeypatch):
+    """A process of a pool that merely exits is replaced, and what it was to read is waited for for ever."""
+    monkeypatch.setattr(fr.time, "sleep", lambda seconds: None)
+    down = SimpleNamespace(get=lambda url, params: SimpleNamespace(status_code=500))
+    with pytest.raises(RuntimeError, match="does not answer"):
+        fr._ask(down)("https://archive/file.zip")
 
 
 def test_a_coin_in_dollars_is_made_of_its_pairs_with_dollars_and_with_bitcoin():

@@ -70,6 +70,45 @@ def test_hours_out_of_order_are_put_in_order():
 
 # --- the ranking -------------------------------------------------------------------------------------
 
+# --- a day's funding out of the premium index ----------------------------------------------------------
+
+def minutes(day, *parts):
+    """The premium of every minute of a day (open time, premium), its three times eight hours each given as a number
+    or as a list of 480."""
+    whole = [x for part in parts for x in (part if isinstance(part, list) else [part] * 480)]
+    return [(day * D + i * 60, x) for i, x in enumerate(whole)]
+
+
+@pytest.mark.parametrize("premium,rate", [(0.0, 0.0001), (0.0006, 0.0001), (-0.0004, 0.0001),
+                                          (0.002, 0.0015), (-0.002, -0.0015), (0.0007, 0.0002)])
+def test_a_days_funding_is_its_premium_drawn_towards_a_hundredth_of_a_percent(premium, rate):
+    assert flow.day_funding(minutes(DAY, premium, premium, premium)) == {DAY: pytest.approx(rate, abs=1e-9)}
+
+
+def test_later_minutes_of_eight_hours_weigh_more():
+    late = [0.0] * 240 + [0.004] * 240                            # three quarters of the weight: a mean of 0.003
+    assert flow.day_funding(minutes(DAY, 0.0, late, 0.0)) == {DAY: pytest.approx((0.0001 + 0.0025 + 0.0001) / 3, abs=1e-9)}
+
+
+def test_every_day_of_the_rows_gets_its_own_funding():
+    rows = minutes(DAY, 0.002, 0.002, 0.002) + minutes(DAY + 1, -0.002, -0.002, -0.002)
+    assert flow.day_funding(rows) == {DAY: pytest.approx(0.0015), DAY + 1: pytest.approx(-0.0015)}
+
+
+def test_eight_hours_less_than_half_known_do_not_count():
+    known = minutes(DAY, 0.002, 0.002, 0.002)
+    assert flow.day_funding(known[:480 + 239]) == {DAY: pytest.approx(0.0015)}
+    assert flow.day_funding(known[:239]) == {}
+    assert flow.day_funding([]) == {}
+
+
+def test_coins_at_the_usual_rate_all_day_are_exactly_equal():
+    rng = random.Random(5)
+    found = {flow.day_funding(minutes(DAY, *([rng.uniform(-0.0003, 0.0005) for _ in range(480)] for _ in range(n))))[DAY]
+             for n in (3, 3, 3, 2, 1) for _ in range(5)}
+    assert len(found) == 1                                        # equal coins share a rank, near misses would not
+
+
 def test_the_coins_whose_buyers_push_hardest_rank_highest():
     r = ranked(many())
     assert sorted(r.score, key=r.score.get) == [f"c{i:02d}" for i in range(40)]

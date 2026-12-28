@@ -1,22 +1,28 @@
-"""flow_data.py: every coin's finished days for the "follow the buyers" ranking, read from Binance's public candle
-files and kept in the store, so a restart asks for nothing twice.
+"""flow_data.py: every coin's finished days for the "follow the buyers" ranking, and its funding, read from Binance's
+public files and kept in the store, so a restart asks for nothing twice.
 
 Binance publishes a day's hourly candles the next morning (between 08:12 and 11:03 UTC in December 2026), one small
 file a coin, and a whole month in one file. They say for every coin how many of the dollars traded were spent by
-aggressive buyers, without a key and from any region. Only `update()` touches the network.
+aggressive buyers, without a key and from any region.
+
+The funding Binance charged is published by month only, too late for a ranking. But the premium index it is made from
+comes out by the day, about when the candles do (between 08:20 and 12:53 UTC), and by the minute it gives back the
+real rates almost exactly (flow.day_funding). By the hour it does not: the account made a third as much with that.
+
+Only `update()` and `read_funding()` touch the network.
 """
 from __future__ import annotations
 
 import asyncio
 import tempfile
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
 
 from ctmc.perps import history
-from ctmc.perps.flow import Day, contract, day_rows
+from ctmc.perps.flow import FUNDING_DAYS, Day, contract, day_funding, day_rows
 from ctmc.perps.store import PerpsStore
 
 KEEP_DAYS = 95                # the month that holds the day 60 days back starts at most 90 days back
@@ -33,6 +39,7 @@ def day_number(d: date) -> int:
 class DayArchive:
     def __init__(self, store: PerpsStore, http: httpx.AsyncClient, folder: Path | None = None) -> None:
         self.store, self.http, self.folder = store, http, folder
+        self.funding: dict[str, dict[int, float]] = {}  # Binance's, by coin and finished day, as far as it was read
         self._rows: dict[str, dict[int, Day]] = {}
         self._absent: dict[str, set[int]] = {}          # days Binance has no candles for, never asked for again
 
@@ -56,6 +63,29 @@ class DayArchive:
                 batch = {coin: out[coin] for coin in list(out)[i:i + BATCH]}
                 await self._fill(batch, names, first, day, tmp)
         return {coin for coin in names if day not in self._rows[coin] and day - 1 in self._rows[coin]}
+
+    async def read_funding(self, coins: Iterable[str], day: int) -> set[str]:
+        """Read the funding of `day` and whatever is missing of the days before it that a ranking looks at. Returns the
+        coins that have one of those days but not this one: their file is not out yet. What was read before a
+        HistoryError is kept."""
+        names = {coin: found[0] for coin in coins if (found := contract(coin))}
+        first = day - max(FUNDING_DAYS) + 1
+        for coin in names:
+            if coin not in self.funding:
+                self.funding[coin] = {d: rate for d, rate in self.store.get(_funding_key(coin)) or ()}
+        asked = {coin: [file for d in range(first, day + 1) if d not in self.funding[coin]
+                        for file in history.premium_files(name, "1m", _date(d), _date(d))]
+                 for coin, name in names.items()}
+        asked = {coin: files for coin, files in asked.items() if files}
+        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+            for i in range(0, len(asked), BATCH):
+                paths = await self._fetch({coin: asked[coin] for coin in list(asked)[i:i + BATCH]}, tmp)
+                read = await asyncio.to_thread(lambda: {coin: day_funding(history.read_premium(files))
+                                                        for coin, files in paths.items()})
+                for coin, found in read.items():
+                    self.funding[coin] = {d: rate for d, rate in (self.funding[coin] | found).items() if d >= first}
+                self.store.put_many({_funding_key(coin): sorted(self.funding[coin].items()) for coin in read})
+        return {coin for coin in names if day not in self.funding[coin] and max(self.funding[coin], default=0) >= first}
 
     async def _fetch(self, files: dict[str, list[tuple[str, str]]], tmp: str) -> dict[str, list[Path]]:
         """The files that exist, by coin; a coin without any is left out."""
@@ -103,6 +133,10 @@ class DayArchive:
 
 def _key(coin: str) -> str:
     return f"flow_days:{coin}"
+
+
+def _funding_key(coin: str) -> str:
+    return f"flow_funding:{coin}"
 
 
 def _date(day: int) -> date:
