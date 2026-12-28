@@ -953,13 +953,13 @@ def aged(root: Path, days: float, made: float, **settings) -> list[str]:
 
 
 def test_the_buyers_account_says_what_is_normal_at_its_age(tmp_path):
-    assert aged(tmp_path / "red", 9.4, -87.6)[1:3] == [
-        "So far -$87.60 · today -$165.00", "Normal after 9 days: -$180 to +$330"]
+    assert aged(tmp_path / "red", 10.4, -87.6)[1:3] == [
+        "So far -$87.60 · today -$165.00", "Normal after 10 days: -$190 to +$350"]
     assert aged(tmp_path / "green", 1.0, 40.0)[2] == "Normal after 1 day: -$80 to +$100"
 
 
 def test_the_buyers_account_says_when_it_does_worse_than_normal(tmp_path):
-    assert aged(tmp_path, 9.4, -181.0)[2] == "⚠️ Worse than normal after 9 days (-$180 to +$330)"
+    assert aged(tmp_path, 10.4, -191.0)[2] == "⚠️ Worse than normal after 10 days (-$190 to +$350)"
 
 
 def test_what_is_normal_is_said_only_while_the_replay_can_speak_for_the_account(tmp_path):

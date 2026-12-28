@@ -41,8 +41,8 @@ USUAL_RATE, DRAWN = 0.0001, 0.0005            # its usual rate, and how far at m
 # Nine in ten accounts stood between these two so many days after their start, whatever day of the replay on
 # Hyperliquid's coins they started on (August 2023 to December 2026, at the settings of PERPS_DEFAULTS): the share
 # of the money they started with that was lost or made.
-NORMAL = ((1, -0.03, 0.04), (3, -0.05, 0.07), (7, -0.07, 0.11), (14, -0.07, 0.19), (30, -0.08, 0.35), (60, -0.12, 0.66),
-          (91, -0.05, 0.92), (120, 0.04, 1.35), (182, 0.11, 2.26), (270, 0.25, 3.50), (365, 0.60, 5.81))
+NORMAL = ((1, -0.03, 0.04), (3, -0.05, 0.07), (7, -0.07, 0.11), (14, -0.08, 0.18), (30, -0.09, 0.33), (60, -0.09, 0.59),
+          (91, -0.09, 0.90), (120, -0.06, 1.31), (182, -0.04, 2.01), (270, 0.06, 3.33), (365, 0.34, 5.34))
 
 _NAME = re.compile(r"[A-Za-z0-9]{1,20}")
 _THOUSANDS = re.compile(r"k[A-Z0-9]+")

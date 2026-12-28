@@ -352,10 +352,17 @@ pay the longs. So every day at 15:00 UTC (7 AM Pacific) the bot ranks the 100 mo
 A typical trade lasts eight days, and about half of them win. The results of every test, the bad stretches and the
 falls to expect are in [`setups/README.md`](../setups/README.md).
 
-It reads two public sources without a key: Binance's daily candle files, which say how much aggressive buyers spent
-(a day's files are out the next morning, by about 11:00 UTC), and Hyperliquid's prices, order books and funding. The
-first start reads three months of files; after that it reads one small file a coin and a day. Everything it needs is
-kept in `perps.sqlite`, so a restart carries on where it stood. After the very first ranking it trades at once.
+It reads two public sources without a key:
+
+- **Binance's daily files** decide what it trades. The hourly candles say how much aggressive buyers spent. The premium
+  index by the minute gives the funding: the rates Binance charged come out by the month only, so the bot works them out
+  with Binance's own formula. A day's files are out the next day, all of them by about 13:00 UTC.
+- **Hyperliquid** is where it trades: its prices, its order books, and the funding its trades really pay. The ranking
+  does not use that funding, because it says much less about the days to come than Binance's.
+
+The first start reads three months of candles and a week of premium files; after that it reads two small files a coin
+and a day. Everything it needs is kept in `perps.sqlite`, so a restart carries on where it stood. After the very first
+ranking it trades at once.
 
 In Telegram it says once a day what it traded, and at once when it takes a short's profit, when it cuts a short, when
 the account is liquidated, when a coin is delisted, and when Binance's numbers are three hours late:
@@ -378,7 +385,7 @@ The hourly text has a block with every trade it holds, the best first, each afte
 ```text
 Follow the buyers · equity $2,612.40
 So far +$112.40 · today +$35.00
-Normal after 9 days: -$180 to +$330
+Normal after 10 days: -$190 to +$350
 2 long     +$20  1 short    -$26
 HYPE       +$30  WIF        -$26
 ZEC        -$10
@@ -394,15 +401,15 @@ tests, on Hyperliquid's coins since August 2023 and in the older years 2018 to 2
 
 | `gross` | since August 2023 | 2018 to 2020 |
 |---|---|---|
-| 1 | 18% | 36% |
-| 2 (as set) | 34% | 63% |
-| 3 | 48% | 84% |
+| 1 | 21% | 36% |
+| 2 (as set) | 39% | 63% |
+| 3 | 54% | 84% |
 
 If the numbers stop coming for four days it closes everything and waits. If the account, open trades counted, is
 worth less than $1,000, it gets another $2,500 of paper money, listed as a refill and never as profit.
 
-To replay the account over the past with the bot's own code (Binance's public archive, about 400 MB kept in
-`--data`):
+To replay the account over the past with the bot's own code (the first run reads about 14 GB of small files from
+Binance's public archive and keeps about 400 MB of them in `--data`):
 
 ```sh
 python research/flow_replay.py --data ~/flow-history --out out --gross 2
