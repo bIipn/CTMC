@@ -11,7 +11,7 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 | [06 · Two speeds](06-two-speeds.yaml) | never deployed | `6737811` | none: it never ran | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
-| [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet · [replayed: -$329](#the-vms-days-replayed) | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
+| [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet · [replayed: -$402](#the-vms-days-replayed) | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
 | [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet · [replayed: +$2](#the-vms-days-replayed) | 1,714 trades · -0.21R each · **-$3,857** |
 | [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet · [replayed: -$39](#the-vms-days-replayed) | 279 trades · -0.20R each · **-$655** |
 
@@ -28,8 +28,8 @@ Until the VM's own record is read, this is the nearest thing to it: each setup's
 over the hours it was live on Binance's real 1-minute prices, after costs. **It is a rebuild, not the VM's
 record.** The VM trades Hyperliquid's prices as they stream in, so its own trades differ. Only the `base` book,
 whose trades went to Telegram.
-[Setup 03 and setup 06, replayed on GitHub](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/52154693941)
-(code of commit `7cf1303`).
+[Setup 03 and the books of setup 07, replayed on GitHub](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/52570108780)
+(code of commit `6f37498`).
 
 | Day (Pacific) | Setup | Trades closed | Won | Result |
 |---|---|---|---|---|
@@ -38,13 +38,17 @@ whose trades went to Telegram.
 | Wed Dec 23 | 02, and 03 from 8:32 AM | 22 | 2 | **-$132** |
 | Thu Dec 24 | 03 | 17 | 9 | **+$43** |
 | Fri Dec 25 | 03 | 27 | 7 | **-$169** |
-| Sat Dec 26, until 4 PM | 03 | 23 | 4 | **-$137** |
+| Sat Dec 26 | 03 | 29 | 4 | **-$210** |
+| Sun Dec 27 | 03 | 19 | 2 | **-$93** |
+| Mon Dec 28, until 4 PM | 03 | 16 | 9 | **+$94** |
 
-- **Setup 03 alone:** 78 trades, -0.32R each, **-$329**, of which $67 fees. 22 won, with $8.80 on average; 54 lost,
-  with $9.67 on average. It lost before costs too, and both ways: longs -$153, shorts -$177. 41 trades ran
-  straight into their first stop (-$473).
-- **Setup 06 on the same hours:** short-term book 25 trades, -$25 · 4-hour book 6 trades, all still open, -$26 ·
-  1-hour book 7 trades, 3 still open, -$64. Together **-$115**. It lost less on those days; it did not win.
+- **Setup 03 alone:** 119 trades, -0.28R each, **-$402**, of which $102 fees. 33 won, with $12.46 on average; 82 lost,
+  with $9.92 on average. It lost before costs too, and both ways: longs -$120, shorts -$282. 66 trades ran
+  straight into their first stop (-$728).
+- **The books of setup 07 on the same hours** (setup 06's, unchanged): short-term book 45 trades, -$97 · 4-hour book
+  10 trades, 8 still open, -$50 · 1-hour book 13 trades, 5 still open, -$121. Together **-$268**. The short-term
+  trades lost less than setup 03's; none of the three won. Setup 07's new account is not in these numbers.
+- Binance left out the prices of TRUMP for December 28, so no setup trades it on that day.
 - Trades still open when a stretch ends are counted at the last price.
 
 ## What each setup did
