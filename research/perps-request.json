@@ -1,11 +1,11 @@
 {
  "note": "Editing this file on the branch starts .github/workflows/perps-research.yml (paper only, public data only).",
  "jobs": [
-  "flow-replay"
+  "backtest"
  ],
  "symbols": "BTC,ETH,SOL,DOGE,kPEPE,WIF,FARTCOIN,TRUMP,HYPE,ZEC,XRP,NEAR,PUMP,ENA,ONDO,WLD",
  "start": "2026-12-23T16:32",
- "end": "2026-12-27",
+ "end": "2026-12-29",
  "sweep_spans": [
   "2025-08-01:2026-04-01",
   "2026-04-01:2026-12-01"
@@ -21,7 +21,7 @@
   }
  },
  "hl_minutes": 0,
- "attempt": 26,
+ "attempt": 27,
  "replay": {
   "last": "2026-12-26",
   "gross": [
