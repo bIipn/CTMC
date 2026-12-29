@@ -1,0 +1,275 @@
+Backtest done in 611 s (paper only). Report: out/report/summary.json, out/report/report.md, out/report/equity.png, out/report/journal.md
+book         positions  exp R   net         liq  verdict
+-----------  ---------  ------  ----------  ---  -----------------
+base         119        -0.28R  -$402.30    0    judged
+loose        138        -0.24R  -$394.90    0    judged
+score70      42         -0.12R  -$87.63     0    too early to tell
+score80      4          -0.77R  -$32.43     0    too early to tell
+confirm      103        -0.21R  -$270.88    0    judged
+stop5m       357        -0.59R  -$1,291.37  0    judged
+retest       102        -0.32R  -$409.99    0    judged
+no_be        115        -0.32R  -$453.88    0    judged
+quick        124        -0.17R  -$305.50    0    judged
+ride         119        -0.28R  -$402.30    0    judged
+fixed10      90         -0.51R  -$523.79    0    too early to tell
+conviction   90         -0.17R  -$111.76    0    too early to tell
+scale        119        -0.20R  -$317.34    0    judged
+flat_events  119        -0.28R  -$402.30    0    judged
+night        29         -0.39R  -$100.89    0    too early to tell
+swing        10         -0.27R  -$49.71     0    too early to tell
+swing1h      13         -0.54R  -$121.15    0    too early to tell
+
+How the losers ended (positions closed at a loss)
+base: 82 losers of 119 positions · stop hit 74 (avg -0.97R) · liquidated 0 (avg n/a) · other 8 (end_of_data 1, time 7)
+  BTC: 8 · stop hit 8 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 6 · stop hit 5 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  FARTCOIN: 5 · stop hit 5 · liquidated 0 · other 0
+  HYPE: 8 · stop hit 7 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 4 · stop hit 4 · liquidated 0 · other 0
+  PUMP: 5 · stop hit 4 · liquidated 0 · other 1
+  SOL: 4 · stop hit 4 · liquidated 0 · other 0
+  TRUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 7 · stop hit 6 · liquidated 0 · other 1
+  XRP: 5 · stop hit 4 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 6 · stop hit 6 · liquidated 0 · other 0
+loose: 88 losers of 138 positions · stop hit 78 (avg -0.98R) · liquidated 0 (avg n/a) · other 10 (end_of_data 4, time 6)
+  BTC: 9 · stop hit 9 · liquidated 0 · other 0
+  DOGE: 4 · stop hit 3 · liquidated 0 · other 1
+  ENA: 3 · stop hit 1 · liquidated 0 · other 2
+  ETH: 1 · stop hit 1 · liquidated 0 · other 0
+  FARTCOIN: 4 · stop hit 4 · liquidated 0 · other 0
+  HYPE: 4 · stop hit 3 · liquidated 0 · other 1
+  NEAR: 9 · stop hit 9 · liquidated 0 · other 0
+  ONDO: 3 · stop hit 3 · liquidated 0 · other 0
+  PUMP: 8 · stop hit 8 · liquidated 0 · other 0
+  SOL: 10 · stop hit 10 · liquidated 0 · other 0
+  TRUMP: 6 · stop hit 5 · liquidated 0 · other 1
+  WIF: 3 · stop hit 3 · liquidated 0 · other 0
+  WLD: 7 · stop hit 7 · liquidated 0 · other 0
+  XRP: 6 · stop hit 4 · liquidated 0 · other 2
+  ZEC: 7 · stop hit 5 · liquidated 0 · other 2
+  kPEPE: 4 · stop hit 3 · liquidated 0 · other 1
+score70: 23 losers of 42 positions · stop hit 22 (avg -0.92R) · liquidated 0 (avg n/a) · other 1 (end_of_data 1)
+  BTC: 2 · stop hit 2 · liquidated 0 · other 0
+  DOGE: 2 · stop hit 2 · liquidated 0 · other 0
+  ENA: 1 · stop hit 1 · liquidated 0 · other 0
+  ETH: 3 · stop hit 3 · liquidated 0 · other 0
+  HYPE: 3 · stop hit 3 · liquidated 0 · other 0
+  NEAR: 2 · stop hit 2 · liquidated 0 · other 0
+  ONDO: 1 · stop hit 1 · liquidated 0 · other 0
+  PUMP: 2 · stop hit 2 · liquidated 0 · other 0
+  SOL: 1 · stop hit 1 · liquidated 0 · other 0
+  TRUMP: 2 · stop hit 1 · liquidated 0 · other 1
+  WLD: 3 · stop hit 3 · liquidated 0 · other 0
+  XRP: 1 · stop hit 1 · liquidated 0 · other 0
+score80: 4 losers of 4 positions · stop hit 4 (avg -0.77R) · liquidated 0 (avg n/a) · other 0
+  DOGE: 1 · stop hit 1 · liquidated 0 · other 0
+  ENA: 1 · stop hit 1 · liquidated 0 · other 0
+  HYPE: 1 · stop hit 1 · liquidated 0 · other 0
+  NEAR: 1 · stop hit 1 · liquidated 0 · other 0
+confirm: 64 losers of 103 positions · stop hit 57 (avg -0.97R) · liquidated 0 (avg n/a) · other 7 (end_of_data 1, time 6)
+  BTC: 4 · stop hit 4 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 5 · stop hit 4 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  FARTCOIN: 4 · stop hit 4 · liquidated 0 · other 0
+  HYPE: 6 · stop hit 5 · liquidated 0 · other 1
+  NEAR: 4 · stop hit 4 · liquidated 0 · other 0
+  ONDO: 3 · stop hit 3 · liquidated 0 · other 0
+  PUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  SOL: 4 · stop hit 4 · liquidated 0 · other 0
+  TRUMP: 3 · stop hit 2 · liquidated 0 · other 1
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 6 · stop hit 5 · liquidated 0 · other 1
+  XRP: 2 · stop hit 1 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 4 · liquidated 0 · other 0
+  kPEPE: 5 · stop hit 5 · liquidated 0 · other 0
+stop5m: 307 losers of 357 positions · stop hit 306 (avg -1.00R) · liquidated 0 (avg n/a) · other 1 (time 1)
+  BTC: 21 · stop hit 21 · liquidated 0 · other 0
+  DOGE: 12 · stop hit 12 · liquidated 0 · other 0
+  ENA: 24 · stop hit 24 · liquidated 0 · other 0
+  ETH: 18 · stop hit 18 · liquidated 0 · other 0
+  FARTCOIN: 20 · stop hit 20 · liquidated 0 · other 0
+  HYPE: 24 · stop hit 24 · liquidated 0 · other 0
+  NEAR: 18 · stop hit 18 · liquidated 0 · other 0
+  ONDO: 21 · stop hit 21 · liquidated 0 · other 0
+  PUMP: 13 · stop hit 13 · liquidated 0 · other 0
+  SOL: 21 · stop hit 21 · liquidated 0 · other 0
+  TRUMP: 18 · stop hit 18 · liquidated 0 · other 0
+  WIF: 16 · stop hit 16 · liquidated 0 · other 0
+  WLD: 20 · stop hit 20 · liquidated 0 · other 0
+  XRP: 18 · stop hit 17 · liquidated 0 · other 1
+  ZEC: 18 · stop hit 18 · liquidated 0 · other 0
+  kPEPE: 25 · stop hit 25 · liquidated 0 · other 0
+retest: 74 losers of 102 positions · stop hit 69 (avg -0.97R) · liquidated 0 (avg n/a) · other 5 (end_of_data 1, time 4)
+  BTC: 6 · stop hit 6 · liquidated 0 · other 0
+  DOGE: 3 · stop hit 2 · liquidated 0 · other 1
+  ENA: 7 · stop hit 7 · liquidated 0 · other 0
+  ETH: 3 · stop hit 3 · liquidated 0 · other 0
+  FARTCOIN: 4 · stop hit 4 · liquidated 0 · other 0
+  HYPE: 7 · stop hit 6 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 5 · stop hit 5 · liquidated 0 · other 0
+  PUMP: 3 · stop hit 3 · liquidated 0 · other 0
+  SOL: 5 · stop hit 5 · liquidated 0 · other 0
+  TRUMP: 6 · stop hit 5 · liquidated 0 · other 1
+  WLD: 6 · stop hit 5 · liquidated 0 · other 1
+  XRP: 3 · stop hit 3 · liquidated 0 · other 0
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 6 · stop hit 6 · liquidated 0 · other 0
+no_be: 86 losers of 115 positions · stop hit 78 (avg -0.94R) · liquidated 0 (avg n/a) · other 8 (end_of_data 1, time 7)
+  BTC: 8 · stop hit 8 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 7 · stop hit 6 · liquidated 0 · other 1
+  ETH: 6 · stop hit 6 · liquidated 0 · other 0
+  FARTCOIN: 4 · stop hit 4 · liquidated 0 · other 0
+  HYPE: 8 · stop hit 7 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 4 · stop hit 4 · liquidated 0 · other 0
+  PUMP: 5 · stop hit 4 · liquidated 0 · other 1
+  SOL: 5 · stop hit 5 · liquidated 0 · other 0
+  TRUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  WIF: 2 · stop hit 2 · liquidated 0 · other 0
+  WLD: 6 · stop hit 5 · liquidated 0 · other 1
+  XRP: 5 · stop hit 4 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 7 · stop hit 7 · liquidated 0 · other 0
+quick: 84 losers of 124 positions · stop hit 77 (avg -0.98R) · liquidated 0 (avg n/a) · other 7 (time 7)
+  BTC: 8 · stop hit 8 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 7 · stop hit 6 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  FARTCOIN: 5 · stop hit 5 · liquidated 0 · other 0
+  HYPE: 8 · stop hit 7 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 5 · stop hit 5 · liquidated 0 · other 0
+  PUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  SOL: 6 · stop hit 6 · liquidated 0 · other 0
+  TRUMP: 3 · stop hit 3 · liquidated 0 · other 0
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 7 · stop hit 6 · liquidated 0 · other 1
+  XRP: 5 · stop hit 4 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 6 · stop hit 6 · liquidated 0 · other 0
+ride: 82 losers of 119 positions · stop hit 74 (avg -0.97R) · liquidated 0 (avg n/a) · other 8 (end_of_data 1, time 7)
+  BTC: 8 · stop hit 8 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 6 · stop hit 5 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  FARTCOIN: 5 · stop hit 5 · liquidated 0 · other 0
+  HYPE: 8 · stop hit 7 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 4 · stop hit 4 · liquidated 0 · other 0
+  PUMP: 5 · stop hit 4 · liquidated 0 · other 1
+  SOL: 4 · stop hit 4 · liquidated 0 · other 0
+  TRUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 7 · stop hit 6 · liquidated 0 · other 1
+  XRP: 5 · stop hit 4 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 6 · stop hit 6 · liquidated 0 · other 0
+fixed10: 67 losers of 90 positions · stop hit 62 (avg -1.01R) · liquidated 0 (avg n/a) · other 5 (time 5)
+  BTC: 8 · stop hit 8 · liquidated 0 · other 0
+  DOGE: 4 · stop hit 3 · liquidated 0 · other 1
+  ENA: 6 · stop hit 5 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  HYPE: 8 · stop hit 7 · liquidated 0 · other 1
+  NEAR: 7 · stop hit 7 · liquidated 0 · other 0
+  ONDO: 3 · stop hit 3 · liquidated 0 · other 0
+  PUMP: 4 · stop hit 4 · liquidated 0 · other 0
+  SOL: 6 · stop hit 6 · liquidated 0 · other 0
+  TRUMP: 3 · stop hit 3 · liquidated 0 · other 0
+  WLD: 3 · stop hit 3 · liquidated 0 · other 0
+  XRP: 4 · stop hit 3 · liquidated 0 · other 1
+  ZEC: 1 · stop hit 0 · liquidated 0 · other 1
+  kPEPE: 6 · stop hit 6 · liquidated 0 · other 0
+conviction: 55 losers of 90 positions · stop hit 51 (avg -0.94R) · liquidated 0 (avg n/a) · other 4 (end_of_data 1, time 3)
+  BTC: 4 · stop hit 4 · liquidated 0 · other 0
+  DOGE: 4 · stop hit 3 · liquidated 0 · other 1
+  ENA: 4 · stop hit 4 · liquidated 0 · other 0
+  ETH: 3 · stop hit 3 · liquidated 0 · other 0
+  FARTCOIN: 3 · stop hit 3 · liquidated 0 · other 0
+  HYPE: 5 · stop hit 5 · liquidated 0 · other 0
+  NEAR: 3 · stop hit 3 · liquidated 0 · other 0
+  ONDO: 3 · stop hit 3 · liquidated 0 · other 0
+  PUMP: 3 · stop hit 3 · liquidated 0 · other 0
+  SOL: 5 · stop hit 5 · liquidated 0 · other 0
+  TRUMP: 3 · stop hit 2 · liquidated 0 · other 1
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 6 · stop hit 6 · liquidated 0 · other 0
+  XRP: 3 · stop hit 2 · liquidated 0 · other 1
+  ZEC: 3 · stop hit 2 · liquidated 0 · other 1
+  kPEPE: 2 · stop hit 2 · liquidated 0 · other 0
+scale: 75 losers of 119 positions · stop hit 67 (avg -0.95R) · liquidated 0 (avg n/a) · other 8 (end_of_data 1, time 7)
+  BTC: 7 · stop hit 7 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 6 · stop hit 5 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  FARTCOIN: 4 · stop hit 4 · liquidated 0 · other 0
+  HYPE: 7 · stop hit 6 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 3 · stop hit 3 · liquidated 0 · other 0
+  PUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  SOL: 4 · stop hit 4 · liquidated 0 · other 0
+  TRUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 5 · stop hit 4 · liquidated 0 · other 1
+  XRP: 6 · stop hit 5 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 5 · stop hit 5 · liquidated 0 · other 0
+flat_events: 82 losers of 119 positions · stop hit 74 (avg -0.97R) · liquidated 0 (avg n/a) · other 8 (end_of_data 1, time 7)
+  BTC: 8 · stop hit 8 · liquidated 0 · other 0
+  DOGE: 5 · stop hit 4 · liquidated 0 · other 1
+  ENA: 6 · stop hit 5 · liquidated 0 · other 1
+  ETH: 4 · stop hit 4 · liquidated 0 · other 0
+  FARTCOIN: 5 · stop hit 5 · liquidated 0 · other 0
+  HYPE: 8 · stop hit 7 · liquidated 0 · other 1
+  NEAR: 6 · stop hit 6 · liquidated 0 · other 0
+  ONDO: 4 · stop hit 4 · liquidated 0 · other 0
+  PUMP: 5 · stop hit 4 · liquidated 0 · other 1
+  SOL: 4 · stop hit 4 · liquidated 0 · other 0
+  TRUMP: 4 · stop hit 3 · liquidated 0 · other 1
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 7 · stop hit 6 · liquidated 0 · other 1
+  XRP: 5 · stop hit 4 · liquidated 0 · other 1
+  ZEC: 4 · stop hit 3 · liquidated 0 · other 1
+  kPEPE: 6 · stop hit 6 · liquidated 0 · other 0
+night: 21 losers of 29 positions · stop hit 21 (avg -0.96R) · liquidated 0 (avg n/a) · other 0
+  BTC: 2 · stop hit 2 · liquidated 0 · other 0
+  DOGE: 1 · stop hit 1 · liquidated 0 · other 0
+  ENA: 1 · stop hit 1 · liquidated 0 · other 0
+  HYPE: 1 · stop hit 1 · liquidated 0 · other 0
+  NEAR: 2 · stop hit 2 · liquidated 0 · other 0
+  ONDO: 1 · stop hit 1 · liquidated 0 · other 0
+  PUMP: 1 · stop hit 1 · liquidated 0 · other 0
+  SOL: 3 · stop hit 3 · liquidated 0 · other 0
+  TRUMP: 2 · stop hit 2 · liquidated 0 · other 0
+  WIF: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 2 · stop hit 2 · liquidated 0 · other 0
+  XRP: 3 · stop hit 3 · liquidated 0 · other 0
+  ZEC: 1 · stop hit 1 · liquidated 0 · other 0
+swing: 8 losers of 10 positions · stop hit 2 (avg -1.00R) · liquidated 0 (avg n/a) · other 6 (end_of_data 6)
+  BTC: 1 · stop hit 0 · liquidated 0 · other 1
+  DOGE: 1 · stop hit 0 · liquidated 0 · other 1
+  ETH: 1 · stop hit 0 · liquidated 0 · other 1
+  HYPE: 1 · stop hit 0 · liquidated 0 · other 1
+  NEAR: 1 · stop hit 0 · liquidated 0 · other 1
+  ONDO: 1 · stop hit 0 · liquidated 0 · other 1
+  TRUMP: 1 · stop hit 1 · liquidated 0 · other 0
+  XRP: 1 · stop hit 1 · liquidated 0 · other 0
+swing1h: 11 losers of 13 positions · stop hit 8 (avg -1.01R) · liquidated 0 (avg n/a) · other 3 (end_of_data 3)
+  BTC: 1 · stop hit 1 · liquidated 0 · other 0
+  ENA: 1 · stop hit 1 · liquidated 0 · other 0
+  ETH: 1 · stop hit 1 · liquidated 0 · other 0
+  HYPE: 1 · stop hit 1 · liquidated 0 · other 0
+  NEAR: 1 · stop hit 1 · liquidated 0 · other 0
+  ONDO: 1 · stop hit 0 · liquidated 0 · other 1
+  TRUMP: 1 · stop hit 1 · liquidated 0 · other 0
+  WLD: 1 · stop hit 0 · liquidated 0 · other 1
+  XRP: 1 · stop hit 1 · liquidated 0 · other 0
+  kPEPE: 2 · stop hit 1 · liquidated 0 · other 1
