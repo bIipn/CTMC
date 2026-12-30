@@ -44,6 +44,21 @@ nothing; if it fails, the deploy still stands. The log is public, like the repos
 The bot trades from then on. The workflow stays yellow a little longer: its last job looks in every five minutes until
 the "follow the buyers" account holds trades, about 20 minutes after its first start, and prints them.
 
+### When GitHub has no machine for the workflow
+
+If the run stays on "Queued" and no job starts, the same deploy can be done by hand on the VM. In the Azure portal open
+the VM, **Run command**, **RunShellScript**, paste this one line with the commit to deploy (all 40 characters, from the
+branch's list of commits), and press **Run**:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bIipn/CTMC/claude/gallant-fermat-i6tcmn/deploy/manual-deploy.sh | sh -s -- <commit>
+```
+
+A few minutes later the output ends with `DONE: commit ... is running.` The script, [manual-deploy.sh](manual-deploy.sh),
+builds the image on the VM from the public code and restarts the services the way the workflow does. It touches no
+secret and runs no tests, so deploy only a commit whose tests have passed. If it stops with `FAILED`, it says whether
+anything on the VM was changed. A run of the workflow that starts later deploys again over it, which is harmless.
+
 ## Day to day
 
 ```sh
