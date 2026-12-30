@@ -7,27 +7,57 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **07 · Follow the buyers** | not deployed yet | `064d2e1` | not started | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
+| **07 · Follow the buyers** | 2026-12-30 21:59 to next deploy | `8af4d19` | started, nothing closed yet | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
 | [06 · Two speeds](06-two-speeds.yaml) | never deployed | `6737811` | none: it never ran | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
-| [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to next deploy | `0a4b744` | not recorded yet · [replayed: -$402](#the-vms-days-replayed) | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
-| [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | not recorded yet · [replayed: +$2](#the-vms-days-replayed) | 1,714 trades · -0.21R each · **-$3,857** |
-| [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | not recorded yet · [replayed: -$39](#the-vms-days-replayed) | 279 trades · -0.20R each · **-$655** |
+| [03 · Room to run](03-room-to-run.yaml) | 2026-12-23 16:32 to 2026-12-30 21:59 | `0a4b744` | 165 trades · -0.34R each · **-$580** · [day by day](#the-vms-own-record) | 1,311 trades · -0.09R each · **-$1,361** (16 coins) |
+| [02 · One-minute](02-one-minute.yaml) | 2026-12-22 16:48 to 2026-12-23 16:32 | `7e66ba2` | with 01: 35 trades · **-$217** · [day by day](#the-vms-own-record) | 1,714 trades · -0.21R each · **-$3,857** |
+| [01 · Five-minute](01-five-minute.yaml) | 2026-12-21 14:47 to 2026-12-22 16:48 | `1649022`, `fd25d32` | see 02: the VM's record does not split the two | 279 trades · -0.20R each · **-$655** |
 
-Live and backtest results are never mixed. "Not recorded yet" means nobody has read the VM's own record into this
-page. R is the amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
+Live and backtest results are never mixed. A live result is the VM's own record, read from a deploy's log. R is the
+amount a trade risks; -0.20R means it lost a fifth of its risk on average, after fees. "To next
 deploy" becomes a time once the next setup is on the VM. Results are for the `base` book; the long-hold books
 (`swing` from setup 05 on, `swing1h` from setup 06 on) and the buyers' account (`flow`, from setup 07 on) each have
 their own money and their own result, kept apart.
 Setups 01 and 02 traded 8 coins. Setups 04, 05 and 06 were each replaced by the next one before they reached the VM.
 
+## The VM's own record
+
+What the bot on the VM itself wrote down, printed by the deploy of 2026-12-30
+([its log](https://github.com/bIipn/CTMC/actions/runs/52804351712), step *Print the VM's paper results*). The
+`base` book, whose trades went to Telegram, after costs.
+
+| Day (Pacific) | Setup | Trades closed | Won | Result | Account at the end of the day |
+|---|---|---|---|---|---|
+| Mon Dec 21 | 01 | 3 | 0 | **-$27** | $973 |
+| Tue Dec 22 | 01, and 02 from 8:48 AM | 20 | 3 | **-$100** | $879 |
+| Wed Dec 23 | 02, and 03 from 8:32 AM | 28 | 3 | **-$180** | $1,737, with $1,000 of paper money added |
+| Thu Dec 24 | 03 | 22 | 10 | **+$26** | $1,728 |
+| Fri Dec 25 | 03 | 28 | 4 | **-$239** | $1,505 |
+| Sat Dec 26 | 03 | 23 | 2 | **-$144** | $1,345 |
+| Sun Dec 27 | 03 | 17 | 3 | **-$80** | $1,368 |
+| Mon Dec 28 | 03 | 21 | 9 | **-$36** | $1,309 |
+| Tue Dec 29 | 03 | 19 | 11 | **+$55** | $1,296 |
+| Wed Dec 30, until 1:59 PM | 03 | 19 | 6 | **-$72** | $1,202 |
+| All | | 200 | 51 | **-$797** | |
+
+- **All setups together:** 200 trades, -0.39R each, **-$797**. Two days of ten closed their trades with a gain, and
+  one day of eleven ended with the account higher than it began, open trades counted.
+- **Setup 03 alone** (Dec 23, 8:32 AM, to Dec 30, 1:59 PM): 165 trades, 48 won, -0.34R each (95% range -0.51R to
+  -0.14R), **-$580**, largest fall $677. Of its 110 losers, 101 ended on the stop.
+- **Setups 01 and 02 together:** 35 trades, **-$217**. The record does not split Tuesday between the two.
+- **Every short-term book lost in setup 03's week.** The other 14 take the same signals with one rule changed, each
+  in its own paper account: from -$12 (`score80`, only 4 trades) to -$1,695 (`stop5m`, 440 trades, 12% won). The
+  least bad with 100 trades or more were `conviction` (-$164) and `loose` (-$255).
+- **Against the replay below:** for setup 03 the replay said -0.28R a trade over 119 trades; the VM made -0.34R a
+  trade over 165. A little worse, and inside what chance explains.
+
 ## The VM's days, replayed
 
-Until the VM's own record is read, this is the nearest thing to it: each setup's own code and settings, run again
-over the hours it was live on Binance's real 1-minute prices, after costs. **It is a rebuild, not the VM's
-record.** The VM trades Hyperliquid's prices as they stream in, so its own trades differ. Only the `base` book,
-whose trades went to Telegram.
+Made before the VM's own record could be read: each setup's own code and settings, run again over the hours it was
+live on Binance's real 1-minute prices, after costs. **It is a rebuild, not the VM's record.** The VM trades
+Hyperliquid's prices as they stream in, so its own trades differ. Only the `base` book.
 [Setup 03 and the books of setup 07, replayed on GitHub](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/52570108780)
 (code of commit `6f37498`).
 
