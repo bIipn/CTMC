@@ -686,6 +686,21 @@ def test_a_whole_desk_run_follows_open_books_and_a_book_asked_for_by_name_trades
     assert [t.opened_at for t in alone.trades["base"]] == [t.opened_at for t in desk.trades["loose"]]
 
 
+def test_a_book_that_follows_another_trades_in_a_backtest_only_where_that_book_holds(tmp_path, scripted):
+    scripted.FIRE = {START + STEP: ("BTC",), START + 3 * STEP: ("BTC",)}      # two long setups, ten minutes apart
+    write_history(tmp_path, symbols=("BTC",))
+    data = load_data(tmp_path, ("BTC",), START, END, WARMUP)
+    free = Backtester(perps_section_config({"symbols": ["BTC"]}), data, books=["base", "loose"]).run()
+    pcfg = perps_section_config({"symbols": ["BTC"], "guides": {"base": "loose"}})
+    led = Backtester(pcfg, data, books=["base", "loose"]).run()
+    (first,) = free.trades["base"]                               # on its own: in at the first setup
+    (later,) = led.trades["base"]                                # following loose: only once loose is long
+    assert first.opened_at < START + 3 * STEP <= later.opened_at
+    assert [t.opened_at for t in led.trades["loose"]] == [t.opened_at for t in free.trades["loose"]]
+    with pytest.raises(ValueError, match="base follows loose, which is not among the books that run"):
+        Backtester(pcfg, data, books=["base"]).run()
+
+
 def test_a_missing_first_1m_file_of_a_listed_symbol_is_a_gap_not_a_listing(tmp_path):
     """BTC has years of seeded history, so its absent 1m file of the seam day is missing data, not "not
     listed yet": the report must list it as a gap and never claim BTC's history starts after it."""

@@ -171,3 +171,26 @@ def test_the_hourly_message_lists_the_biggest_movers_only(monkeypatch):
     monkeypatch.setattr(desk, "_market_row", lambda ctx, sym: rows[sym])
     lines = desk._short_market(SimpleNamespace(pcfg={"symbols": coins})).split("\n")
     assert [x.split()[0] for x in lines[1:]] == coins[-8:]
+
+
+def test_a_book_that_follows_another_goes_back_in_only_while_that_book_still_holds_the_side():
+    pcfg = perps_section_config({"risk": RISK, "guides": {"base": "ride"}})
+    built = B.mk_setup(kind="reentry")
+
+    def stopped_follower():
+        base, ride = (B.Book(B.variant_config(pcfg, name), pcfg, store=B.FakeStore(), clock=lambda: 0.0)
+                      for name in ("base", "ride"))
+        B.book_module.link_guides([base, ride], pcfg)
+        B.open_long(ride)                                   # the book that is followed is long BTC
+        stopped(base)                                       # base went long with it and was stopped out
+        return base, ride
+
+    def again(base):
+        return decide_all([base], [], {"BTC": B.mk_snap(ts=LATER)}, LATER, ["BTC"], reenter=lambda snap, *a: built)
+
+    base, ride = stopped_follower()
+    assert again(base) == [] and base.pending["BTC"].setup.kind == "reentry"
+    base, ride = stopped_follower()
+    ride.close("BTC", 99_000.0, B.NOW + 300, "manual")      # the followed book is out: nothing to go back into
+    (d,) = again(base)
+    assert (d.code, d.reason) == ("guide", "the ride book holds no BTC trade") and not base.pending

@@ -50,7 +50,7 @@ from pathlib import Path
 
 from ctmc.perps import history, stats
 from ctmc.perps.bars import BarStore, align, resample, tf_end
-from ctmc.perps.book import Book, ShadowBook
+from ctmc.perps.book import Book, ShadowBook, link_guides
 from ctmc.perps.config import variant_config
 from ctmc.perps.events import EventCalendar, load_calendar
 from ctmc.perps.features import InputState, readiness
@@ -492,6 +492,7 @@ class Backtester:
         self._now = float(self.seam)
         clock = lambda: self._now                                          # noqa: E731
         books = [Book(variant_config(pcfg, name), pcfg, store=None, clock=clock) for name in self.book_names]
+        link_guides(books, pcfg)
         shadow = ShadowBook(pcfg, books)
         store = BarStore(self.symbols, venue=venue)
         vb = pcfg["volume_baseline"]

@@ -4,6 +4,8 @@ live code on one book alone, and shown beside the shipped settings, after all co
 A candidate runs the base book, or the book it names with `book:` beside its settings (`book` is not a setting).
 Each run's closed trades are saved as trades-<candidate>-<first day>.json beside sweep.json, each with what its
 entry was decided on (`signals`: the parts of the score, the setup's features, the stop and the dollars of one R).
+A book that follows another (`guides`) runs with that book beside it, each on its own money; the followed book's
+trades are saved as guide-<candidate>-<first day>.json. That book starts each span without trades.
 
 Pick on one period and confirm the pick on another (the two spans of --spans); a setting that only wins on the
 span it was picked on is luck.
@@ -97,13 +99,18 @@ def one(job: tuple) -> dict:
     pcfg = dict(perps_section_config(section))
     pcfg["symbols"] = symbols or pcfg["symbols"]
     data = load_data(Path(data_dir), pcfg["symbols"], start, end, int(pcfg["backtest"]["warmup_days"]))
-    run = Entered(pcfg, data, books=[book])
+    guide = pcfg["guides"].get(book)                 # the book this one follows runs beside it, or it could not trade
+    run = Entered(pcfg, data, books=[book] + ([guide] if guide else []))
     res = run.run()
     s = res.summary[book]
     if out:
         Path(out).mkdir(parents=True, exist_ok=True)
-        (Path(out) / f"trades-{name}-{span.split(':')[0]}.json").write_text(
+        first = span.split(":")[0]
+        (Path(out) / f"trades-{name}-{first}.json").write_text(
             json.dumps(trade_rows(res.trades[book], run.entered), indent=1, default=str), encoding="utf-8")
+        if guide:
+            (Path(out) / f"guide-{name}-{first}.json").write_text(
+                json.dumps(trade_rows(res.trades[guide], run.entered), indent=1, default=str), encoding="utf-8")
     return {"span": span, "name": name, "book": book, "seconds": round(time.monotonic() - t0),
             **{k: s.get(k) for k in KEEP}}
 

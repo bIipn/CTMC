@@ -87,7 +87,7 @@ from ctmc.perps.signals import passes_variant
 if TYPE_CHECKING:
     from ctmc.perps.store import PerpsStore
 
-__all__ = ["Book", "FillResult", "ShadowBook", "decide_all"]
+__all__ = ["Book", "FillResult", "ShadowBook", "decide_all", "link_guides"]
 
 log = logging.getLogger(__name__)
 
@@ -281,6 +281,8 @@ class Book:
         self.name: str = vcfg["name"]
         listed = pcfg.get("open_books")
         self.opens: bool = listed is None or self.name in listed     # False: it only finishes the trades it holds
+        self._follows: str | None = (pcfg.get("guides") or {}).get(self.name)    # the book this one follows
+        self._guide: Book | None = None                              # that book, once link_guides has run
         self._strategy: dict = vcfg["strategy"]
         self._risk: dict = vcfg["risk"]
         self._exits_cfg: dict = vcfg["exits"]
@@ -568,13 +570,29 @@ class Book:
 
     # ------------------------------------------------------------------------------- internals
 
+    def _off_guide(self, setup: Setup) -> Reject | None:
+        """A book that follows another (perps.guides) takes a setup only on the side that book holds in the
+        coin right now: an open trade, not one still waiting for its fill. None: it follows none, or the
+        setup is on that side. A guide that was never linked refuses everything rather than letting this
+        book trade as if it followed none."""
+        if self._follows is None:
+            return None
+        if self._guide is None:
+            return Reject("guide", f"the {self._follows} book is not running")
+        held = self._guide.broker.positions.get(setup.symbol)
+        if held is None:
+            return Reject("guide", f"the {self._follows} book holds no {setup.symbol} trade")
+        if held.side != setup.side:
+            return Reject("guide", f"the {self._follows} book is {held.side} {setup.symbol}, not {setup.side}")
+        return None
+
     def _assess(self, setup: Setup, snap: Snapshot) -> tuple[Reject | None, Plan | None]:
         """The book's verdict on a setup at the decision, and the plan it would trade: passes_variant, the
         price, the stop widened to the floor from the price (unknown: `stop`), the room from a widened
         stop, plan_trade sized from that same price. The first failure is the verdict. The plan comes back
         whenever plan_trade gives one, so the shadow run can record it even for a book whose filter refused
         the setup."""
-        refused = passes_variant(setup, snap, self._strategy, self._tz)
+        refused = passes_variant(setup, snap, self._strategy, self._tz) or self._off_guide(setup)
         price = _pos(snap.price)
         if price is None:
             return refused or Reject("price_unknown", _PRICE_UNKNOWN), None
@@ -881,6 +899,21 @@ class Book:
                     self._store.update_trade_meta(trade.id, trade.piece, {"post_exit_mfe_r": value})
             if t + 60 >= tr.until:                    # the last bar of the window
                 del self._trackers[key]
+
+
+def link_guides(books: Sequence[Book], pcfg: dict) -> None:
+    """Hand every book that follows another (perps.guides) the book it follows, from the books that run
+    together. The engine and the backtester call this once they have built their books. A guide that is
+    not among them is an error: its follower could never trade."""
+    by_name = {book.name: book for book in books}
+    for book in books:
+        if book._follows is None:
+            continue
+        guide = by_name.get(book._follows)
+        if guide is None:
+            raise ValueError(f"book {book.name} follows {book._follows}, which is not among the books that run "
+                             f"({', '.join(sorted(by_name))})")
+        book._guide = guide
 
 
 def decide_all(books: Sequence[Book], setups: Sequence[Setup], snaps: Mapping[str, Snapshot],

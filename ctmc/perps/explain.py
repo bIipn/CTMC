@@ -64,6 +64,7 @@ CODE_MEANINGS: dict[str, str] = {
     "confirm": "taker flow or participation did not confirm",
     "volume": "volume was below this book's minimum",
     "hours": "outside this book's trading hours",
+    "guide": "the book this one follows held no trade on that side of the coin",
     "stop": "the stop could not be placed or was too tight",
     "band": "the score was below the lowest risk band",
     "leverage": "no allowed leverage fits",

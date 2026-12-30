@@ -52,6 +52,8 @@ PERPS_DEFAULTS: dict = {
     "setup": "",                                # the name of these settings (setups/README.md), shown in every report
     "open_books": None,                         # the books that may open trades; None = every book. A book left out
                                                 # finishes the trades it holds and opens nothing new
+    "guides": {},                               # book -> the book it follows: it takes a setup only on the side that
+                                                # book holds in the coin (e.g. base: swing). {} = no book follows another
     # "Follow the buyers" (flow.py): a paper account of its own beside the books, traded once a day.
     "flow": {
         "enabled": False,
@@ -303,7 +305,7 @@ _SECTIONS = ("risk", "strategy", "exits")
 FREE_MAPS: frozenset[tuple[str, ...]] = frozenset({
     ("strategy", "leaders"), ("strategy", "trend_weights"), ("strategy", "trend_ema"), ("strategy", "allowed_regimes"),
     ("strategy", "liq_climax_floor_usd"), ("strategy", "tick"), ("strategy", "weights"),
-    ("events", "windows_min"), ("max_leverage",), ("maintenance_margin",),
+    ("events", "windows_min"), ("max_leverage",), ("maintenance_margin",), ("guides",),
     ("report", "meme_watchlist"), ("polymarket", "groups"),
 })
 
@@ -461,6 +463,16 @@ def _subset(values, name: str, allowed, nonempty: bool = False) -> None:
     bad = [v for v in values if not isinstance(v, str) or v not in allowed]     # a nested list is no value
     if bad or len(set(values)) != len(values):
         raise ValueError(f"perps setting {name} must hold distinct values from {sorted(allowed)}, got {values!r}")
+
+
+def _check_guides(guides, books) -> None:
+    """guides maps a book to the book it follows. Both are kept books, no book follows itself, and a book that
+    is followed follows none: one step only, so it never matters in which order the books decide."""
+    if not (isinstance(guides, dict) and all(
+            isinstance(k, str) and isinstance(v, str) and k in books and v in books and k != v and v not in guides
+            for k, v in guides.items())):
+        raise ValueError(f"perps setting guides must map a book to another book that follows none, both from "
+                         f"{sorted(books)}, got {guides!r}")
 
 
 def _hours(value, name: str) -> None:
@@ -787,6 +799,7 @@ def validate(pcfg: dict) -> None:
         raise ValueError("perps.variants must keep the base book (every other book is compared with it)")
     if pcfg["open_books"] is not None:
         _subset(pcfg["open_books"], "open_books", pcfg["variants"])
+    _check_guides(pcfg["guides"], pcfg["variants"])
     _check_flow(pcfg["flow"])
     alerts = pcfg["alerts"]
     if not isinstance(alerts["enabled"], bool):

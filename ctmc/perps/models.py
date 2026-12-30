@@ -101,7 +101,7 @@ SKIP_CODES: frozenset[str] = SAFETY_BLOCKERS | FILTER_BLOCKERS | frozenset({
     # risk.RiskGate.allow and the broker
     "symbol_open", "max_open", "same_direction", "cluster", "daily_loss", "cooldown", "streak", "margin",
     # book and engine
-    "used", "moved", "expired", "shutdown", "replayed",
+    "used", "moved", "expired", "shutdown", "replayed", "guide",
 })
 
 # Why a position (or part of it) was closed. Reports group results by these codes.

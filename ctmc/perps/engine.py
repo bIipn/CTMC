@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ctmc.perps.bars import BarStore, resample, tf_end
-from ctmc.perps.book import Book, ShadowBook
+from ctmc.perps.book import Book, ShadowBook, link_guides
 from ctmc.perps.config import variant_config
 from ctmc.perps.events import EventCalendar, load_calendar
 from ctmc.perps.feeds.base import Blocked, RateLimited
@@ -293,6 +293,7 @@ class PerpsEngine:
         # Each Book restores its broker and its used trigger ids from the store as it is built (6.11).
         self.books = [Book(variant_config(pcfg, name), pcfg, store=self.store, clock=self.clock)
                       for name in pcfg["variants"]]
+        link_guides(self.books, pcfg)
         self.shadow = ShadowBook(pcfg, self.books, store=self.store)
         self.journal = Journal(pcfg, self.books,
                                emit=self.journal_writer.add if self.journal_writer is not None else None)

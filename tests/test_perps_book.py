@@ -12,6 +12,7 @@ import math
 
 import pytest
 
+from ctmc.perps import book as book_module
 from ctmc.perps.book import Book, FillResult, ShadowBook, decide_all
 from ctmc.perps.config import perps_section_config, variant_config
 from ctmc.perps.models import SAFETY_BLOCKERS, Bar, ExitInputs, PendingOrder, Plan, Reject, Setup, Snapshot
@@ -1114,6 +1115,79 @@ def test_a_book_left_out_of_open_books_still_manages_the_trade_it_holds():
     for book in (off, on):
         assert [t.reason for t in book.on_bar_1m("BTC", low, XIN)] == ["stop_initial"]
         assert book.broker.positions == {}
+
+
+# ------------------------------------------------------------------------------------------------ a book that follows another
+
+FOLLOW = perps_section_config({"guides": {"base": "loose"}})
+
+
+def mk_follow(name):
+    return Book(variant_config(FOLLOW, name), FOLLOW, store=FakeStore(), clock=lambda: 0.0)
+
+
+def mk_pair():
+    """base follows loose, linked as the engine and the backtester link their books."""
+    base, loose = mk_follow("base"), mk_follow("loose")
+    book_module.link_guides([base, loose], FOLLOW)
+    return base, loose
+
+
+def test_a_book_that_follows_another_skips_a_coin_the_other_does_not_hold():
+    base, _ = mk_pair()
+    d = base.consider(mk_setup(), mk_snap(), NOW)
+    assert (d.action, d.code) == ("skip", "guide")
+    assert d.reason == "the loose book holds no BTC trade"
+    assert base.used(mk_setup().trigger_id, NOW + 1)              # used up, like any other filter's skip
+
+
+def test_a_book_that_follows_another_skips_the_side_the_other_is_not_on():
+    base, loose = mk_pair()
+    open_long(loose)
+    d = base.consider(mk_setup(side="short"), mk_snap(), NOW + 60)
+    assert (d.action, d.code) == ("skip", "guide")
+    assert d.reason == "the loose book is long BTC, not short"
+
+
+def test_a_book_that_follows_another_takes_the_side_the_other_holds():
+    base, loose = mk_pair()
+    open_long(loose)
+    assert base.consider(mk_setup(), mk_snap(), NOW + 60) is None               # queued
+    assert "BTC" in base.pending
+
+
+def test_a_books_own_filter_speaks_before_the_book_it_follows():
+    base, _ = mk_pair()
+    assert base.consider(mk_setup(score=50.0), mk_snap(), NOW).code == "score"
+
+
+def test_the_followed_book_trades_as_before():
+    _, loose = mk_pair()
+    assert loose.consider(mk_setup(), mk_snap(), NOW) is None
+
+
+def test_a_book_whose_guide_was_never_linked_takes_nothing():
+    d = mk_follow("base").consider(mk_setup(), mk_snap(), NOW)
+    assert (d.action, d.code) == ("skip", "guide")
+    assert d.reason == "the loose book is not running"
+
+
+def test_link_guides_refuses_a_guide_that_does_not_run():
+    with pytest.raises(ValueError, match="base follows loose, which is not among the books that run"):
+        book_module.link_guides([mk_follow("base")], FOLLOW)
+
+
+def test_link_guides_leaves_books_that_follow_none_alone():
+    b = mk_book()
+    book_module.link_guides([b], PCFG)
+    assert b.consider(mk_setup(), mk_snap(), NOW) is None
+
+
+def test_the_guide_skip_has_its_plain_words():
+    from ctmc.perps.explain import CODE_MEANINGS
+    from ctmc.perps.models import SKIP_CODES
+    assert "guide" in SKIP_CODES
+    assert CODE_MEANINGS["guide"] == "the book this one follows held no trade on that side of the coin"
 
 
 # ------------------------------------------------------------------------------------------------ bars and exits

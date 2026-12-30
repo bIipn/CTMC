@@ -352,6 +352,22 @@ def open_long(eng, clock, symbol="BTC", book="base"):
 
 # --------------------------------------------------------------------------------------------- decisions
 
+def test_a_book_that_follows_another_reads_that_books_trades_in_the_engine(tmp_path):
+    eng, clock, hub, store = started(tmp_path, guides={"base": "loose"})
+    base = next(b for b in eng.books if b.name == "base")
+
+    def ask(stop_frac):
+        t = clock()
+        price = px("BTC", t)
+        return base.consider(mk_setup(price, ts=t, stop_d=price * stop_frac),
+                             Snapshot(symbol="BTC", ts=t, price=price, venue=VENUE), t)
+
+    d = ask(0.006)
+    assert (d.action, d.code, d.reason) == ("skip", "guide", "the loose book holds no BTC trade")
+    open_long(eng, clock, book="loose")
+    assert ask(0.007) is None                                    # queued: loose is long BTC now
+
+
 def test_boundary_decisions_are_made_as_of_the_bar_end(tmp_path):
     eng, clock, hub, store = started(tmp_path, symbols=("BTC", "ETH"))
     boundary = NOW + 300                            # 00:45 is the next 5m boundary

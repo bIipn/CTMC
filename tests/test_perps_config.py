@@ -598,6 +598,27 @@ def test_open_books_cannot_name_a_removed_book():
     rejected({"variants": {"night": False}, "open_books": ["night"]}, "perps setting open_books must")
 
 
+def test_guides_names_the_book_a_book_follows():
+    assert perps_section_config({})["guides"] == {}                             # no book follows another
+    one = perps_section_config({"guides": {"base": "swing"}})
+    assert one["guides"] == {"base": "swing"}
+    assert tuple(one["variants"]) == BOOKS
+    two = perps_section_config({"guides": {"base": "swing", "loose": "swing"}})  # one book may lead several
+    assert two["guides"] == {"base": "swing", "loose": "swing"}
+
+
+@pytest.mark.parametrize("guides", [["base", "swing"], "swing", {"base": "swnig"}, {"bsae": "swing"}, {"base": None},
+                                    {"base": ["swing"]}, {"base": "base"}, {"base": "swing", "swing": "swing1h"},
+                                    3, False], ids=str)
+def test_guides_maps_a_kept_book_to_another_kept_book_that_follows_none(guides):
+    rejected({"guides": guides}, "perps setting guides must")
+
+
+def test_guides_cannot_name_a_removed_book():
+    rejected({"variants": {"night": False}, "guides": {"base": "night"}}, "perps setting guides must")
+    rejected({"variants": {"night": False}, "guides": {"night": "swing"}}, "perps setting guides must")
+
+
 def test_setup_is_a_short_name_for_these_settings():
     assert perps_section_config({})["setup"] == ""
     assert perps_section_config({"setup": "07 Long holds only"})["setup"] == "07 Long holds only"

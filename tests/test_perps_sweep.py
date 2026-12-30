@@ -69,6 +69,26 @@ def test_a_candidate_runs_the_book_it_names_and_its_trades_are_saved(tmp_path, m
         assert t["net"] == pytest.approx(rows[name]["net"])
 
 
+def test_a_candidate_whose_book_follows_another_runs_that_book_beside_it(tmp_path, monkeypatch):
+    root, out = tmp_path / "history", tmp_path / "out"
+    T.write_history(root, symbols=("BTC",), start=DAY, end=DAY + 86400, warmup=T.WARMUP)
+    monkeypatch.setattr(T.ScriptedStrategy, "FIRE", {DAY + 2 * T.STEP: ("BTC",), DAY + 4 * T.STEP: ("BTC",)})
+    monkeypatch.setattr(T.ScriptedStrategy, "seen", [])
+    monkeypatch.setattr(backtest, "Strategy", T.ScriptedStrategy)
+    section = {"symbols": ["BTC"], "backtest": {"warmup_days": T.WARMUP}}
+
+    free = sweep.one((str(root), SPAN, "free", section, ["BTC"], "base", str(out)))
+    led = sweep.one((str(root), SPAN, "led", {**section, "guides": {"base": "loose"}}, ["BTC"], "base", str(out)))
+
+    assert (free["trades"], led["trades"]) == (1, 1)
+    saved = lambda name: json.loads((out / f"{name}-2025-03-06.json").read_text(encoding="utf-8"))   # noqa: E731
+    (first,), (later,), (guide,) = saved("trades-free"), saved("trades-led"), saved("guide-led")
+    assert first["opened"] == "2025-03-06T00:10Z"                # on its own: in at the first setup
+    assert later["opened"] == "2025-03-06T00:20Z"                # following loose: only once loose is long
+    assert (guide["book"], guide["opened"]) == ("loose", "2025-03-06T00:10Z")     # the guide's trades, saved too
+    assert not (out / "guide-free-2025-03-06.json").exists()
+
+
 def test_each_saved_trade_carries_what_its_entry_was_decided_on(tmp_path, monkeypatch):
     root, out = tmp_path / "history", tmp_path / "out"
     T.write_history(root, symbols=("BTC",), start=DAY, end=DAY + 86400, warmup=T.WARMUP)
