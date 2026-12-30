@@ -100,7 +100,9 @@ _TRACK_MAX = 200              # stop-outs followed at once per book for the post
 _SHADOW_NAME = "shadow"
 _SHADOW_EQUITY = 10_000.0     # per shadow trade, so margin never refuses one
 _SHADOW_NOTIONAL = 1_000.0    # leverage 1: margin = notional
-_SHADOW_MAX = 500             # shadow trades kept at once (open, and separately waiting for a fill)
+_SHADOW_MAX = 500             # shadow trades kept at once (open, and separately waiting for a fill); when that
+                              # many are open a new setup is left out, never an open one dropped: dropping the
+                              # oldest loses every long runner and leaves a record of quick stop-outs only
 _FUTURE_S = 300.0             # a used id stamped further ahead of now than this is corrupt
 _CLOSE_NOW = ("end_of_data", "risk_off", "manual")      # the reasons Book.close takes
 
@@ -989,6 +991,7 @@ class ShadowBook:
         self._open: OrderedDict[int, _Shadow] = OrderedDict()        # again after its TTL may still be open
         self._seq = 0
         self._seen: dict[str, float] = {}
+        self.left_out = 0             # setups not shadowed because _SHADOW_MAX shadows were open
 
     def consider(self, setup: Setup, snap: Snapshot, now: float) -> None:
         """Queue a shadow trade for the setup (filled at the next price) with every book's verdict. A
@@ -1135,8 +1138,15 @@ class ShadowBook:
 
     def _start(self, key: int, sh: _Shadow, price: float, when: float, spread_frac) -> None:
         """Open the shadow trade: the next price plus entry slippage, the default-basis stop widened to the
-        base floor from the fill, leverage 1 and $1,000, never rejected."""
+        base floor from the fill, leverage 1 and $1,000, never rejected. With _SHADOW_MAX shadows open the
+        setup is left out (counted in left_out), so every shadow that opens is followed to its end."""
         setup = sh.setup
+        if len(self._open) >= _SHADOW_MAX:
+            self.left_out += 1
+            if self.left_out == 1 or self.left_out % 1_000 == 0:        # 60,000 times in a replayed month
+                log.warning("shadow run: full with %d open shadow trades; %s left out so far", len(self._open),
+                            f"{self.left_out:,} setup{'' if self.left_out == 1 else 's'}")
+            return
         s = sign(setup.side)
         fill = price * (1 + s * self._slip(spread_frac))
         raw = _pos(_stop_of(setup, self._basis))
@@ -1161,9 +1171,6 @@ class ShadowBook:
             log.info("shadow run: %s not traded: %s", setup.trigger_id, pos.reason)
             return
         sh.broker = broker
-        while len(self._open) >= _SHADOW_MAX:
-            _, old = self._open.popitem(last=False)
-            log.warning("shadow run: too many open shadow trades; dropped %s unrecorded", old.setup.trigger_id)
         self._open[key] = sh
 
     def _plan(self, setup: Setup, ref: float, fill: float, stop: float, mmr: float) -> Plan:

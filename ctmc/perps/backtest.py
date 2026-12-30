@@ -508,6 +508,7 @@ class Backtester:
         seq = Sequencer(pcfg, books, shadow, store, baselines, state, strategy,
                         lambda t: cal.state(t, None), mode="backtest")
         self._seq, self._store, self._state, self._books = seq, store, state, books
+        self._shadow_book = shadow
         self._baselines = baselines
         jfile = None
         if self.journal:            # the explained journal streams to disk: memory stays bounded (6.22)
@@ -793,6 +794,7 @@ class Backtester:
             "coverage": coverage, "readiness_at_start": ready, "first_decision": self._first, "events": events,
             "inputs_lacking": list(LACKING), "check": {"enabled": self.check, "decisions_checked": self._checked},
             "counts": dict(sorted(self._counts.items())), "settings": _jsonable(self.pcfg),
+            "shadow_left_out": self._shadow_book.left_out,     # setups the full shadow run could not follow
         }
 
 
@@ -1036,7 +1038,7 @@ def write_report(result: BacktestResult, out: Path) -> list[Path]:
     for b in books:
         lines += _book_lines(b, result.summary[b], result.skips.get(b, {}))
     lines += ["## How the losers ended", "", "```", format_losers(losers), "```", ""]
-    lines += _attribution_lines(result.attribution)
+    lines += _attribution_lines(result.attribution, int(meta.get("shadow_left_out") or 0))
     md = out / "report.md"
     _atomic_write(md, "\n".join(lines) + "\n")
     paths.append(md)
@@ -1086,8 +1088,11 @@ def _copy_journal(src, path: Path, skips: Mapping[str, Mapping[str, int]]) -> No
         raise
 
 
-def _attribution_lines(attr: Mapping) -> list[str]:
+def _attribution_lines(attr: Mapping, left_out: int = 0) -> list[str]:
     lines = ["## Filter attribution (shadow run)", ""]
+    if left_out:
+        lines += [f"{left_out:,} setup{' was' if left_out == 1 else 's were'} left out because the shadow run was "
+                  "full; every shadow trade it opened was followed to its end.", ""]
     blockers = (attr or {}).get("blockers") or {}
     if not blockers:
         return lines + ["No shadow outcomes yet.", ""]

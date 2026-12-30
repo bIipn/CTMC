@@ -701,6 +701,23 @@ def test_a_book_that_follows_another_trades_in_a_backtest_only_where_that_book_h
         Backtester(pcfg, data, books=["base"]).run()
 
 
+def test_a_backtest_reports_the_setups_its_full_shadow_run_left_out(tmp_path, scripted, monkeypatch):
+    # the filter table rests on the shadow run, so its reader must be told when it could not follow every setup
+    scripted.FIRE = {START + STEP: ("BTC",), START + 3 * STEP: ("BTC",)}      # the first is still open at the second
+    write_history(tmp_path, symbols=("BTC",))
+    data = load_data(tmp_path, ("BTC",), START, END, WARMUP)
+    pcfg = perps_section_config({"symbols": ["BTC"]})
+    roomy = Backtester(pcfg, data, books=["base"]).run()
+    assert roomy.meta["shadow_left_out"] == 0
+    assert "left out because the shadow run was full" not in write_report(roomy, tmp_path / "roomy")[1].read_text()
+    monkeypatch.setattr("ctmc.perps.book._SHADOW_MAX", 1)
+    full = Backtester(pcfg, data, books=["base"]).run()
+    assert full.meta["shadow_left_out"] == 1
+    paths = write_report(full, tmp_path / "full")
+    assert "1 setup was left out because the shadow run was full" in paths[1].read_text()
+    assert json.loads(paths[0].read_text())["meta"]["shadow_left_out"] == 1
+
+
 def test_a_missing_first_1m_file_of_a_listed_symbol_is_a_gap_not_a_listing(tmp_path):
     """BTC has years of seeded history, so its absent 1m file of the seam day is missing data, not "not
     listed yet": the report must list it as a gap and never claim BTC's history starts after it."""

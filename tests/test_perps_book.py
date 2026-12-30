@@ -1644,6 +1644,48 @@ def test_open_shadows_are_never_recorded():
     assert store.shadows == []
 
 
+def test_a_full_shadow_run_leaves_the_new_setup_out_and_follows_the_open_ones_to_their_end(monkeypatch):
+    # Dropping the oldest open shadow to make room would lose every long runner unrecorded: the record
+    # would keep the quick stop-outs only and make every skipped setup look like a loser.
+    monkeypatch.setattr(book_module, "_SHADOW_MAX", 2)
+    store = FakeStore()
+    sb = ShadowBook(PCFG, [mk_book()], store=store)
+    for i in range(3):                                           # three levels, a second apart
+        sb.consider(mk_setup(tid=f"BTC:long:breakout:{i}"), mk_snap(ts=NOW + i), NOW + i)
+        sb.fill_pending("BTC", 100_000.0, NOW + i)
+    assert [sh.setup.trigger_id for sh in sb._open.values()] == ["BTC:long:breakout:0", "BTC:long:breakout:1"]
+    assert sb.left_out == 1
+    outcomes = sb.on_bar_1m("BTC", mk_bar(NOW + 60, 100_000, 100_010, 99_390, 99_500), XIN)   # the next minute
+    assert [o.trigger_id for o in outcomes] == ["BTC:long:breakout:0", "BTC:long:breakout:1"]
+    assert store.shadows == outcomes and all(o.reason == "stop_initial" for o in outcomes)
+
+
+def test_a_full_shadow_run_takes_setups_again_once_a_shadow_has_closed(monkeypatch):
+    monkeypatch.setattr(book_module, "_SHADOW_MAX", 1)
+    store = FakeStore()
+    sb = ShadowBook(PCFG, [mk_book()], store=store)
+    sb.consider(mk_setup(tid="BTC:long:breakout:0"), mk_snap(), NOW)
+    sb.fill_pending("BTC", 100_000.0, NOW)
+    sb.on_bar_1m("BTC", mk_bar(NOW, 100_000, 100_010, 99_390, 99_500), XIN)       # stopped out: room again
+    later = NOW + 120
+    sb.consider(mk_setup(tid="BTC:long:breakout:1", ts=later), mk_snap(ts=later), later)
+    sb.fill_pending("BTC", 100_000.0, later)
+    assert [sh.setup.trigger_id for sh in sb._open.values()] == ["BTC:long:breakout:1"] and sb.left_out == 0
+
+
+def test_a_full_shadow_run_says_so_once_and_then_only_every_1000th_time(monkeypatch, caplog):
+    # a replayed month met a full run 60,000 times; one log line each buried everything else
+    monkeypatch.setattr(book_module, "_SHADOW_MAX", 1)
+    sb = ShadowBook(PCFG, [mk_book()], store=FakeStore())
+    with caplog.at_level("WARNING", logger=book_module.log.name):
+        for i in range(1_002):
+            sb.consider(mk_setup(tid=f"BTC:long:breakout:{i}"), mk_snap(ts=NOW + i), NOW + i)
+            sb.fill_pending("BTC", 100_000.0, NOW + i)
+    said = [r.getMessage() for r in caplog.records if "shadow run" in r.getMessage()]
+    assert sb.left_out == 1_001 and len(said) == 2
+    assert "1 setup" in said[0] and "1,000 setups" in said[1]
+
+
 def test_a_pending_shadow_lapses_after_60_seconds_without_a_price():
     sb = ShadowBook(PCFG, [mk_book()], store=FakeStore())
     sb.consider(mk_setup(), mk_snap(), NOW)

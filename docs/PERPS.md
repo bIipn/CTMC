@@ -28,7 +28,8 @@ The hourly Telegram message is the chart, then a short text: the running setup, 
 made, base equity, open positions, the last hour's closes, the open trades of the long-hold books and of the buyers'
 account, and the hour's eight biggest movers. Several books trade the same signals in separate simulated accounts,
 each differing from `base` in one setting, so a difference in results has one cause. A shadow run follows every setup,
-taken or not, so each filter's value can be measured. A backtester replays history through the same code, and the
+taken or not, so each filter's value can be measured. It follows up to 500 at once to their end; while it is
+full a new setup is left out and counted, never an open one dropped. A backtester replays history through the same code, and the
 hourly Telegram desk report (the `checkin` service) shows the results.
 
 Nothing in it can lose real money: it signs, sends or holds no order and reads no wallet or exchange key.
