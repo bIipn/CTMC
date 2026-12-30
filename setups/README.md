@@ -387,6 +387,35 @@ winners held up to 48 hours, a way back in after a stop-out (at most two in a ro
 - **Backtest:** win rate 33%, fees $1,030, largest drawdown $1,511, all 16 coins.
   [Request and results](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51380210175/backtest-config)
 - **Lesson:** room helped (-0.21R became -0.16R on the same 8 coins), but it still took too many weak trades. Re-entry changed almost nothing.
+- **Ten months, and what its winners have in common** (studied on 2026-12-30, while it was still the setup on the VM):
+  its rules on every month from February to November 2026, all 16 coins, after costs.
+
+| 2026 | Feb | Mar | Apr | May | Jun | Jul | Aug | Sep | Oct | Nov | All ten |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Trades | 563 | 621 | 643 | 710 | 664 | 643 | 663 | 699 | 681 | 630 | 6,517 |
+| R each | +0.17 | -0.13 | -0.21 | -0.13 | -0.20 | -0.20 | -0.07 | -0.13 | -0.09 | -0.10 | -0.11 |
+| Result | **+$1,117** | -$860 | -$1,370 | -$1,061 | -$1,459 | -$1,405 | -$138 | -$893 | -$630 | -$732 | **-$7,430** |
+
+- **The winners are real, and they are trend rides.** The best 5% of trades made 58% of all winnings, were held 21
+  hours on average (a usual trade: 4) and mostly ended on the trailing stop (279 of 326). That is "room to run"
+  doing its job.
+- **They do not pay for the rest.** 55% of trades ended on the first stop and 32% won. Nine of the ten months
+  ended down, and the ten are down before fees too (-$2,088).
+- **Its green days are the days the whole market moved far**, about 3 days in 10: on them the 16 coins moved 4.9%
+  on average, on red days 2.7%. The fifth of days with the largest moves made +$9,796, all other days lost $17,225.
+  Nothing known beforehand told such a day apart. 39 rules were tried (the day before, the week's trend, volume,
+  the buyers' rank, funding, BTC, winning streaks, one side only, the long-hold book's side) and none ended above
+  zero over the ten months. Shorts alone won in October and November and lost in seven of the other eight months.
+- **Where the loss sits:** breakouts of the last hour's range are 4,778 of the trades and -$6,880 of the result.
+  They also made February's gain (+$1,067) and lost in each of the nine other months. Pullbacks and reclaims, 957
+  trades, ended at +$227: about break-even. With setup 04's stricter entries the same cut still lost in three of
+  four periods (see 04 above), so there is no edge in it either.
+- **What it teaches:** a running bot does not learn; its rules are fixed, and these rules lose in nearly every
+  month. The winning trades show what an edge would look like (a few long rides), not where to find one.
+- **How it was run:** October and November are the backtest above. February to September were replayed outside
+  GitHub, a month at a time, each month starting without open trades: candidate `setup03` of
+  [`research/candidates.yaml`](../research/candidates.yaml), as in [one span by hand](../research/README.md).
+  The rule tests were scratch scripts and are not in this repo.
 
 ### 02 · One-minute
 Decisions every minute from 1m, 5m and 15m candles, wicks, memes read with their leader coin, $100 margin a trade.
