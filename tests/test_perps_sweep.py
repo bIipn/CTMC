@@ -1,12 +1,15 @@
 """research/perps_sweep.py: a candidate may name the book it runs (the base book otherwise), and every run
 saves its closed trades beside its summary, so a book's trades in the bot can be laid beside a study of the
-same rules. Offline: the synthetic history and the scripted strategy of test_perps_backtest."""
+same rules. Each saved trade carries what its entry was decided on, so winners can be told from losers by
+what was known when they were opened. Offline: the synthetic history and the scripted strategy of
+test_perps_backtest."""
 from __future__ import annotations
 
 import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -64,6 +67,45 @@ def test_a_candidate_runs_the_book_it_names_and_its_trades_are_saved(tmp_path, m
         assert (t["book"], t["symbol"], t["side"], t["kind"]) == (book, "BTC", "long", "pullback")
         assert t["opened"] == "2025-03-06T00:10Z" and t["closed"] > t["opened"]
         assert t["net"] == pytest.approx(rows[name]["net"])
+
+
+def test_each_saved_trade_carries_what_its_entry_was_decided_on(tmp_path, monkeypatch):
+    root, out = tmp_path / "history", tmp_path / "out"
+    T.write_history(root, symbols=("BTC",), start=DAY, end=DAY + 86400, warmup=T.WARMUP)
+    monkeypatch.setattr(T.ScriptedStrategy, "FIRE", {DAY + 2 * T.STEP: ("BTC",)})   # one long pullback setup
+    monkeypatch.setattr(T.ScriptedStrategy, "seen", [])
+    monkeypatch.setattr(backtest, "Strategy", T.ScriptedStrategy)
+    section = {"symbols": ["BTC"], "backtest": {"warmup_days": T.WARMUP}}
+
+    sweep.one((str(root), SPAN, "shipped", section, ["BTC"], "base", str(out)))
+
+    (t,) = json.loads((out / "trades-shipped-2025-03-06.json").read_text(encoding="utf-8"))
+    was = t["signals"]
+    assert was["decided"] == "2025-03-06T00:10Z"                 # the minute the scripted setup came
+    assert was["parts"] == {"trend": 1.0, "setup": 1.0, "flow": 1.0, "participation": 1.0, "positioning": 1.0,
+                            "context": 1.0}
+    assert was["features"] == {"stop_pct": {"15m": pytest.approx(0.98), "5m": pytest.approx(0.98)}}
+    # the plan the book made of it: the stop 2% under the price, and the dollars one R stands for
+    assert was["stop"] == pytest.approx(t["entry"] * (1 - T.ScriptedStrategy.STOP_FRAC), rel=2e-3)
+    assert was["risk_usd"] > 0 and t["net"] / was["risk_usd"] == pytest.approx(t["r"], rel=1e-6)
+
+
+def test_a_trade_takes_the_latest_decision_on_its_trigger_made_in_its_book_before_it_opened():
+    def decision(ts, trigger="BTC:long:pullback:100", book="base", bias=0.0):
+        return SimpleNamespace(ts=ts, trigger_id=trigger, variant=book, components={"trend": 1.0},
+                               features={"bias": bias}, plan=None)
+
+    trade = SimpleNamespace(trigger_id="BTC:long:pullback:100", variant="base", opened_at=DAY + 600.5)
+    entered = [decision(DAY + 60, bias=0.1), decision(DAY + 600, bias=0.2),      # the same level, twice
+               decision(DAY + 660, bias=0.3),                                    # after the trade opened
+               decision(DAY + 600, trigger="ETH:long:pullback:100", bias=0.4),   # another trigger
+               decision(DAY + 600, book="swing", bias=0.5)]                      # another book
+
+    was = sweep.signals(trade, entered)
+
+    assert was == {"decided": "2025-03-06T00:10Z", "parts": {"trend": 1.0}, "features": {"bias": 0.2},
+                   "stop": None, "risk_usd": None, "cost_r": None}
+    assert sweep.signals(trade, entered[2:]) is None      # nothing decided on it before it opened
 
 
 def test_a_candidate_that_names_an_unknown_book_stops_the_sweep_before_anything_runs(tmp_path, monkeypatch):

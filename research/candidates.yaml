@@ -1,9 +1,11 @@
 # Settings tried against the shipped ones by research/perps_sweep.py: name -> what changes under `perps:`.
 # `book:` beside a candidate's settings names the book it runs (the base book otherwise).
-# Earlier lists are in this file's history (commits 0a4b744, 28520c0, 012ec49 and b00cd09).
-# The 1-hour long-hold book inside the bot, eight months in one piece, to lay beside the study of the same rule
-# (research/long_hold.py --book swing1h). Its trades last days to weeks, so two-month spans would cut them short.
-# Its setups come only when a 1h bar closes, so they are checked every 15 minutes here instead of every minute,
-# which takes a sixth of the time. The 4-hour book's run of the same months is the list before this one
-# (commit b00cd09).
-long_hold_1h: {book: swing1h, decision_tf: 15m}
+# Earlier lists are in this file's history (commits 0a4b744, 28520c0, 012ec49, b00cd09 and 6737811).
+# What do the winning trades of setup 03 have in common, and does it hold outside the days it was seen on?
+# Both short-term rule sets over the same 17 months, every trade saved with the signals it was entered on:
+# the rules of setup 03 (the VM ran them from December 23), and the shipped ones (setup 04's, kept since).
+setup03:
+  risk: {reentry_window_min: 90}
+  strategy: {stop_min_atr: 2.0, min_score: 45, bias_min: 0.15}
+  exits: {trail_atr_mult: 5.0, flip_tighten_atr: 2.5, max_hold_h: 8, max_hold_trailing_h: 48}
+now: {}

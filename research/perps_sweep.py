@@ -2,7 +2,8 @@
 live code on one book alone, and shown beside the shipped settings, after all costs.
 
 A candidate runs the base book, or the book it names with `book:` beside its settings (`book` is not a setting).
-Each run's closed trades are saved as trades-<candidate>-<first day>.json beside sweep.json.
+Each run's closed trades are saved as trades-<candidate>-<first day>.json beside sweep.json, each with what its
+entry was decided on (`signals`: the parts of the score, the setup's features, the stop and the dollars of one R).
 
 Pick on one period and confirm the pick on another (the two spans of --spans); a setting that only wins on the
 span it was picked on is luck.
@@ -53,10 +54,40 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
 
 
-def trade_rows(trades: list) -> list[dict]:
-    """Every closed piece of the run (ClosedTrade), oldest first: times as UTC minutes, R as `r`."""
+class Entered(Backtester):
+    """A Backtester that also keeps the decision behind each entry (`entered`). The skips, a hundred times as
+    many, are let go."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.entered: list = []
+
+    def _absorb(self, rep) -> None:
+        self.entered += [obj for _book, _symbol, kind, obj in rep.entries
+                         if kind == "decision" and obj.action == "enter"]
+        super()._absorb(rep)
+
+
+def signals(trade, entered: list) -> dict | None:
+    """What the entry of `trade` was decided on: the latest decision to enter on its trigger, in its book, made
+    before it opened. None when there is none."""
+    made = [d for d in entered if d.trigger_id == trade.trigger_id and d.variant == trade.variant
+            and d.ts <= trade.opened_at]
+    if not made:
+        return None
+    d = max(made, key=lambda d: d.ts)
+    plan = d.plan
+    return {"decided": _iso(d.ts), "parts": dict(d.components), "features": d.features,
+            "stop": getattr(plan, "stop", None), "risk_usd": getattr(plan, "planned_loss", None),
+            "cost_r": getattr(plan, "cost_r", None)}
+
+
+def trade_rows(trades: list, entered: list = ()) -> list[dict]:
+    """Every closed piece of the run (ClosedTrade), oldest first: times as UTC minutes, R as `r`, and what its
+    entry was decided on as `signals`."""
     return [{"book": t.variant, "opened": _iso(t.opened_at), "closed": _iso(t.closed_at), "r": t.r_multiple,
-             **{k: getattr(t, k) for k in TRADE}} for t in sorted(trades, key=lambda t: (t.opened_at, t.closed_at))]
+             **{k: getattr(t, k) for k in TRADE}, "signals": signals(t, entered)}
+            for t in sorted(trades, key=lambda t: (t.opened_at, t.closed_at))]
 
 
 def one(job: tuple) -> dict:
@@ -66,12 +97,13 @@ def one(job: tuple) -> dict:
     pcfg = dict(perps_section_config(section))
     pcfg["symbols"] = symbols or pcfg["symbols"]
     data = load_data(Path(data_dir), pcfg["symbols"], start, end, int(pcfg["backtest"]["warmup_days"]))
-    res = Backtester(pcfg, data, books=[book]).run()
+    run = Entered(pcfg, data, books=[book])
+    res = run.run()
     s = res.summary[book]
     if out:
         Path(out).mkdir(parents=True, exist_ok=True)
         (Path(out) / f"trades-{name}-{span.split(':')[0]}.json").write_text(
-            json.dumps(trade_rows(res.trades[book]), indent=1, default=str), encoding="utf-8")
+            json.dumps(trade_rows(res.trades[book], run.entered), indent=1, default=str), encoding="utf-8")
     return {"span": span, "name": name, "book": book, "seconds": round(time.monotonic() - t0),
             **{k: s.get(k) for k in KEEP}}
 
