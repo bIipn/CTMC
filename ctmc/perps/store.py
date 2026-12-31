@@ -42,7 +42,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +98,8 @@ _TABLES: dict[str, tuple[str, ...]] = {
                     "PRIMARY KEY (source, kind, symbol)"),
     "kv": ("key TEXT PRIMARY KEY", "value TEXT NOT NULL"),
 }
+# The tables the accounts write: has_record() looks here. The others hold what the market left.
+_RECORD_TABLES: tuple[str, ...] = ("positions", "trades", "fills", "decisions", "shadow", "equity", "funding")
 # Exactly the spec's index list; the primary keys above serve the per-symbol lookups.
 _INDEXES: tuple[tuple[str, str, str], ...] = (
     ("ix_trades_variant_closed", "trades", "variant, closed_at"),
@@ -1005,6 +1007,48 @@ class PerpsStore:
         if rows:
             with self._tx() as db:
                 db.executemany(_UPSERT_KV, rows)
+
+    # ------------------------------------------------------------------------------------ a clean start
+
+    def has_record(self) -> bool:
+        """Whether the accounts have left anything here: a position, a trade, a fill, a decision or an account
+        value. What the market left (bars, context, funding rates, feed states) and the notes under kv are no
+        record of them."""
+        return any(self._rows(f"SELECT 1 FROM {table} LIMIT 1") for table in _RECORD_TABLES)
+
+    def copy_to(self, path: str | Path) -> None:
+        """A whole copy of the store as a file of its own, taken in one read (VACUUM INTO), so nothing written
+        meanwhile can tear it. Missing folders are made. A file that is already there is never written over,
+        and a copy that fails leaves no half-written file behind. Raises StoreError."""
+        target = Path(path)
+        if os.path.lexists(target):
+            raise StoreError(f"{target} already exists: a copy of {self.path} never writes over a file")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                self._conn().execute("VACUUM INTO ?", (os.fspath(target),))
+        except (OSError, sqlite3.Error) as exc:
+            with contextlib.suppress(OSError):
+                target.unlink()
+            raise StoreError(f"cannot copy {self.path} to {target}: {exc}") from exc
+
+    def start_over(self, items: Mapping[str, object], keep: Callable[[str], bool] | None = None) -> None:
+        """The accounts start over, in one transaction: every table they write is emptied (those has_record()
+        looks at), every note under kv goes except the keys `keep` says yes to, and `items` are left under
+        kv. All of it lands or nothing changes. What the market left (bars, ctx, funding rates, feed states)
+        stays, so the next start loads its history as after any restart. Nothing is copied here: the caller
+        has put the record away first (copy_to)."""
+        self._writable()
+        if not isinstance(items, Mapping):
+            raise TypeError("start_over needs a dict of key -> JSON value")
+        rows = [(_kv_key(key), _dumps(value)) for key, value in items.items()]
+        with self._tx() as db:
+            for table in _RECORD_TABLES:
+                db.execute(f"DELETE FROM {table}")
+            gone = [(key,) for (key,) in db.execute("SELECT key FROM kv").fetchall()
+                    if keep is None or not keep(key)]
+            db.executemany("DELETE FROM kv WHERE key = ?", gone)
+            db.executemany(_UPSERT_KV, rows)
 
     # ------------------------------------------------------------------------------------ retention
 

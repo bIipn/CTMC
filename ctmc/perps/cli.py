@@ -253,6 +253,7 @@ def build_engine(pcfg: dict, data_dir: Path, *, alerts_on: bool, env: Mapping = 
     from ctmc.perps.feeds.hub import FeedHub
     from ctmc.perps.feeds.hyperliquid import HyperliquidSource
     from ctmc.perps.flow_desk import FlowDesk
+    from ctmc.perps.fresh import start_fresh
     from ctmc.perps.news import NewsMonitor
     from ctmc.perps.polymarket import PolymarketWatch
     from ctmc.perps.store import PerpsStore
@@ -265,6 +266,9 @@ def build_engine(pcfg: dict, data_dir: Path, *, alerts_on: bool, env: Mapping = 
     tg = httpx.Client(timeout=15, follow_redirects=False)
     closers: list[Callable[[], Any]] = [store.close, tg.close, http.aclose]
     try:
+        # A setup that starts from nothing (perps.fresh_start): the record so far is put away here, before
+        # any account reads the store. The books and the buyers' account are built from it further down.
+        start_fresh(store, data_dir, pcfg.get("fresh_start"), time.time())
         hub = FeedHub(pcfg, http)
         after = max(w[1] for w in pcfg["events"]["windows_min"].values())
         news = NewsMonitor({**pcfg["news"], "stale_after_s": pcfg["stale_after_s"], "after_min": after}, http, intel)
@@ -354,9 +358,33 @@ def _health(store) -> dict | None:
     return h if isinstance(h, dict) else None
 
 
+def _some(n: Any, what: str) -> str:
+    return f"{n} {what}" if n == 1 else f"{n} {what}s"
+
+
+def _fresh_line(store, pcfg: Mapping, tz: ZoneInfo) -> list[str]:
+    """The clean start the desk made last (perps.fresh_start, fresh.py), or the one the setting asks for and
+    that could not be made yet; nothing when there is neither."""
+    from ctmc.perps.fresh import KEY, PENDING
+    mark, made, owed = pcfg.get("fresh_start"), store.get(KEY), store.get(PENDING)
+    done = isinstance(made, dict) and made.get("mark")
+    if mark and done != mark and isinstance(owed, dict) and owed.get("mark") == mark:
+        return [f"Fresh start {_clean(mark, 32)}: NOT MADE ({_clean(owed.get('why') or 'no reason noted', 200)}, "
+                f"tried {_when(owed.get('at'), tz)}). The accounts carry on as they were; the next start tries again"]
+    if not done:
+        return []
+    head = f"Fresh start {_clean(done, 32)}: {_when(made.get('at'), tz)}"
+    if not made.get("archive"):
+        return [f"{head}, on a new store (there was no record to put away)"]
+    return [f"{head}. Every account began again at its starting money; the record before it "
+            f"({_some(made.get('trades', 'n/a'), 'closed trade')}, {_some(made.get('open', 'n/a'), 'open position')}) "
+            f"is kept in {_clean(made['archive'], 80)}"]
+
+
 def status_lines(store, pcfg: Mapping, now: float) -> list[str]:
     tz = _zone(pcfg.get("timezone"))
-    lines = [f"Perps paper desk · status · {_when(now, tz)} (paper only)", f"Store: {store.path}"]
+    lines = [f"Perps paper desk · status · {_when(now, tz)} (paper only)", f"Store: {store.path}",
+             *_fresh_line(store, pcfg, tz)]
     h = _health(store)
     if h is None:
         lines.append("Heartbeat: none yet (the engine has not written its health)")

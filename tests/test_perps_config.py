@@ -629,6 +629,21 @@ def test_setup_must_be_one_short_line_of_text(name):
     rejected({"setup": name}, "perps setting setup must be a name of at most 40 characters")
 
 
+def test_fresh_start_marks_a_setup_that_begins_from_nothing():
+    assert perps_section_config({})["fresh_start"] is None                      # carry on with the record, as before
+    assert perps_section_config({"fresh_start": None})["fresh_start"] is None
+    assert perps_section_config({"fresh_start": "08"})["fresh_start"] == "08"
+    assert perps_section_config({"fresh_start": "2027-01.b_2"})["fresh_start"] == "2027-01.b_2"
+    assert perps_section_config({"fresh_start": "x" * 32})["fresh_start"] == "x" * 32
+
+
+@pytest.mark.parametrize("mark", [8, 8.0, True, False, "", "../08", "08/x", ".08", "-08", "08 fresh", "08\n", "x" * 33,
+                                  ["08"], {"08": True}], ids=repr)
+def test_fresh_start_must_be_a_short_plain_word(mark):
+    """It becomes a folder name (data/perps-archive/before-<mark>), and YAML reads a bare 07 as the number 7."""
+    rejected({"fresh_start": mark}, "perps setting fresh_start must be null or a short plain word in quotes")
+
+
 def test_a_book_set_to_null_keeps_its_registered_overrides():
     pcfg = perps_section_config({"variants": {"night": None}})
     assert variant_config(pcfg, "night")["strategy"]["hours_pt"] == [0, 4]

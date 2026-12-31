@@ -47,6 +47,9 @@ def _long_hold_book(kind: str) -> dict:
     }
 
 
+# What perps.fresh_start may be: it names a folder (fresh.py), and YAML reads a bare 07 as the number 7.
+FRESH_MARK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+
 PERPS_DEFAULTS: dict = {
     "enabled": True,
     "setup": "",                                # the name of these settings (setups/README.md), shown in every report
@@ -54,6 +57,9 @@ PERPS_DEFAULTS: dict = {
                                                 # finishes the trades it holds and opens nothing new
     "guides": {},                               # book -> the book it follows: it takes a setup only on the side that
                                                 # book holds in the coin (e.g. base: swing). {} = no book follows another
+    "fresh_start": None,                        # None | a short word in quotes ("08"): once for each new value the
+                                                # desk puts its record so far away (data/perps-archive/before-<value>)
+                                                # and starts with every account at its starting money (fresh.py)
     # "Follow the buyers" (flow.py): a paper account of its own beside the books, traded once a day.
     "flow": {
         "enabled": False,
@@ -699,6 +705,11 @@ def validate(pcfg: dict) -> None:
     setup = pcfg["setup"]
     if not isinstance(setup, str) or len(setup) > 40 or not setup.isprintable() or setup != setup.strip():
         raise ValueError(f"perps setting setup must be a name of at most 40 characters on one line, got {setup!r}")
+    mark = pcfg["fresh_start"]
+    if mark is not None and not (isinstance(mark, str) and FRESH_MARK.fullmatch(mark)):
+        raise ValueError("perps setting fresh_start must be null or a short plain word in quotes, such as \"08\" "
+                         "(letters, digits, '.', '_' and '-', at most 32, the first a letter or a digit), "
+                         f"got {mark!r}")
     syms = pcfg["symbols"]
     if not isinstance(syms, list) or not syms or any(s not in SYMBOLS for s in syms) or len(set(syms)) != len(syms):
         raise ValueError(f"perps.symbols must be distinct values from {SYMBOLS}")

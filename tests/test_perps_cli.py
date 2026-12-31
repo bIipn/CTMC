@@ -410,9 +410,6 @@ def test_report_shows_the_books_of_the_telegram_report_day_by_day(tmp_path, caps
     assert "swing day by day" not in out and "loose day by day" not in out     # nothing happened / not in Telegram
 
 
-# --------------------------------------------------------------------------------------------- #
-# download with a fake HTTP layer
-
 def _buyers_account(path: Path, mid: float) -> None:
     """Two days of the "follow the buyers" account: four trades opened on the first morning, one closed and one cut
     back on the second."""
@@ -503,6 +500,148 @@ def test_status_shows_the_buyers_account_under_the_books(cfg, tmp_path, capsys):
     assert _main(cfg, "status", *where) == 0
     assert "3 open · today's trades are LATE, waiting for Binance's numbers" in capsys.readouterr().out
 
+
+# --------------------------------------------------------------------------------------------- #
+# a setup that starts from nothing (perps.fresh_start)
+
+def _close_all(closers) -> None:
+    for close in closers:
+        res = close()
+        if asyncio.iscoroutine(res):
+            asyncio.run(res)
+
+
+def _used_desk(data_dir: Path) -> tuple[int, int]:
+    """A desk some days in: the short-term book is down $14, the buyers' account holds three trades. Returns how
+    many closed trades and open positions its store holds."""
+    _desk_store(data_dir / "perps.sqlite")
+    _buyers_account(data_dir / "perps.sqlite", NOW - 2 * 86400)
+    st = PerpsStore(data_dir / "perps.sqlite")
+    try:
+        st.put_many({"flow_state": {"traded": 20_818, "told": 20_818},                       # the desk's own note
+                     "flow_usd": {"HYPE": [[20_818, 4e8]]}, "perps_venue": "hyperliquid"})    # the market's
+        st.save_bars("BTC", "1m", [Bar(int(NOW) // 60 * 60 - 120, 9e4, 9e4, 9e4, 9e4, 1.0, src="hyperliquid")])
+        return len(st.trades()), len(st.positions())
+    finally:
+        st.close()
+
+
+def _accounts(engine, pcfg) -> tuple[float, float | None, int]:
+    """The short-term book's closed result, and the buyers' account with its open trades at their entry prices,
+    as the engine's own books read them from its store."""
+    from ctmc.perps.book import Book
+    from ctmc.perps.config import variant_config
+    base = Book(variant_config(pcfg, "base"), pcfg, store=engine.store, clock=time.time)
+    flow = engine.flow.book
+    return base.broker.realized, flow.equity({c: pos.entry for c, pos in flow.positions.items()}), len(flow.positions)
+
+
+def test_without_a_fresh_start_the_accounts_carry_their_record_into_the_next_start(tmp_path):
+    from ctmc.perps.config import perps_section_config
+    counts = _used_desk(tmp_path)
+    pcfg = perps_section_config({"flow": {"enabled": True}})
+    engine, closers = cli.build_engine(pcfg, tmp_path, alerts_on=False, env={})
+    try:
+        realized, flow_equity, flow_open = _accounts(engine, pcfg)
+        assert realized == pytest.approx(-14.0) and flow_open == 3 and flow_equity != 2500.0
+        assert engine.flow.state == {"traded": 20_818, "told": 20_818}
+        assert (len(engine.store.trades()), len(engine.store.positions())) == counts
+        assert engine.store.get("perps_fresh_start") is None and not (tmp_path / "perps-archive").exists()
+    finally:
+        _close_all(closers)
+
+
+def test_a_new_fresh_start_puts_the_record_away_before_any_account_reads_it(tmp_path):
+    from ctmc.perps.config import perps_section_config
+    counts = _used_desk(tmp_path)
+    pcfg = perps_section_config({"fresh_start": "08", "flow": {"enabled": True}})
+    engine, closers = cli.build_engine(pcfg, tmp_path, alerts_on=False, env={})
+    try:
+        store = engine.store
+        assert _accounts(engine, pcfg) == (0.0, 2500.0, 0)             # no gain, no loss, nothing open
+        assert store.trades() == [] and store.positions() == [] and store.get("perps_starts") is None
+        assert engine.flow.state == {"traded": None, "told": None}     # the buyers' desk is at its first day again
+        # what the market left is still there: the candles, their venue, the dollars each coin traded
+        assert len(store.bars("BTC", "1m")) == 1 and store.get("perps_venue") == "hyperliquid"
+        assert engine.flow.usd == {"HYPE": [[20_818, 4e8]]}
+        made = store.get("perps_fresh_start")
+        assert (made["mark"], made["archive"]) == ("08", "perps-archive/before-08")
+        assert (made["trades"], made["open"]) == counts and abs(made["at"] - time.time()) < 60
+        # a trade of the new setup, then a restart under the same mark: it carries on
+        t = _trade("base", "new", "BTC", "take_profit", 30.0, 2.0, time.time())
+        store.close_position(t, {"id": "f-new", "ts": t.closed_at, "variant": "base", "symbol": "BTC",
+                                 "side": "short", "kind": "close", "px": t.exit, "qty": t.qty, "fee": 0.5,
+                                 "reason": t.reason})
+    finally:
+        _close_all(closers)
+    old = PerpsStore(tmp_path / "perps-archive" / "before-08" / "perps.sqlite", readonly=True)
+    try:
+        assert (len(old.trades()), len(old.positions())) == counts and old.realized("base") == pytest.approx(-14.0)
+    finally:
+        old.close()
+    engine, closers = cli.build_engine(pcfg, tmp_path, alerts_on=False, env={})
+    try:
+        assert _accounts(engine, pcfg) == (30.0, 2500.0, 0)
+        assert sorted(x.name for x in (tmp_path / "perps-archive").iterdir()) == ["before-08"]
+    finally:
+        _close_all(closers)
+
+
+def test_the_record_put_away_reads_with_the_ordinary_commands(cfg, tmp_path, capsys):
+    from ctmc.perps.config import perps_section_config
+    _used_desk(tmp_path)
+    engine, closers = cli.build_engine(perps_section_config({"fresh_start": "08"}), tmp_path, alerts_on=False, env={})
+    _close_all(closers)
+    assert _main(cfg, "report", "--days", "7", "--data-dir", str(tmp_path / "perps-archive" / "before-08")) == 0
+    out = capsys.readouterr().out
+    base = next(line for line in out.splitlines() if line.startswith("base "))
+    assert " 3 " in base and "1/2" in base and "base: 2 losers of 3 positions" in out
+    assert _main(cfg, "report", "--days", "7", "--data-dir", str(tmp_path)) == 0
+    assert "base: 2 losers" not in capsys.readouterr().out                      # the store itself holds none of it
+
+
+def test_status_says_when_the_desk_started_fresh_and_where_the_record_went(cfg, tmp_path, capsys):
+    st = PerpsStore(tmp_path / "perps.sqlite")
+    st.put("perps_fresh_start", {"mark": "08", "at": _utc(2026, 12, 31, 23, 5), "archive": "perps-archive/before-08",
+                                 "trades": 212, "open": 9})
+    st.close()
+    assert _main(cfg, "status", "--data-dir", str(tmp_path)) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert ("Fresh start 08: Thu Dec 31 15:05 PST. Every account began again at its starting money; the record "
+            "before it (212 closed trades, 9 open positions) is kept in perps-archive/before-08") in lines
+    assert lines.index(next(x for x in lines if x.startswith("Fresh start"))) < lines.index(
+        next(x for x in lines if x.startswith("Heartbeat")))
+    st = PerpsStore(tmp_path / "perps.sqlite")
+    st.put("perps_fresh_start", {"mark": "08", "at": _utc(2026, 12, 31, 23, 5), "archive": None, "trades": 0,
+                                 "open": 0})
+    st.close()
+    assert _main(cfg, "status", "--data-dir", str(tmp_path)) == 0
+    assert "Fresh start 08: Thu Dec 31 15:05 PST, on a new store (there was no record to put away)" in \
+        capsys.readouterr().out.splitlines()
+
+
+def test_status_says_when_a_fresh_start_is_still_owed(tmp_path, capsys):
+    """The setting asks for a start that could not be made: the status says so and why, until it is made."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump({"perps": {"fresh_start": "08"}}))
+    st = PerpsStore(tmp_path / "perps.sqlite")
+    st.put("perps_fresh_pending", {"mark": "08", "at": _utc(2026, 12, 31, 23, 5),
+                                   "why": "too little disk for a copy of the record: 12 MB free, 310 MB needed"})
+    st.close()
+    assert _main(cfg, "status", "--data-dir", str(tmp_path)) == 0
+    assert ("Fresh start 08: NOT MADE (too little disk for a copy of the record: 12 MB free, 310 MB needed, tried "
+            "Thu Dec 31 15:05 PST). The accounts carry on as they were; the next start tries again"
+            ) in capsys.readouterr().out.splitlines()
+    cfg.write_text(yaml.safe_dump({"perps": {"fresh_start": "09"}}))            # another mark: that note is stale
+    assert _main(cfg, "status", "--data-dir", str(tmp_path)) == 0
+    assert "Fresh start" not in capsys.readouterr().out
+    cfg.write_text(yaml.safe_dump({"perps": {}}))                               # no fresh start asked for
+    assert _main(cfg, "status", "--data-dir", str(tmp_path)) == 0
+    assert "Fresh start" not in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------------------------- #
+# download with a fake HTTP layer
 
 def test_download_fetches_the_backtest_files_verifies_them_and_lists_the_missing(cfg, tmp_path, monkeypatch,
                                                                                  capsys):

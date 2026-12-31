@@ -1401,3 +1401,122 @@ def test_the_store_can_be_used_from_a_worker_thread(tmp_path):
     worker.start()
     worker.join()
     assert errors == [] and s.get("from_thread") == 1 and s.equity_series("base") == [(T0, 1000.0)]
+
+
+# ---------------------------------------------------------------- a clean start (perps.fresh_start)
+
+def used_store(path: Path) -> PerpsStore:
+    """A store with a row in every table: one open position, one closed trade, and what the market left."""
+    s = PerpsStore(path)
+    held = make_pos()
+    s.open_position(held, make_fill(held, 0, float(T0), "entry", held.entry, held.qty, 0.94))
+    gone = make_pos(id="base-ETH-1735689600001", symbol="ETH")
+    s.open_position(gone, make_fill(gone, 0, float(T0), "entry", gone.entry, gone.qty, 0.94))
+    s.close_position(make_trade(gone), make_fill(gone, 1, float(T0 + 3600), "exit", gone.stop, gone.qty, 0.96))
+    s.record_funding(float(T0 + 600), "base", held.id, "BTC", 0.0001, 0.19, held)
+    s.record_decision(Decision(ts=float(T0), symbol="BTC", variant="base", action="skip", code="score"))
+    s.record_shadow(make_shadow())
+    s.record_equity(float(T0 + 300), "base", 984.8, -15.2, 0.0, 1)
+    s.record_ctx(MarketCtx("BTC", float(T0), "binance", mark=94_000.0))
+    s.record_settlement("BTC", float(T0), 0.0001, 8.0, "binance", False)
+    s.save_bars("BTC", "1m", [Bar(T0, 1.0, 1.0, 1.0, 1.0, 1.0, src="binance")])
+    s.set_feed_status(FeedStatus("binance", "trades", True))
+    s.put_many({"perps_setups": [{"name": "07", "version": "abc1234", "since": float(T0)}],     # the desk's note
+                "flow_days:BTC": {"rows": [[20_818, 1.0]], "absent": []}})                          # the market's
+    return s
+
+
+def rows_in(s: PerpsStore) -> dict[str, int]:
+    return {table: s._db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in sorted(SPEC_TABLES)}
+
+
+def test_a_store_without_a_trade_a_position_or_an_account_value_holds_no_record(tmp_path):
+    s = PerpsStore(tmp_path / "perps.sqlite")
+    assert s.has_record() is False
+    s.save_bars("BTC", "1m", [Bar(T0, 1.0, 1.0, 1.0, 1.0, 1.0, src="binance")])
+    s.put("perps_venue", "hyperliquid")
+    assert s.has_record() is False                         # what the market left is no record of the accounts
+    s.record_equity(float(T0), "base", 1000.0, 0.0, 0.0, 0)
+    assert s.has_record() is True
+    assert used_store(tmp_path / "used.sqlite").has_record() is True
+
+
+def test_copy_to_writes_a_whole_copy_that_opens_as_a_store_of_its_own(tmp_path):
+    s = used_store(tmp_path / "perps.sqlite")
+    before = rows_in(s)
+    copy = tmp_path / "perps-archive" / "before-08" / "perps.sqlite"      # the folders are made
+    s.copy_to(copy)
+    assert rows_in(s) == before                                           # the store itself is as it was
+    old = PerpsStore(copy, readonly=True)
+    try:
+        assert [(t.id, t.net) for t in old.trades()] == [("base-ETH-1735689600001", -15.2)]
+        assert [p.id for p in old.positions()] == ["base-BTC-1735689600000"]
+        assert old.realized("base") == -15.2 and old.equity_series("base") == [(T0 + 300, 984.8)]
+        assert old.get("perps_setups") == [{"name": "07", "version": "abc1234", "since": float(T0)}]
+        assert len(old.bars("BTC", "1m")) == 1 and len(old.shadow()) == 1 and len(old.decisions()) == 1
+    finally:
+        old.close()
+    s.put("later", 1)                                                     # the copy is a file of its own
+    assert query(copy, "SELECT COUNT(*) FROM kv WHERE key = 'later'") == [(0,)]
+
+
+def test_copy_to_never_writes_over_a_file(tmp_path):
+    s = used_store(tmp_path / "perps.sqlite")
+    taken = tmp_path / "taken.sqlite"
+    taken.write_bytes(b"someone else's file")
+    with pytest.raises(StoreError, match="already exists"):
+        s.copy_to(taken)
+    assert taken.read_bytes() == b"someone else's file"
+
+
+def test_start_over_empties_what_the_accounts_wrote_and_leaves_what_the_market_left(tmp_path):
+    path = tmp_path / "perps.sqlite"
+    s = used_store(path)
+    assert all(rows_in(s).values())                                       # the picture before: a row in every table
+    s.start_over({"perps_fresh_start": {"mark": "08", "at": NOW}}, keep=lambda key: key.startswith("flow_days:"))
+    left = {"bars": 1, "ctx": 1, "settlements": 1, "feed_status": 1, "kv": 2}
+    assert rows_in(s) == {table: left.get(table, 0) for table in SPEC_TABLES}
+    assert s.get("perps_fresh_start") == {"mark": "08", "at": NOW}        # what it was handed
+    assert s.get("flow_days:BTC") == {"rows": [[20_818, 1.0]], "absent": []} and s.get("perps_setups") is None
+    assert s.has_record() is False and s.positions() == [] and s.trades() == [] and s.realized("base") == 0.0
+    assert s.equity_series("base") == [] and s.decisions() == [] and s.shadow() == []
+    assert len(s.bars("BTC", "1m")) == 1 and len(s.ctx_series("BTC", 0)) == 1 and len(s.settlements("BTC", 0)) == 1
+    fresh = make_pos(id="base-SOL-1767225600000", symbol="SOL")           # and it is a working store
+    s.open_position(fresh, make_fill(fresh, 0, NOW, "entry", fresh.entry, fresh.qty, 0.94))
+    s.close()
+    again = PerpsStore(path)                                              # the next start opens the same file
+    assert [p.symbol for p in again.positions()] == ["SOL"] and again.trades() == []
+    again.close()
+
+
+def test_start_over_keeps_no_note_it_is_not_told_to_keep(tmp_path):
+    s = used_store(tmp_path / "perps.sqlite")
+    s.start_over({})
+    assert rows_in(s)["kv"] == 0 and rows_in(s)["trades"] == 0 and rows_in(s)["bars"] == 1
+
+
+def test_start_over_writes_what_it_is_handed_over_a_note_it_kept(tmp_path):
+    s = used_store(tmp_path / "perps.sqlite")
+    s.start_over({"flow_days:BTC": "new"}, keep=lambda key: True)
+    assert s.get("flow_days:BTC") == "new" and s.get("perps_setups") is not None and s.trades() == []
+
+
+def test_start_over_is_all_or_nothing(tmp_path):
+    s = used_store(tmp_path / "perps.sqlite")
+    before = rows_in(s)
+    refuse_inserts(s, "kv")
+    with pytest.raises(sqlite3.DatabaseError):
+        s.start_over({"perps_fresh_start": {"mark": "08", "at": NOW}})
+    assert rows_in(s) == before and s.get("perps_fresh_start") is None
+    s = used_store(tmp_path / "second.sqlite")                            # a keep rule that fails halfway
+    with pytest.raises(ZeroDivisionError):
+        s.start_over({"perps_fresh_start": 1}, keep=lambda key: 1 / 0)
+    assert rows_in(s) == before and s.get("perps_fresh_start") is None and len(s.trades()) == 1
+
+
+def test_a_reader_cannot_copy_over_or_start_over(tmp_path):
+    used_store(tmp_path / "perps.sqlite").close()
+    r = PerpsStore(tmp_path / "perps.sqlite", readonly=True)
+    with pytest.raises(StoreError, match="read-only"):
+        r.start_over({})
+    assert len(r.trades()) == 1

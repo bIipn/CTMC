@@ -293,6 +293,31 @@ def test_restart_replay_is_idempotent(tmp_path):
         assert store.positions("base")[0].funding_ts == float(utc(2026, 12, 16, 1))
 
 
+def test_after_a_fresh_start_the_books_begin_at_their_starting_money_on_the_history_the_store_kept(tmp_path):
+    """perps.fresh_start (fresh.py) empties what the accounts wrote and leaves what the market left: the start
+    that follows is an ordinary restart with nothing to restore."""
+    from ctmc.perps import fresh
+    eng, clock, hub, store = started(tmp_path, books=("base",), setup="07 Follow the buyers")
+    open_long(eng, clock)                                         # the setup so far holds a trade
+    feed_seconds(eng, clock, hub, NOW + 2, NOW + 300)
+    run(eng.shutdown())
+    assert [p.symbol for p in store.positions("base")] == ["BTC"] and store.get("perps_last_bar")
+    clock.t = NOW + 600
+    done = fresh.start_fresh(store, tmp_path, "08", clock())
+    assert (done["archive"], done["open"]) == ("perps-archive/before-08", 1)
+    hub2 = FakeHub(clock)
+    eng2, _, _, _ = make(tmp_path, clock=clock, hub=hub2, store=store, books=("base",), setup="08 With the trend")
+    run(eng2.start(clock()))
+    broker = eng2.books[0].broker
+    assert broker.positions == {} and broker.realized == 0.0 and broker.equity({}, clock(), 60.0) == 1000.0
+    assert not [a for a in hub2.asked if a[1] != "1m"]            # every timeframe came from the store, not from REST
+    h = store.get("perps_health")
+    assert h["books"]["base"]["equity"] == 1000.0 and h["books"]["base"]["open"] == 0
+    assert (h["setup"], h["setup_since"]) == ("08 With the trend", NOW + 600)
+    assert store.get("perps_starts") == [float(NOW + 600)]        # the desk counts its starts from here
+    assert store.trades() == [] and store.positions() == []       # and nothing was replayed into the new account
+
+
 def test_an_unreplayable_gap_closes_open_positions_risk_off(tmp_path):
     eng, clock, hub, store = started(tmp_path, books=("base",))
     open_long(eng, clock)
