@@ -1,11 +1,10 @@
 # Settings tried against the shipped ones by research/perps_sweep.py: name -> what changes under `perps:`.
 # `book:` beside a candidate's settings names the book it runs (the base book otherwise).
-# Earlier lists are in this file's history (commits 0a4b744, 28520c0, 012ec49, b00cd09 and 6737811).
-# What do the winning trades of setup 03 have in common, and does it hold outside the days it was seen on?
-# Both short-term rule sets over the same 17 months, every trade saved with the signals it was entered on:
-# the rules of setup 03 (the VM ran them from December 23), and the shipped ones (setup 04's, kept since).
-setup03:
-  risk: {reentry_window_min: 90}
-  strategy: {stop_min_atr: 2.0, min_score: 45, bias_min: 0.15}
-  exits: {trail_atr_mult: 5.0, flip_tighten_atr: 2.5, max_hold_h: 8, max_hold_trailing_h: 48}
+# Earlier lists are in this file's history (commits 0a4b744, 28520c0, 012ec49, b00cd09, 6737811 and 8af4d19).
+# Setup 08 against setup 07: do the short-term rules do better when they trade only with the 4-hour trend?
+#   now          the shipped base book: a setup only on the side the 4-hour long-hold book holds. That book runs
+#                beside it and its trades are saved as guide-now-<first day>.json.
+#   every_setup  the same rules on every setup: the ride book, which follows no one and trades as base did
+#                until a trailing winner runs past four days (none did in ten months of 2026).
 now: {}
+every_setup: {book: ride}

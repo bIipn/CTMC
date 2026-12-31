@@ -7,7 +7,8 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **07 · Follow the buyers** | 2026-12-30 21:59 to next deploy | `8af4d19` | started, nothing closed yet | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
+| **08 · With the trend** | not deployed yet | this one | not started | the short-term book: [with and without the new rule](#08--with-the-trend) · all else: same as 07 |
+| [07 · Follow the buyers](07-follow-the-buyers.yaml) | 2026-12-30 21:59 to next deploy | `8af4d19` | started, nothing closed yet | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
 | [06 · Two speeds](06-two-speeds.yaml) | never deployed | `6737811` | none: it never ran | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
 | [04 · Patient](04-patient.yaml) | never deployed | `28520c0` | none: it never ran | 598 trades · -0.11R each · **-$805** (16 coins) |
@@ -82,6 +83,69 @@ Hyperliquid's prices as they stream in, so its own trades differ. Only the `base
 - Trades still open when a stretch ends are counted at the last price.
 
 ## What each setup did
+
+### 08 · With the trend
+Setup 07, unchanged, with one new rule for the short-term book `base`: it takes a setup only on the side the 4-hour
+long-hold book (`swing`) holds in that coin at that minute. `swing` holds about 8 of the 16 coins at a time, each
+one way, for a week or two. Where it holds nothing, or holds the other way, `base` passes (skip reason `guide`). A
+trade that is open keeps its own stops when `swing` closes. Every other book and account trades as in setup 07.
+
+- **Why:** the ask was to learn from setup 03's winning trades and green days. Its winners are trend rides, and one
+  of the 39 rules tried on them (see 03) looked like a real filter in the seven months it was first looked at:
+  only on the 4-hour book's side, -0.02R a trade against -0.19R for the rest.
+- **Tested on setup 07's own short-term rules,** February to November 2026, all 16 coins, after costs, with the
+  bot's own engine: the rules on every setup and the rules only with the trend, side by side in one replay.
+
+| 2026 | Feb | Mar | Apr | May | Jun | Jul | Aug | Sep | Oct | Nov | All ten |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Every setup: trades | 246 | 284 | 280 | 332 | 275 | 274 | 280 | 279 | 307 | 293 | 2,850 |
+| R each | +0.26 | -0.05 | -0.31 | -0.16 | -0.19 | -0.22 | +0.02 | -0.03 | -0.18 | -0.05 | -0.10 |
+| Result | **+$557** | -$109 | -$1,017 | -$539 | -$591 | -$657 | -$82 | -$89 | -$611 | -$224 | **-$3,361** |
+| Only with the trend: trades | 70 | 81 | 80 | 119 | 102 | 95 | 93 | 78 | 106 | 105 | 929 |
+| R each | +0.34 | -0.19 | -0.28 | -0.03 | -0.19 | -0.16 | +0.02 | -0.21 | -0.10 | +0.24 | -0.06 |
+| Result | **+$260** | -$172 | -$269 | -$25 | -$211 | -$173 | **+$30** | -$153 | -$126 | **+$271** | **-$567** |
+| The 4-hour book itself | -$240 | -$213 | $0 | +$272 | -$36 | +$129 | +$773 | +$127 | +$122 | +$199 | **+$1,132** |
+
+- **What it does:** it takes about a third of the trades (3 a day instead of 9) and loses about a sixth as much:
+  -$567 against -$3,361. It ended better in seven of the ten months (not in February, March and September).
+  Counted together with the 4-hour book, the largest fall was $1,211 instead of $3,694.
+- **What it does not do:** show that it picks better trades. A trade came to -0.06R with the trend and -0.10R on
+  every setup, a gap chance gives easily (t +0.5). Picking the same number of trades at random each month would
+  have ended at -$1,150 on average, nine times in ten between -$1,829 and -$462.
+  With the trend ended at -$567: toward the good end of that range and still inside it, about one random pick in
+  12 does as well. So about four fifths of what it saves comes from trading less, whichever trades are dropped.
+  In February, March and May, the months this rule had never been looked at, it made +$64 against -$90.
+  The short-term trades still lose. They lose less mainly because there are fewer of them.
+- **The same over sixteen months, counted on GitHub's own runs:** the every-setup side is on GitHub from August
+  2025 on, two months at a time without a break
+  ([run 52803909225](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/52803909225), candidate
+  `now` at commit `8af4d19`). Keeping only its trades on the side the 4-hour book held
+  ([run 51501670636](https://github.com/bIipn/CTMC/tree/claude/perps-research-results/runs/51501670636)) is a count
+  on finished trades, not the engine, and it says the same: 29% of the trades and 23% of the loss (-$776 against
+  -$3,332), better in 11 of the 16 months, and inside what as many trades picked at random give (-$1,086 on
+  average, nine times in ten between -$2,023 and -$102).
+  In the six months before February 2026, which the search for this rule never saw, every setup ended at -$25 and
+  the trend side at -$130: where the rules break even, trading less saves nothing.
+- **Nothing is lost for the record:** the 14 comparison books trade as before, none of them follows the 4-hour
+  book. `ride` is now what `base` was:
+  it differs only in letting a trailing winner run seven days instead of four, and in these ten months no
+  trade got that far (the longest ran 80 hours). What `base` would have done without the rule stays on record
+  there.
+- **Also new, an honest record of the setups nobody took.** The shadow run follows them so that each filter can be
+  judged by what it kept out. It follows 500 at once, and until now a 501st pushed out the oldest one unrecorded.
+  The oldest are the long runners, so only quick stop-outs were kept: a replayed week gave 6,634 outcomes, none
+  longer than 6 hours, 5% of them winners. Now a setup that arrives while 500 are open is left out and counted, and
+  every shadow trade is followed to its end. The same week gives 6,478 outcomes, up to 75 hours long, 36% winners;
+  of the setups the short-term book's filter passed, 44% won, like the book's own trades (47%). The filter tables
+  of older backtest reports made skipped setups look far worse than they were. No result on this page rests on
+  them, and no paper trade was affected.
+- **How it was run:** a month at a time, each month starting without open trades. That costs almost nothing: the
+  ten months of the every-setup side add up to -$3,361 over 2,850 trades, and GitHub's own two-month runs
+  of the same rules over the same months to -$3,307 over 2,843 (run 52803909225, linked above). To run
+  a month again: the two candidates of [`research/candidates.yaml`](../research/candidates.yaml), as in
+  [one span by hand](../research/README.md). `now` is the with-the-trend side and saves the 4-hour book's trades
+  beside its own; `every_setup` is the every-setup side. A week run that way came out the same as the replay,
+  trade for trade, on both sides.
 
 ### 07 · Follow the buyers
 Setup 06's books, unchanged, and beside them a new paper account with $2,500 of its own. Once a day it ranks the
@@ -444,7 +508,8 @@ winners held up to 48 hours, a way back in after a stop-out (at most two in a ro
   month. The winning trades show what an edge would look like (a few long rides), not where to find one.
 - **How it was run:** October and November are the backtest above. February to September were replayed outside
   GitHub, a month at a time, each month starting without open trades: candidate `setup03` of
-  [`research/candidates.yaml`](../research/candidates.yaml), as in [one span by hand](../research/README.md).
+  [`research/candidates.yaml`](https://github.com/bIipn/CTMC/blob/8af4d19/research/candidates.yaml) as it was at
+  commit `8af4d19`, run as in [one span by hand](../research/README.md).
   The rule tests were scratch scripts and are not in this repo.
 
 ### 02 · One-minute

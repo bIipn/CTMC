@@ -266,13 +266,13 @@ behind the best price once a trade is up 1.5R, winners held up to four days, up 
 stop-out while the trend still holds, and only entries with a score of 60 and a clear trend. Every setup it replaced is in [`setups/`](../setups/README.md) with
 its settings, dates and results, and can be run again on GitHub.
 
-Two settings at the top of `perps:` say what runs:
+Three settings at the top of `perps:` say what runs:
 
 - `setup` is the name of these settings. The bot remembers since when it has traded under that name, and the hourly
   text opens with it. A new name starts a new count; a restart or new code under the same name does not:
 
   ```text
-  Setup 07 · Follow the buyers
+  Setup 08 · With the trend
   Since Sun Dec 27 11:20 PST · version 1a2b3c4
   All books so far -$41.20 · today +$12.75 · 1 of 3 days up
   ```
@@ -283,6 +283,12 @@ Two settings at the top of `perps:` say what runs:
   `open_books: [swing, swing1h]` only the long holds open new ones: the other books finish the trades they still
   hold, with the same stops and exits, and the hourly text and the picture put the long holds first. `[]` pauses
   every book that way.
+- `guides` names the book another book follows. `guides: {base: swing}` lets the `base` book take a long or a
+  short only on the side the `swing` book holds in that coin at that minute. If `swing` has no trade in the coin,
+  or one the other way, the setup is skipped with the reason `guide`; the same goes for a way back in after a
+  stop-out. A trade that is already open keeps its own stops and exits when `swing` closes. A book that is
+  followed follows none. Setup 08 switched it on for `base` alone: the other short-term books keep taking every
+  setup, so their record of all trades grows on.
 
 ## The long-hold books
 

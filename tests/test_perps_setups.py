@@ -67,10 +67,22 @@ def test_the_shipped_setup_is_named_as_on_the_setups_page_and_lets_every_book_tr
     assert p["open_books"] is None                                     # the short-term books trade beside the long holds
 
 
+def _settings(name):
+    """One setups file, or the shipped config.yaml, as the bot reads it; the pinned coins of an archive left out."""
+    path = ROOT / "config.yaml" if name == "config.yaml" else ROOT / "setups" / name
+    return {k: v for k, v in perps_config(yaml.safe_load(path.read_text(encoding="utf-8"))).items() if k != "symbols"}
+
+
 def test_setup_07_adds_the_buyers_account_as_tested_and_changes_nothing_else():
-    old = perps_config(yaml.safe_load((ROOT / "setups" / "06-two-speeds.yaml").read_text(encoding="utf-8")))
-    new = perps_config(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
+    old, new = _settings("06-two-speeds.yaml"), _settings("07-follow-the-buyers.yaml")
     assert new["flow"] == PERPS_DEFAULTS["flow"] | {"enabled": True}       # the settings of the replay
     assert old["flow"] == PERPS_DEFAULTS["flow"]                           # off
     assert (old["setup"], new["setup"]) == ("06 · Two speeds", "07 · Follow the buyers")
     assert old | {"setup": new["setup"], "flow": new["flow"]} == new
+
+
+def test_setup_08_lets_only_the_base_book_follow_the_4h_long_holds_and_changes_nothing_else():
+    old, new = _settings("07-follow-the-buyers.yaml"), _settings("config.yaml")
+    assert (old["guides"], new["guides"]) == ({}, {"base": "swing"})       # the 14 comparison books stay on their own
+    assert (old["setup"], new["setup"]) == ("07 · Follow the buyers", "08 · With the trend")
+    assert old | {"setup": new["setup"], "guides": new["guides"]} == new
