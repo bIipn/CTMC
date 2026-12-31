@@ -1,0 +1,6 @@
+
+## 2026-10-01 to 2026-12-01
+
+settings               trades   win%  R/trade        95% range    net $  before costs  cost R  avg win  avg loss  hold h  max dd
+setup03                  1311  32.7%   -0.094   -0.23 to +0.06   -1,361          -322   0.129    +15.9      -9.3     5.9   1,511
+now                       598  36.5%   -0.114   -0.29 to +0.09     -805          -445   0.092    +14.6     -10.6    11.6   1,028
