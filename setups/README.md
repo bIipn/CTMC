@@ -7,7 +7,7 @@ The setup trading now is [`config.yaml`](../config.yaml). An older one is copied
 
 | Setup | On the VM (UTC) | Commit | Live result | Backtest, Oct to Nov 2026 |
 |---|---|---|---|---|
-| **08 · With the trend** | not deployed yet | this one | not started | the short-term book: [with and without the new rule](#08--with-the-trend) · all else: same as 07 |
+| **08 · With the trend** | not deployed yet | `5a7a0dd` | not started | the short-term book: [with and without the new rule](#08--with-the-trend) · all else: same as 07 |
 | [07 · Follow the buyers](07-follow-the-buyers.yaml) | 2026-12-30 21:59 to next deploy | `8af4d19` | started, nothing closed yet | the books: same as 06 · the new account: [its own results](#07--follow-the-buyers) |
 | [06 · Two speeds](06-two-speeds.yaml) | never deployed | `6737811` | none: it never ran | intraday book: same as 04 · long-hold books: [their own results](#06--two-speeds) |
 | [05 · Long hold](05-long-hold.yaml) | never deployed | `e04a9c3` | none: it never ran | intraday book: same as 04 · long-hold book: [its own results](#05--long-hold) |
