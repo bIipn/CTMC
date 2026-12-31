@@ -22,6 +22,9 @@ deploy" becomes a time once the next setup is on the VM. Results are for the `ba
 (`swing` from setup 05 on, `swing1h` from setup 06 on) and the buyers' account (`flow`, from setup 07 on) each have
 their own money and their own result, kept apart.
 Setups 01 and 02 traded 8 coins. Setups 04, 05 and 06 were each replaced by the next one before they reached the VM.
+Setups 01 to 07 traded on in the same paper accounts. Setup 08 starts from a clean record: every account begins
+again at its starting money, and what the setups before it recorded is kept on the VM
+([where and how to read it](#when-a-new-setup-replaces-this-one)).
 
 ## The VM's own record
 
@@ -90,6 +93,14 @@ long-hold book (`swing`) holds in that coin at that minute. `swing` holds about 
 one way, for a week or two. Where it holds nothing, or holds the other way, `base` passes (skip reason `guide`). A
 trade that is open keeps its own stops when `swing` closes. Every other book and account trades as in setup 07.
 
+- **It starts from a clean record.** At its first start on the VM every account begins again at its starting
+  money: $1,000 in each book and $2,500 in the buyers' account, with no open trade, no gain and no loss
+  (`fresh_start: "08"` in `config.yaml`). Everything setups 01 to 07 recorded is first copied to
+  `data/perps-archive/before-08/` on the VM and stays readable there. The trades setup 07 still holds at that
+  minute, its long holds and the buyers' account's positions, are paper positions: they are put away as they
+  stand, not closed. The 4-hour book begins without trades like every other account, so `base` has nothing to
+  follow at first and takes its first trade only once the 4-hour book has opened one. The buyers' account ranks
+  and trades again within minutes. The saved candles stay, so nothing is loaded again.
 - **Why:** the ask was to learn from setup 03's winning trades and green days. Its winners are trend rides, and one
   of the 39 rules tried on them (see 03) looked like a real filter in the seven months it was first looked at:
   only on the 4-hour book's side, -0.02R a trade against -0.19R for the rest.
@@ -548,14 +559,20 @@ the first run). `--book` gives the 4-hour book's table above and `--book swing1h
 
 1. Copy `config.yaml` to `setups/NN-name.yaml`, with the archive line at the top and its `symbols` written out.
 2. Put the new settings in `config.yaml`, with the setup's name in `perps.setup` (Telegram and the reports show
-   it), and add both to the scoreboard.
-3. After the deploy, fill in the dates and the old setup's live result. The deploy's own log has it: its last step,
-   *Print the VM's paper results*, prints what runs now, the replaced setup's report from its deploy to this one,
-   and the last 30 days. The report lists every book, then goes day by day through the books that are sent to
-   Telegram. The same report, asked for on the VM:
+   it), and add both to the scoreboard. If the new setup is to begin with every account at its starting money,
+   give `perps.fresh_start` a new value, such as `"09"` ([what that does](../docs/PERPS.md#trading-setups-now-and-before)).
+3. After the deploy, fill in the dates and the old setup's live result. The deploy's own log has it. Before the
+   restart, its step *Print the replaced setup's paper results* prints the replaced setup's report from its deploy
+   to this one and the last 30 days; after it, *Print what runs now* prints the new engine's status. (Up to setup
+   07 one step did all three after the restart, *Print the VM's paper results*.) The report lists every book, then
+   goes day by day through the books that are sent to Telegram. The same report, asked for on the VM:
 
        cd /opt/ctmc
        docker compose exec perps python -m ctmc perps report --start 2026-12-22T16:48 --end 2026-12-23T16:32
 
    `--start` and `--end` are UTC times: when that setup went live and when it was replaced. The bot's paper
-   history stays on the VM through every deploy.
+   history stays on the VM through every deploy. A setup that starts from a clean record puts the history before
+   it into a folder of its own, `data/perps-archive/before-08/` for setup 08, and the same report reads it there:
+
+       docker compose exec perps python -m ctmc perps report --data-dir data/perps-archive/before-08 \
+           --start 2026-12-30T21:59 --end 2026-12-31T23:59

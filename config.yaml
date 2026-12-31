@@ -362,6 +362,12 @@ monitor:
 perps:
   enabled: true                # false: the perps service writes a "disabled" heartbeat and idles
   setup: "08 · With the trend"      # the name Telegram and the reports give these settings (setups/README.md)
+  # Setup 08 starts from a clean record. Once, at the first start under this value, the desk copies everything it
+  # has recorded to data/perps-archive/before-08/ and then empties the accounts: every book is back at $1,000 and
+  # the buyers' account at $2,500, with no open trade, no gain and no loss. The saved candles stay, so it trades on
+  # at once. A restart or a later deploy under the same value changes nothing; a new value does it again. Keep the
+  # quotes: without them YAML reads 07 or 10 as a number, which is refused.
+  fresh_start: "08"
   # A paper account of its own beside the books, with $2,500. Once a day, at 7 AM Pacific, it ranks the 100 most
   # traded coins by how hard their buyers push and by what their funding costs. It holds the ten best long and the
   # ten worst short, cuts a short that runs away at once, and takes a short's profit once its coin has fallen 25%.

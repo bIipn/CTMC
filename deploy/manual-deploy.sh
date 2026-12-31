@@ -10,6 +10,8 @@
 # and writes no secret: the bot's keys stay in ctmc.env as the last workflow deploy wrote them. The
 # running bot is touched only once the image is built, so a build that fails leaves it as it was.
 # It runs no tests: deploy only a commit whose tests have passed. Paper only, like every deploy.
+# It prints no paper results either. After a commit that starts a setup from a clean record
+# (perps.fresh_start), the record before it is in data/perps-archive on the VM (deploy/AZURE.md).
 set -eu
 
 sha="${1:-}"

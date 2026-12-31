@@ -58,7 +58,8 @@ picks the settings file; `--data-dir DIR` (default `data`) picks where the desk'
 Files under the data directory: `perps.sqlite` (positions, trades, decisions, bars, health),
 `perps-intel.sqlite` (news, calendar, Polymarket), `perps-runner.sqlite` (the lock),
 `perps-parity.json` (the last parity result), `perps-journal/YYYY-MM-DD.md` and `.jsonl` (the explained
-journal, one pair per Pacific day, kept 90 days).
+journal, one pair per Pacific day, kept 90 days), `perps-archive/before-<value>/perps.sqlite` (the record a setup
+that started fresh put away: `fresh_start` under [Trading setups](#trading-setups-now-and-before)).
 
 ## Run it locally
 
@@ -80,9 +81,10 @@ environment or in `.env`; `--no-alerts` turns them off.
 
 The VM runs the image built by the GitHub Actions workflow. **Deploying new code to the VM is the owner's
 step**: Actions tab, *Test, build and deploy to Azure*, **Run workflow**. Nothing in this repository
-deploys by itself. The last step of a deploy, *Print the VM's paper results*, writes the VM's own numbers into the
-workflow's log: what runs now, the replaced setup's results from its deploy to this one, and the last 30 days. A job
-after the deploy then waits for the buyers' account to hold trades and prints them.
+deploys by itself. A deploy writes the VM's own numbers into the workflow's log. Before the restart, the step
+*Print the replaced setup's paper results* prints the replaced setup's results from its deploy to this one and the
+last 30 days; after it, *Print what runs now* prints the new engine's status once it beats. A job after the deploy
+then waits for the buyers' account to hold trades and prints them.
 
 ### Before the first start (spec section 9, engine requirements 9, 10 and 16)
 
@@ -266,7 +268,7 @@ behind the best price once a trade is up 1.5R, winners held up to four days, up 
 stop-out while the trend still holds, and only entries with a score of 60 and a clear trend. Every setup it replaced is in [`setups/`](../setups/README.md) with
 its settings, dates and results, and can be run again on GitHub.
 
-Three settings at the top of `perps:` say what runs:
+Four settings at the top of `perps:` say what runs:
 
 - `setup` is the name of these settings. The bot remembers since when it has traded under that name, and the hourly
   text opens with it. A new name starts a new count; a restart or new code under the same name does not:
@@ -289,6 +291,29 @@ Three settings at the top of `perps:` say what runs:
   stop-out. A trade that is already open keeps its own stops and exits when `swing` closes. A book that is
   followed follows none. Setup 08 switched it on for `base` alone: the other short-term books keep taking every
   setup, so their record of all trades grows on.
+- `fresh_start` lets a setup begin from a clean record. Its value is a short word in quotes, `"08"` for setup 08.
+  Once, at the first start under a new value, the desk copies everything it has recorded to
+  `data/perps-archive/before-08/perps.sqlite`, checks the copy, and then empties the accounts: the closed trades,
+  the open trades (paper positions, closed nowhere), the equity curves, the funding paid, the decisions and the
+  notes the desk kept about itself. Every book is back at its starting money ($1,000) and the buyers' account at
+  its own ($2,500), with no gain and no loss, and "So far" counts from that minute. What the market left stays:
+  the candles, the open-interest samples, the funding the venues settled and the buyers' account's day files. So
+  the desk trades on at once and loads no history again. The long-hold books start without trades, like every
+  account, so a book that follows one (`guides`) takes nothing until that book has opened some.
+
+  A restart or a deploy under the same value does nothing. A new value does it again, into a folder of its own; a
+  folder that exists is never written over (the next one is `before-08-2`). If the copy cannot be made or does
+  not check out, for example with too little disk, nothing is emptied: the desk trades on with the accounts as
+  they were, `perps status` says `Fresh start 08: NOT MADE` with the reason, and the next start tries again.
+  Not set, nothing is put away. The record put away reads with the ordinary commands, on the VM:
+
+  ```sh
+  cd /opt/ctmc
+  docker compose exec -T checkin python -m ctmc perps report --data-dir data/perps-archive/before-08 --days 30
+  ```
+
+  `perps status` names the last fresh start and its folder right under its `Store:` line. The explained journal's
+  day files stay where they are.
 
 ## The long-hold books
 
@@ -369,7 +394,8 @@ It reads two public sources without a key:
 
 The first start reads three months of candles and a week of premium files; after that it reads two small files a coin
 and a day. Everything it needs is kept in `perps.sqlite`, so a restart carries on where it stood. After the very first
-ranking it trades at once.
+ranking it trades at once. A setup that starts from a clean record (`fresh_start`) empties the account and keeps those
+files: the account then ranks the newest day again and trades at once, as after its very first ranking.
 
 In Telegram it says once a day what it traded, and at once when it takes a short's profit, when it cuts a short, when
 the account is liquidated, when a coin is delisted, and when Binance's numbers are three hours late:
@@ -428,6 +454,9 @@ python research/flow_replay.py --data ~/flow-history --out out --gross 2 --older
 - **Heartbeat**: fresh when the engine wrote its health within 45 s and says `paper: true`. STALE means
   the service is stopped, crashed or still seeding. `disabled` means `perps.enabled: false`: the service
   idles and beats instead of exiting, so it does not restart in a loop.
+- **Fresh start** (`perps status` only, when `perps.fresh_start` was ever used): when the accounts last began
+  again at their starting money and the folder that keeps the record before it. `NOT MADE` means the one the
+  setting asks for is still owed (see Troubleshooting).
 - **Setup**: the name in `perps.setup` and since when it has traded.
 - **Books**: equity, open positions and risk, today's net, trades, and the risk gate's pause line (daily
   loss, losing streak, cooldown). `off: opens nothing new` marks a book left out of `open_books`.
@@ -450,6 +479,11 @@ python research/flow_replay.py --data ~/flow-history --out out --gross 2 --older
   books then start fresh), or restore the right backup.
 - **"another perps runner holds ..."**: a second `perps run` on the same data directory. Only one may run;
   stop the other (`docker compose ps`).
+- **`Fresh start 08: NOT MADE`** in `perps status`: `fresh_start` asks for a clean record and the copy of the
+  record so far could not be made. The line says why; too little disk is the usual reason (the copy needs as
+  much free disk as `perps.sqlite` and its `-wal` file take, and 64 MB more). Nothing was emptied, and the desk
+  trades on with the accounts as they were. Free the space, then `docker compose restart perps`: the next start
+  makes it.
 - **Restarts** are safe: positions stay open and saved, waiting orders are dropped (journaled), and the
   next start replays the downtime minute by minute, worst case, before using new prices. A downtime longer
   than the venue's REST reach closes the affected positions `risk_off` (`gap_unreplayable`).

@@ -81,8 +81,14 @@ def test_setup_07_adds_the_buyers_account_as_tested_and_changes_nothing_else():
     assert old | {"setup": new["setup"], "flow": new["flow"]} == new
 
 
-def test_setup_08_lets_only_the_base_book_follow_the_4h_long_holds_and_changes_nothing_else():
+def test_setup_08_lets_only_the_base_book_follow_the_4h_long_holds_and_changes_no_other_rule():
     old, new = _settings("07-follow-the-buyers.yaml"), _settings("config.yaml")
     assert (old["guides"], new["guides"]) == ({}, {"base": "swing"})       # the 14 comparison books stay on their own
     assert (old["setup"], new["setup"]) == ("07 · Follow the buyers", "08 · With the trend")
-    assert old | {"setup": new["setup"], "guides": new["guides"]} == new
+    assert old | {"setup": new["setup"], "guides": new["guides"], "fresh_start": new["fresh_start"]} == new
+
+
+def test_setup_08_starts_from_a_clean_record():
+    """`fresh_start` is no trading rule: once, at the first start under its value, the desk puts the record so
+    far away and every account begins again at its starting money (fresh.py)."""
+    assert _settings("config.yaml")["fresh_start"] == "08"
