@@ -2,7 +2,10 @@
 
 The run log is the only place those results can be read without a login on the VM, so the steps' real shell text
 is run here against a stand-in VM: `ssh` runs the command on this machine and `docker` hands `perps ...` to the
-command line of this checkout."""
+command line of this checkout.
+
+The replaced setup's results are printed before the restart: a setup that starts fresh (perps.fresh_start) puts
+the record away at its first start, and after that the store holds none of it."""
 from __future__ import annotations
 
 import os
@@ -21,8 +24,9 @@ REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = yaml.safe_load((REPO / ".github" / "workflows" / "azure-deploy.yml").read_text())
 STEPS = WORKFLOW["jobs"]["deploy"]["steps"]
 NAMES = [step.get("name", "") for step in STEPS]
-NOTE, RESTART, PRINT = ("Note since when the running setup has traded", "Copy compose file and restart the bot",
-                        "Print the VM's paper results")
+NOTE, BEFORE, RESTART, PRINT = ("Note since when the running setup has traded",
+                                "Print the replaced setup's paper results", "Copy compose file and restart the bot",
+                                "Print what runs now")
 SSH, LOOK = "Set up SSH to the VM", "See whether the buyers' account trades"
 CREATED = "2026-12-23T16:32:14.123456789Z"
 
@@ -39,8 +43,8 @@ def test_a_push_runs_the_tests_and_only_the_run_workflow_button_deploys():
 
 
 def test_the_results_steps_stand_around_the_restart_and_can_never_fail_a_deploy():
-    assert NAMES.index(NOTE) < NAMES.index(RESTART) < NAMES.index(PRINT)
-    for name in (NOTE, PRINT):
+    assert NAMES.index(NOTE) < NAMES.index(BEFORE) < NAMES.index(RESTART) < NAMES.index(PRINT)
+    for name in (NOTE, BEFORE, PRINT):
         assert step(name)["continue-on-error"] is True and step(name)["timeout-minutes"] <= 10
         used = set(re.findall(r"secrets\.(\w+)", str(step(name))))
         assert used == {"AZURE_VM_USER", "AZURE_VM_HOST"}         # the address of the VM, no key of the bot
@@ -104,25 +108,84 @@ def test_without_a_container_there_is_no_note(vm):
     assert not (vm.root / "output").exists()
 
 
-def test_the_log_shows_what_runs_now_the_replaced_setup_and_the_last_30_days(vm):
-    done = vm(PRINT, SINCE="2026-12-23T16:32:14Z")
+def test_before_the_restart_the_log_shows_the_replaced_setup_and_the_last_30_days(vm):
+    done = vm(BEFORE, SINCE="2026-12-23T16:32:14Z")
     assert done.returncode == 0 and done.stderr == ""
     groups = re.findall(r"^::group::(.+)$", done.stdout, re.M)
-    assert groups == ["What runs now", "The replaced setup, from its deploy to this one", "The last 30 days"]
-    assert done.stdout.count("::endgroup::") == 3
-    now, replaced, month = done.stdout.split("::group::")[1:]
-    assert "Heartbeat" in now and "Market" not in now                          # who runs, not the feeds' error texts
+    assert groups == ["The replaced setup, from its deploy to this one", "The last 30 days"]
+    assert done.stdout.count("::endgroup::") == 2
+    replaced, month = done.stdout.split("::group::")[1:]
     assert "Wed Dec 23 08:32 PST to " in replaced
     assert "base day by day" in replaced and re.search(r"Thu Dec 24 +1 +0 +-\$11\.50", replaced)
     assert "Perps paper desk" in month
     calls = (vm.root / "calls").read_text()
     assert "exec -T checkin" in calls and "exec -T perps" not in calls         # not inside the engine's memory limit
+    assert "sleep" not in calls                                                # the old engine is running: no wait
 
 
-def test_an_unknown_start_still_prints_the_rest(vm):
-    done = vm(PRINT, SINCE="")
+def test_an_unknown_start_still_prints_the_last_30_days(vm):
+    done = vm(BEFORE, SINCE="")
     assert done.returncode == 0
-    assert re.findall(r"^::group::(.+)$", done.stdout, re.M) == ["What runs now", "The last 30 days"]
+    assert re.findall(r"^::group::(.+)$", done.stdout, re.M) == ["The last 30 days"]
+
+
+BEAT = """#!{python}
+import sys, time; sys.path.insert(0, {repo!r})
+from ctmc.perps.store import PerpsStore
+if open({calls!r}).read().count("sleep") == {looks}:
+    store = PerpsStore({store!r})
+    store.put("perps_health", {{"ts": time.time(), "paper": True, "version": "0123abc", "started_at": time.time() - 9,
+                               "books": {{"base": {{"equity": 1000.0, "open": 0, "open_risk": 0.0, "day_net": 0.0,
+                                                   "trades": 0}}}}, "market": {{"BTC": {{"price": 90000.0}}}}}})
+    store.close()
+"""
+
+
+def beats_at(vm, looks: int) -> None:
+    """The new engine writes its first heartbeat while the step waits for the `looks`-th time."""
+    script = vm.root / "bin" / "meanwhile"
+    script.write_text(BEAT.format(python=sys.executable, repo=str(REPO), calls=str(vm.root / "calls"), looks=looks,
+                                  store=str(vm.root / "data" / "perps.sqlite")))
+    script.chmod(0o755)
+
+
+def test_after_the_restart_the_log_shows_what_runs_now_once_the_new_engine_beats(vm):
+    beats_at(vm, 2)
+    done = vm(PRINT)
+    assert done.returncode == 0 and done.stderr == ""
+    assert re.findall(r"^::group::(.+)$", done.stdout, re.M) == ["What runs now"]
+    assert done.stdout.count("::endgroup::") == 1
+    now = done.stdout.split("::group::")[1]
+    assert re.search(r"^Heartbeat: \d+ s ago, fresh$", now, re.M) and "version 0123abc" in now
+    assert "Books" in now and "Market" not in now                              # who runs, not the feeds' error texts
+    calls = (vm.root / "calls").read_text()
+    assert calls.count("sleep") == 2 and "exec -T perps" not in calls          # looked twice, then stopped waiting
+
+
+def test_an_engine_that_does_not_beat_in_time_is_shown_as_it_is(vm):
+    """A fresh start copies the record before the engine starts, and a slow disk takes its time: the step waits
+    some minutes, then prints what there is and the deploy stays done."""
+    done = vm(PRINT)
+    assert done.returncode == 0
+    assert "Heartbeat: none yet" in done.stdout.split("::group::")[1]
+    waits = re.findall(r"^sleep (\d+)$", (vm.root / "calls").read_text(), re.M)
+    assert 240 <= sum(map(int, waits)) <= 480 and max(map(int, waits)) <= 90
+
+
+def test_the_log_names_a_fresh_start_and_where_the_replaced_record_went(vm):
+    """What the new container does at its first start under a new perps.fresh_start, seen through the two steps."""
+    from ctmc.perps import fresh
+    before = vm(BEFORE, SINCE="2026-12-23T16:32:14Z").stdout
+    assert re.search(r"Thu Dec 24 +1 +0 +-\$11\.50", before)                   # the replaced setup's record is in the log
+    store = PerpsStore(vm.root / "data" / "perps.sqlite")
+    made = fresh.start_fresh(store, vm.root / "data", "08", 1_798_756_000.0)
+    store.close()
+    assert made["archive"] == "perps-archive/before-08"
+    beats_at(vm, 1)
+    now = vm(PRINT).stdout.split("::group::")[1]
+    assert ("Fresh start 08: Thu Dec 31 14:26 PST. Every account began again at its starting money; the record "
+            "before it (1 closed trade, 0 open positions) is kept in perps-archive/before-08") in now.splitlines()
+    assert "fresh" in now
 
 
 # --- after the deploy: the buyers' account ------------------------------------------------------------

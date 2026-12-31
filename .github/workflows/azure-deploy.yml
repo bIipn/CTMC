@@ -91,6 +91,28 @@ jobs:
           printf '%s' "$since" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
           echo "since=${since}Z" >> "$GITHUB_OUTPUT"
 
+      # Paper results only, for the scoreboard in setups/README.md: this log is public. Asked of the check-in
+      # container, so that the report does not count against the memory limit of the running engine, and asked
+      # before the restart: a setup that starts fresh (perps.fresh_start) puts the record so far away at its
+      # first start, and from then on only the archive on the VM holds it (data/perps-archive).
+      - name: Print the replaced setup's paper results
+        continue-on-error: true                  # no container yet, or no answer: the deploy goes on without it
+        timeout-minutes: 8
+        env:
+          VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
+          SINCE: ${{ steps.replaced.outputs.since }}
+        run: |
+          until=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          perps() { ssh "$VM" "cd /opt/ctmc && docker compose exec -T checkin python -m ctmc perps $*" || true; }
+          if [ -n "$SINCE" ]; then
+            echo "::group::The replaced setup, from its deploy to this one"
+            perps report --start "$SINCE" --end "$until"
+            echo "::endgroup::"
+          fi
+          echo "::group::The last 30 days"
+          perps report
+          echo "::endgroup::"
+
       - name: Copy compose file and restart the bot
         env:
           VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
@@ -103,28 +125,22 @@ jobs:
           ssh "$VM" "cd /opt/ctmc && docker compose pull && docker compose up -d --remove-orphans \
             && docker logout ghcr.io && docker image prune -f && docker compose ps"
 
-      # Paper results only, for the scoreboard in setups/README.md: this log is public. Asked of the check-in
-      # container, so that the report does not count against the memory limit of the running engine.
-      - name: Print the VM's paper results
+      # The new engine loads its history before it beats, and a fresh start copies the record before that: the
+      # step looks once a minute until the heartbeat is fresh, six times at most, then prints what there is.
+      - name: Print what runs now
         continue-on-error: true                  # the bot is already running: a failed report changes nothing
-        timeout-minutes: 8
+        timeout-minutes: 10
         env:
           VM: ${{ secrets.AZURE_VM_USER }}@${{ secrets.AZURE_VM_HOST }}
-          SINCE: ${{ steps.replaced.outputs.since }}
         run: |
-          until=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           perps() { ssh "$VM" "cd /opt/ctmc && docker compose exec -T checkin python -m ctmc perps $*" || true; }
-          sleep 90                               # the new engine has loaded its history and beats by then
+          for look in 1 2 3 4 5 6; do
+            sleep 60
+            now=$(perps status)
+            ! grep -Eq '^Heartbeat: .*, fresh$' <<< "$now" || break
+          done
           echo "::group::What runs now"
-          perps status | sed '/^Market/,$d'
-          echo "::endgroup::"
-          if [ -n "$SINCE" ]; then
-            echo "::group::The replaced setup, from its deploy to this one"
-            perps report --start "$SINCE" --end "$until"
-            echo "::endgroup::"
-          fi
-          echo "::group::The last 30 days"
-          perps report
+          sed '/^Market/,$d' <<< "$now"
           echo "::endgroup::"
 
   # The "follow the buyers" account needs about a quarter of an hour for its first ranking. The deploy is done by then
